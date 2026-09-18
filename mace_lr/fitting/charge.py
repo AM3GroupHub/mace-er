@@ -169,3 +169,70 @@ def energy_mlp_width(readouts: torch.nn.ModuleList, num_heads: int) -> int | Non
     if isinstance(last, NonLinearReadoutBlock):
         return last.hidden_irreps.count((0, 1)) // num_heads
     return None
+
+
+#: Pauling electronegativities for the sign-branch report (reporting only).
+PAULING_ELECTRONEGATIVITY = {
+    1: 2.20,
+    3: 0.98,
+    4: 1.57,
+    5: 2.04,
+    6: 2.55,
+    7: 3.04,
+    8: 3.44,
+    9: 3.98,
+    11: 0.93,
+    12: 1.31,
+    13: 1.61,
+    14: 1.90,
+    15: 2.19,
+    16: 2.58,
+    17: 3.16,
+    19: 0.82,
+    20: 1.00,
+    22: 1.54,
+    24: 1.66,
+    25: 1.55,
+    26: 1.83,
+    27: 1.88,
+    28: 1.91,
+    29: 1.90,
+    30: 1.65,
+    31: 1.81,
+    32: 2.01,
+    33: 2.18,
+    34: 2.55,
+    35: 2.96,
+    37: 0.82,
+    38: 0.95,
+    47: 1.93,
+    53: 2.66,
+    55: 0.79,
+    56: 0.89,
+    79: 2.54,
+    82: 2.33,
+}
+
+
+def unflip_sign_for_reporting(
+    charges: torch.Tensor, atomic_numbers: torch.Tensor
+) -> tuple[float, torch.Tensor]:
+    """Pick the chemically conventional global sign of latent charges, for reports only.
+
+    The energy is bilinear in q, so a head trained on energies and forces
+    lands on one of two exactly degenerate branches. This chooses the branch on
+    which the most electronegative element present carries a negative mean
+    charge and returns ``(sign, sign * charges)``; the model itself is never
+    modified.
+    """
+    z = atomic_numbers.detach().cpu()
+    q = charges.detach().cpu()
+    present = sorted(set(int(v) for v in z.tolist()))
+    if len(present) < 2:
+        return 1.0, charges
+    most_negative_element = max(
+        present, key=lambda zz: PAULING_ELECTRONEGATIVITY.get(zz, 0.0)
+    )
+    mean_q = float(q[z == most_negative_element].mean())
+    sign = -1.0 if mean_q > 0 else 1.0
+    return sign, charges * sign

@@ -28,6 +28,7 @@ import argparse
 import json
 import logging
 import os
+import sys
 from typing import Any
 
 import mace
@@ -361,6 +362,8 @@ def alias_model_args(args: argparse.Namespace) -> argparse.Namespace:
             raise ValueError(
                 "MACELR does not support --enable_cueq / --enable_oeq (class-name allow-lists in mace 0.3.15)"
             )
+        # MACE configures logging inside run(); print so the notice is not swallowed.
+        print("mace_lr_run_train: model requested MACELR (routed through the MACELES branch)", file=sys.stderr)
         logging.info("Model requested: MACELR (routed through the MACELES branch)")
     return args
 

@@ -65,27 +65,31 @@ RUNTIME_KEYS = (
 )
 
 
+def _buffer_mismatch(buffer: torch.Tensor, expected: float) -> bool:
+    """Compare a 0-d buffer with its setting at the buffer's own precision (float32 checkpoints)."""
+    value = float(buffer.item())
+    tol = max(1e-12, 10.0 * torch.finfo(buffer.dtype).eps) * max(1.0, abs(expected))
+    return abs(value - expected) > tol
+
+
 def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
     """``load_state_dict`` post-hook: a checkpoint must carry this model's alpha."""
     del incompatible_keys
     if not isinstance(module, MACELR):
         return
-    alpha = float(module.lr_alpha.item())
-    if abs(alpha - module.lr_settings.alpha) > 1e-12 * max(1.0, abs(alpha)):
+    if _buffer_mismatch(module.lr_alpha, module.lr_settings.alpha):
         raise ValueError(
-            f"the loaded state dict carries lr_alpha={alpha} but this model was built "
-            f"with alpha={module.lr_settings.alpha}. alpha defines the short-/long-range "
-            "split the network was trained for and cannot change on restart; rebuild "
-            "the model with the checkpoint's alpha or start a new training."
+            f"the loaded state dict carries lr_alpha={float(module.lr_alpha.item())} but this "
+            f"model was built with alpha={module.lr_settings.alpha}. alpha defines the "
+            "short-/long-range split the network was trained for and cannot change on "
+            "restart; rebuild the model with the checkpoint's alpha or start a new training."
         )
-    scale = float(module.lr_q_prefactor.item())
-    if abs(scale - module.lr_settings.charge_net.charge_scale) > 1e-12 * max(
-        1.0, abs(scale)
-    ):
+    if _buffer_mismatch(module.lr_q_prefactor, module.lr_settings.charge_net.charge_scale):
         raise ValueError(
-            f"the loaded state dict carries lr_q_prefactor={scale} but this model was "
-            f"built with charge_scale={module.lr_settings.charge_net.charge_scale}; the "
-            "charge head's weights are only meaningful with the scale they were trained at."
+            f"the loaded state dict carries lr_q_prefactor={float(module.lr_q_prefactor.item())} "
+            f"but this model was built with charge_scale="
+            f"{module.lr_settings.charge_net.charge_scale}; the charge head's weights are only "
+            "meaningful with the scale they were trained at."
         )
 
 

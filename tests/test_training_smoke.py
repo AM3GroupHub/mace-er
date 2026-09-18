@@ -1,0 +1,235 @@
+"""T3.1 / T3.2: the training CLI end to end (subprocess, real files, GPU).
+
+Each run trains the 20-frame water example for a few epochs. Asserted: the
+alias is exercised, the model is a MACELR, checkpoints and the pickled model
+are written, the validation loss goes down from the initial evaluation, the
+long-range metrics are logged, --restart_latest resumes, a changed alpha on
+restart is refused, EMA/SWA pass the stage-two switch with a smooth mean|q|,
+--enable_cueq is refused, and two heads train with the term on one of them.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import subprocess
+import sys
+
+import ase.io
+import pytest
+import torch
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXAMPLE = os.path.join(REPO, "examples", "01-bulk")
+WATER20 = os.path.join(EXAMPLE, "water_20frames.xyz")
+LR_YAML = os.path.join(EXAMPLE, "long_range.yaml")
+PY = sys.executable
+
+COMMON = [
+    "--E0s",
+    "average",
+    "--r_max",
+    "6.0",
+    "--num_interactions",
+    "2",
+    "--num_channels",
+    "32",
+    "--max_L",
+    "1",
+    "--correlation",
+    "3",
+    "--batch_size",
+    "4",
+    "--loss",
+    "stress",
+    "--seed",
+    "1",
+    "--valid_fraction",
+    "0.2",
+]
+
+
+def _run(
+    work_dir,
+    *extra,
+    name="smoke",
+    device="cuda",
+    dtype="float64",
+    train_file=WATER20,
+    lr_yaml=LR_YAML,
+    timeout=1800,
+):
+    cmd = [
+        PY,
+        "-m",
+        "mace_lr.cli.run_train",
+        "--name",
+        name,
+        "--model",
+        "MACELR",
+        "--lr_arguments",
+        lr_yaml,
+        "--train_file",
+        train_file,
+        "--default_dtype",
+        dtype,
+        "--device",
+        device,
+        "--work_dir",
+        str(work_dir),
+        *COMMON,
+        *extra,
+    ]
+    result = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=timeout, cwd=REPO
+    )
+    return result
+
+
+def _eval_rows(work_dir):
+    rows = [
+        json.loads(line)
+        for path in glob.glob(os.path.join(work_dir, "results", "*_train.txt"))
+        for line in open(path)
+    ]
+    return [r for r in rows if r.get("mode") == "eval"]
+
+
+@pytest.mark.gpu
+def test_train_restart_and_alpha_refusal(tmp_path):
+    work = tmp_path / "work"
+    result = _run(work, "--max_num_epochs", "2")
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    log = result.stdout + result.stderr
+    assert "model requested MACELR" in log and "Building MACELR" in log
+    assert glob.glob(str(work / "checkpoints" / "smoke_run-1_epoch-*.pt"))
+    model_file = work / "smoke.model"
+    assert model_file.exists()
+    rows = _eval_rows(work)
+    initial = next(r for r in rows if r["epoch"] is None)
+    final = max((r for r in rows if r["epoch"] is not None), key=lambda r: r["epoch"])
+    assert final["loss"] < initial["loss"]
+    assert {"lr_share_inter", "mean_abs_q", "max_abs_q"} <= set(final)
+    # the pickled model loads with mace_lr and is a MACELR that evaluates a frame
+    import mace_lr  # noqa: F401
+    from mace_lr.model import MACELR
+
+    # map_location does not move e3nn's compiled Wigner constants; MACECalculator
+    # also calls .to(device) after loading -- so do we.
+    model = torch.load(model_file, weights_only=False, map_location="cpu").to("cpu")
+    assert isinstance(model, MACELR) and model.lr_settings.alpha == 0.4
+    # a state-dict rebuild reproduces the pickled model's predictions
+    from mace.tools.scripts_utils import extract_model
+
+    from tests.model_utils import to_batch
+
+    frame = ase.io.read(WATER20, index=0)
+    from mace.tools import AtomicNumberTable
+
+    zt = AtomicNumberTable([int(z) for z in model.atomic_numbers])
+    data = to_batch([frame], r_max=float(model.r_max), z_table=zt)
+    e_pickled = float(model(data, compute_force=False)["energy"])
+    rebuilt = extract_model(model, map_location="cpu")
+    assert abs(float(rebuilt(data, compute_force=False)["energy"]) - e_pickled) <= 1e-10
+
+    # restart to a third epoch
+    result = _run(work, "--max_num_epochs", "3", "--restart_latest")
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    assert "Loading checkpoint" in result.stdout + result.stderr
+    assert any(r["epoch"] == 2 for r in _eval_rows(work))
+    # restart with a changed alpha is refused
+    bad_yaml = tmp_path / "alpha05.yaml"
+    bad_yaml.write_text(open(LR_YAML).read().replace("alpha: 0.4", "alpha: 0.5"))
+    result = _run(
+        work, "--max_num_epochs", "4", "--restart_latest", lr_yaml=str(bad_yaml)
+    )
+    assert result.returncode != 0
+    assert "lr_alpha" in result.stdout + result.stderr
+
+
+@pytest.mark.gpu
+def test_ema_swa_stage_two_and_smooth_charges(tmp_path):
+    result = _run(
+        tmp_path / "work",
+        "--max_num_epochs",
+        "3",
+        "--ema",
+        "--swa",
+        "--start_swa",
+        "1",
+        name="swa",
+    )
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    assert "Changing loss based on Stage Two" in result.stdout + result.stderr
+    rows = [r for r in _eval_rows(tmp_path / "work") if r["epoch"] is not None]
+    rows.sort(key=lambda r: r["epoch"])
+    q = [r["mean_abs_q"] for r in rows]
+    assert len(q) >= 3
+    for a, b in zip(q, q[1:], strict=False):
+        assert abs(b - a) <= 0.2 * a, q
+
+
+@pytest.mark.gpu
+def test_enable_cueq_is_refused(tmp_path):
+    result = _run(
+        tmp_path / "work", "--max_num_epochs", "1", "--enable_cueq", "True", name="cueq"
+    )
+    assert result.returncode != 0
+    assert "enable_cueq" in result.stdout + result.stderr
+
+
+@pytest.mark.gpu
+def test_two_heads_with_the_term_on_one(tmp_path):
+    """T3.2."""
+    frames = ase.io.read(WATER20, index=":")
+    ase.io.write(tmp_path / "a.xyz", frames[:10])
+    ase.io.write(tmp_path / "b.xyz", frames[10:])
+    lr_yaml = tmp_path / "lr.yaml"
+    lr_yaml.write_text(open(LR_YAML).read() + "heads_enabled: {no_lr: false}\n")
+    heads = json.dumps(
+        {
+            "with_lr": {"train_file": str(tmp_path / "a.xyz")},
+            "no_lr": {"train_file": str(tmp_path / "b.xyz")},
+        }
+    )
+    result = _run(
+        tmp_path / "work",
+        "--max_num_epochs",
+        "1",
+        "--heads",
+        heads,
+        name="heads",
+        lr_yaml=str(lr_yaml),
+        train_file=WATER20,
+    )
+    assert result.returncode == 0, result.stdout[-6000:] + result.stderr[-4000:]
+    import mace_lr  # noqa: F401
+
+    model = torch.load(
+        tmp_path / "work" / "heads.model", weights_only=False, map_location="cpu"
+    )
+    assert model.heads == ["with_lr", "no_lr"]
+    assert model.lr_head_enabled.tolist() == [True, False]
+
+
+@pytest.mark.gpu
+@pytest.mark.slow
+def test_train_float32(tmp_path):
+    result = _run(
+        tmp_path / "work", "--max_num_epochs", "1", dtype="float32", name="f32"
+    )
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+
+
+@pytest.mark.slow
+def test_train_on_cpu(tmp_path):
+    result = _run(
+        tmp_path / "work",
+        "--max_num_epochs",
+        "1",
+        device="cpu",
+        name="cpu",
+        timeout=3600,
+    )
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]

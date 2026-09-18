@@ -34,10 +34,12 @@ test = [
 ]
 dev = ["ruff", "pre-commit"]
 
-# Console scripts are registered in Phase 3, when mace_lr/cli/*.py exist:
-#   mace_lr_run_train, mace_lr_eval_configs, mace_lr_graft_short_range,
-#   mace_lr_diagnose, mace_lr_headroom
-# [project.scripts]
+[project.scripts]
+mace_lr_run_train = "mace_lr.cli.run_train:main"
+mace_lr_eval_configs = "mace_lr.cli.eval_configs:main"
+mace_lr_diagnose = "mace_lr.cli.diagnose:main"
+mace_lr_headroom = "mace_lr.cli.headroom:main"
+# mace_lr_graft_short_range arrives in Phase 6
 
 [tool.setuptools.packages.find]
 include = ["mace_lr*"]

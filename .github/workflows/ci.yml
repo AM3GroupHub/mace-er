@@ -1,0 +1,37 @@
+# CPU-only CI. GPU tests are marked `gpu` and skipped here; the warp CPU
+# backend evaluates the nvalchemiops kernels. Not yet exercised on GitHub
+# (the project is developed on an aarch64 GB10 box); versions are pinned to
+# the ones PLAN.md was written against.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install torch (CPU build)
+        run: pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.11.0"
+      - name: Install pinned dependencies
+        run: |
+          pip install "mace-torch==0.3.15" "nvalchemi-toolkit-ops==0.4.1" "warp-lang==1.17.0" \
+                      "torch-pme==0.5.0" pytest pytest-xdist
+          pip install -e . --no-deps
+          pip check
+      - name: Environment smoke test (T0.1-T0.2, CPU)
+        run: python scripts/env_smoke.py --device cpu --json smoke_cpu.json
+      - name: Tests (CPU, non-GPU)
+        run: pytest -m "not gpu" --device cpu -q
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-cpu
+          path: smoke_cpu.json

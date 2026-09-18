@@ -1,0 +1,29 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.vscode/
+.idea/
+*.swp
+
+# training / MD artefacts
+checkpoints/
+logs/
+results/
+wandb/
+*.pt
+*.model
+*.traj
+*.log
+!experiments/**/RESULTS.md
+
+# large data (keep the small example inputs that are committed explicitly)
+data/
+*.h5
+*.hdf5
+*.lmdb
+*.npy

@@ -1,0 +1,61 @@
+# Upstream map
+
+`mace_lr/register.py` (Phase 2) patches mace-torch **0.3.15** by name and
+relies on line-verified behaviour. This file maps each patch to the upstream
+lines an ACEsuit/mace pull request would change instead, and records the two
+upstream defects found while planning. Paths are relative to the installed
+`mace/` package. Nothing here has been filed upstream yet.
+
+## Patches → upstream lines
+
+| mace_lr patch | upstream location (mace-torch 0.3.15) | what a PR would change |
+|---|---|---|
+| `--model` choices extended with `MACELR` (argparse, wrapper CLI) | `tools/arg_parser.py:134-146` | add `"MACELR"` to the `choices` list |
+| `--lr_arguments` (YAML/JSON file or inline JSON) | `tools/arg_parser.py:423` (`--les_arguments`) | sibling argument |
+| `_build_model` returns `MACELR` for `MACELES`/`FoundationMACELES` when `args.lr_arguments` is set | `tools/model_script_utils.py:269-273, 333-354` | a `MACELR` / `FoundationMACELR` branch |
+| foundation-fine-tuning gate accepts the alias | `tools/model_script_utils.py:79-83` (literal list), `116-118` (rename) | add `"MACELR"` to the list; rename to `FoundationMACELR` |
+| vendored `extract_config_mace_model` (+ `lr_arguments` in the config) | `tools/scripts_utils.py:227-229` (class-name early return), body `227-325` | add `"MACELR"` and serialise `lr_arguments` |
+| `get_params_options` gains a `charge_readouts` group | `tools/scripts_utils.py:786-878` | one more parameter group (no catch-all exists today) |
+| `remove_pt_head` — not patched; MACELR obeys its substring rules | `tools/scripts_utils.py:388-461` (`397`, `405`, `415-458`) | nothing, provided the naming rule holds |
+| class-name asserts for cuEquivariance/OEQ conversion | `cli/run_train.py:777, 781` | extend the allow-lists (MACELR refuses `--enable_cueq/--enable_oeq` for now) |
+| `eval_configs` reads `total_charge`/`charges` keys | `cli/eval_configs.py:141` (BEC gate), `160` (default empty `KeySpecification()`) | use `KeySpecification.from_defaults()` and expose the key flags |
+| `MACECalculator` copies `charges`, `energy_short_range`, `energy_long_range` | `calculators/mace.py:357-368` (`tensor_shapes` property list) | add the keys |
+| `MACELoss` logs `lr_share_inter`, `mean|q|`, `max|q|` | `tools/train.py:566` (instantiation), `589` (class) | optional extra metrics |
+
+## Upstream defects to report
+
+### ACEsuit/mace — `MACELES` has an identically zero long-range virial
+
+`mace/modules/utils.py::prepare_graph` binds `positions = data["positions"]`
+and `cell = data["cell"]` **before** `get_symmetric_displacement` and then
+writes the strained positions only back into `data["positions"]`
+(`utils.py:607-608, 623`); the strained cell computed at `utils.py:99-100` is
+used for the edge shifts and discarded. `GraphContext.positions/cell` are
+therefore unstrained. `MACELES.forward` feeds exactly those to `les`
+(`modules/extensions.py:216-217`), so `∂E_lr/∂D ≡ 0`: the long-range
+contribution to virials and stress is silently missing while forces are
+correct. Verified by finite differences in the planning session (the
+`data["positions"]` + `cell + cell @ sym(D)` construction reproduces the FD
+strain derivative to 1e-11; the MACELES pattern gives exactly 0). Also:
+`node_energy` excludes `E_lr` (`extensions.py:211`).
+
+Status: to be filed with a minimal reproducer once Phase 2's T2.2 test exists.
+
+### NVIDIA/nvalchemi-toolkit-ops 0.4.1 — PME energy/gradient culling inconsistency
+
+Energy spread/gather kernels skip stencil weights ≤ 1e-8
+(`nvalchemiops/math/spline.py:1293, 1355, 1450, 1843, 1908`; comment at
+`1444-1449`), the gradient kernels use `grad_mag > 0` (`1455-1461`). PME forces
+are then the gradient of an un-culled function, not of the returned energy:
+`max|F_analytic − F_FD|` ≈ 2e-5..4e-4 e²/Å² for orders 3–6 (float64, 64 unit
+charges, L 12 Å, α 0.5, mesh 24³), independent of the FD step; explicit Ewald
+8.9e-10. Harmless for training, but it breaks tight FD tests and gives NVE a
+small drift floor. Numbers will be pinned by Phase 1's T1.18.
+
+Status: to be filed with the T1.18 reproducer.
+
+Also worth reporting there: `spline_order ≥ 7` silently returns `−E_self`;
+`ewald_reciprocal_space` double backward is wrong for a non-uniform per-atom
+cotangent (40 % error) while per-system cotangents are exact; a shuffled
+(non-contiguous) `batch_idx` is silently wrong for Ewald; a zero cell returns
+NaN silently.

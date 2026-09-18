@@ -1,0 +1,299 @@
+"""The long-range term for graphs with no cell (T1.12).
+
+The load-bearing claim is not that this term is *reasonable* for a molecule
+but that it is the **same quantity** the periodic term computes: grow a cube
+around a cluster and the periodic ``recip - self - background`` must converge
+onto the direct ``erf`` sum as 1/L^3. That single check would catch a wrong
+alpha convention, a missing factor of one half, a self term added or forgotten
+and a wrong unit conversion.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+import torch
+
+from mace_lr.lr import IsolatedLongRangeEnergy, LongRangeEnergy, build_long_range_energy
+from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+
+DT = torch.float64
+ALPHA = 0.4
+
+
+def cluster(n=8, spread=6.0, seed=0, charged=0.0, device="cpu"):
+    rng = np.random.default_rng(seed)
+    pos = torch.tensor(rng.uniform(0.0, spread, size=(n, 3)), dtype=DT, device=device)
+    q = rng.normal(size=n)
+    q = q - q.mean() + charged / n
+    return pos, torch.tensor(q, dtype=DT, device=device)
+
+
+def pairwise_erf(pos, q, alpha=ALPHA):
+    """The textbook sum, written out independently of the implementation."""
+    c = pos.detach().cpu().numpy()
+    qq = q.detach().cpu().numpy()
+    total = 0.0
+    for i in range(len(qq)):
+        for j in range(i + 1, len(qq)):
+            r = float(np.linalg.norm(c[i] - c[j]))
+            total += qq[i] * qq[j] * math.erf(alpha * r) / r
+    return total * KE
+
+
+def isolated_pbc(num_graphs, device):
+    return torch.zeros((num_graphs, 3), dtype=torch.bool, device=device)
+
+
+class TestMatchesThePeriodicTerm:
+    @pytest.mark.gpu  # ~10^6 k-vectors at L = 160 A; the explicit sum needs the GPU
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"method": "ewald", "accuracy": 1e-10},
+            {"method": "reference", "accuracy": 1e-10},
+        ],
+        ids=["ewald", "reference"],
+    )
+    def test_converges_to_the_periodic_result_as_the_cell_grows(self, request, kwargs):
+        """T1.12: 1/L^3 convergence; L = 80/160 always, 320 under --runslow."""
+        device = "cuda"
+        pos, q = cluster(device=device)
+        reference = IsolatedLongRangeEnergy(alpha=ALPHA)(pos, q).sum()
+        periodic = LongRangeEnergy(alpha=ALPHA, **kwargs)
+        lengths = (
+            (80.0, 160.0, 320.0)
+            if request.config.getoption("--runslow")
+            else (80.0, 160.0)
+        )
+        diffs = []
+        for length in lengths:
+            box = torch.eye(3, dtype=DT, device=device) * length
+            shifted = pos + length / 2 - 3.0
+            diffs.append(abs(float(periodic(shifted, q, box).sum() - reference)))
+        assert diffs[0] > diffs[1]
+        for coarse, fine in zip(diffs, diffs[1:], strict=False):
+            assert coarse / fine == pytest.approx(8.0, rel=0.15)
+        assert diffs[1] < 5e-4
+        if len(diffs) == 3:
+            assert diffs[2] < 2e-4
+
+    def test_matches_a_hand_written_pair_sum(self, device):
+        pos, q = cluster(n=6, seed=3, device=device)
+        got = float(IsolatedLongRangeEnergy(alpha=ALPHA)(pos, q).sum())
+        assert got == pytest.approx(pairwise_erf(pos, q), rel=1e-12)
+
+    def test_no_self_energy_is_left_in(self, device):
+        pos = torch.zeros((1, 3), dtype=DT, device=device)
+        q = torch.tensor([1.5], dtype=DT, device=device)
+        assert float(IsolatedLongRangeEnergy(alpha=ALPHA)(pos, q).sum()) == 0.0
+
+    def test_the_periodic_class_dispatches_isolated_graphs_to_the_same_kernel(
+        self, device
+    ):
+        pos, q = cluster(device=device)
+        dummy = (
+            torch.eye(3, dtype=DT, device=device) * 44.0
+        )  # what MACE gives a molecule
+        via_dispatch = LongRangeEnergy(alpha=ALPHA, method="reference")(
+            pos, q, dummy, pbc=isolated_pbc(1, device)
+        )
+        direct = IsolatedLongRangeEnergy(alpha=ALPHA)(pos, q)
+        assert torch.allclose(via_dispatch, direct, atol=1e-14)
+
+
+class TestPhysics:
+    def test_invariant_under_translation_and_rotation(self, device):
+        pos, q = cluster(device=device)
+        term = IsolatedLongRangeEnergy(alpha=ALPHA)
+        base = float(term(pos, q).sum())
+        shifted = float(
+            term(pos + torch.tensor([3.1, -2.0, 7.7], dtype=DT, device=device), q).sum()
+        )
+        assert shifted == pytest.approx(base, rel=1e-12)
+        theta = 0.7
+        rot = torch.tensor(
+            [
+                [math.cos(theta), -math.sin(theta), 0.0],
+                [math.sin(theta), math.cos(theta), 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=DT,
+            device=device,
+        )
+        assert float(term(pos @ rot.T, q).sum()) == pytest.approx(base, rel=1e-12)
+
+    def test_permutation_invariant(self, device):
+        pos, q = cluster(device=device)
+        term = IsolatedLongRangeEnergy(alpha=ALPHA)
+        order = torch.randperm(pos.shape[0], device=device)
+        assert float(term(pos[order], q[order]).sum()) == pytest.approx(
+            float(term(pos, q).sum()), rel=1e-12
+        )
+
+    def test_charged_clusters_are_finite_and_correct(self, device):
+        """No background is needed without periodic images: an ion is just an ion."""
+        for net in (-2.0, -1.0, 1.0, 3.0):
+            pos, q = cluster(charged=net, seed=11, device=device)
+            assert float(q.sum()) == pytest.approx(net, abs=1e-12)
+            got = float(IsolatedLongRangeEnergy(alpha=ALPHA)(pos, q).sum())
+            assert math.isfinite(got)
+            assert got == pytest.approx(pairwise_erf(pos, q), rel=1e-12)
+
+    def test_batching_matches_graph_by_graph(self, device):
+        c0, q0 = cluster(seed=1, device=device)
+        c1, q1 = cluster(seed=2, n=5, device=device)
+        batch = torch.cat(
+            [
+                torch.zeros(8, dtype=torch.long, device=device),
+                torch.ones(5, dtype=torch.long, device=device),
+            ]
+        )
+        term = IsolatedLongRangeEnergy(alpha=ALPHA)
+        batched = term(torch.cat([c0, c1]), torch.cat([q0, q1]), batch=batch)
+        assert float(batched[:8].sum()) == pytest.approx(
+            float(term(c0, q0).sum()), rel=1e-12
+        )
+        assert float(batched[8:].sum()) == pytest.approx(
+            float(term(c1, q1).sum()), rel=1e-12
+        )
+        # and through the dispatching class, with dummy cells
+        dummy = torch.eye(3, dtype=DT, device=device).expand(2, 3, 3) * 44.0
+        dispatched = LongRangeEnergy(alpha=ALPHA, method="reference")(
+            torch.cat([c0, c1]),
+            torch.cat([q0, q1]),
+            dummy,
+            batch,
+            isolated_pbc(2, device),
+        )
+        assert torch.allclose(dispatched, batched, atol=1e-14)
+
+    def test_graph_mask_removes_a_graph_exactly(self, device):
+        c0, q0 = cluster(seed=1, device=device)
+        c1, q1 = cluster(seed=2, n=5, device=device)
+        batch = torch.cat(
+            [
+                torch.zeros(8, dtype=torch.long, device=device),
+                torch.ones(5, dtype=torch.long, device=device),
+            ]
+        )
+        term = IsolatedLongRangeEnergy(alpha=ALPHA)
+        masked = term(
+            torch.cat([c0, c1]),
+            torch.cat([q0, q1]),
+            batch=batch,
+            graph_mask=torch.tensor([True, False], device=device),
+        )
+        assert float(masked[8:].abs().max()) == 0.0
+        assert torch.allclose(masked[:8], term(c0, q0), atol=1e-14)
+
+    def test_too_many_isolated_atoms_are_refused(self, device):
+        pos, q = cluster(n=12, device=device)
+        with pytest.raises(ValueError, match="max_isolated_atoms"):
+            IsolatedLongRangeEnergy(alpha=ALPHA, max_isolated_atoms=10)(pos, q)
+        with pytest.raises(ValueError, match="max_isolated_atoms"):
+            LongRangeEnergy(alpha=ALPHA, method="reference", max_isolated_atoms=10)(
+                pos,
+                q,
+                torch.eye(3, dtype=DT, device=device) * 44.0,
+                pbc=isolated_pbc(1, device),
+            )
+
+
+class TestDifferentiability:
+    def test_force_matches_finite_difference(self, device):
+        pos, q = cluster(n=6, seed=5, device=device)
+        term = IsolatedLongRangeEnergy(alpha=ALPHA)
+        leaf = pos.clone().requires_grad_(True)
+        (grad,) = torch.autograd.grad(term(leaf, q).sum(), leaf)
+        eps = 1e-6
+        for i in (0, 3, 5):
+            for k in range(3):
+                plus, minus = pos.clone(), pos.clone()
+                plus[i, k] += eps
+                minus[i, k] -= eps
+                fd = float(term(plus, q).sum() - term(minus, q).sum()) / (2 * eps)
+                assert float(grad[i, k]) == pytest.approx(fd, abs=1e-8)
+
+    def test_gradcheck_and_gradgradcheck(self, device):
+        pos, q = cluster(n=5, seed=6, device=device)
+        term = IsolatedLongRangeEnergy(alpha=ALPHA)
+        inputs = (pos.clone().requires_grad_(True), q.clone().requires_grad_(True))
+        assert torch.autograd.gradcheck(
+            lambda p, c: term(p, c), inputs, eps=1e-6, atol=1e-6
+        )
+        assert torch.autograd.gradgradcheck(
+            lambda p, c: term(p, c), inputs, eps=1e-6, atol=1e-6
+        )
+
+    def test_survives_double_backward_through_a_force_loss(self, device):
+        pos, q = cluster(n=5, seed=6, device=device)
+        term = IsolatedLongRangeEnergy(alpha=ALPHA)
+        leaf = pos.clone().requires_grad_(True)
+        c = q.clone().requires_grad_(True)
+        (grad,) = torch.autograd.grad(term(leaf, c).sum(), leaf, create_graph=True)
+        (grad_q,) = torch.autograd.grad(grad.pow(2).sum(), c)
+        assert torch.isfinite(grad_q).all() and float(grad_q.abs().sum()) > 0.0
+
+    def test_coincident_atoms_do_not_produce_nan_gradients(self, device):
+        """sqrt(0) has an infinite derivative: the diagonal is removed before the square root."""
+        pos = torch.zeros((3, 3), dtype=DT, device=device)
+        pos[1, 0] = 1.5
+        pos[2, 1] = 2.5
+        q = torch.tensor([1.0, -0.5, -0.5], dtype=DT, device=device)
+        leaf = pos.clone().requires_grad_(True)
+        (grad,) = torch.autograd.grad(
+            IsolatedLongRangeEnergy(alpha=ALPHA)(leaf, q).sum(), leaf
+        )
+        assert torch.isfinite(grad).all()
+        # two atoms exactly on top of each other: the small-r series branch
+        pos2 = torch.zeros((2, 3), dtype=DT, device=device)
+        q2 = torch.tensor([1.0, -1.0], dtype=DT, device=device)
+        energy = IsolatedLongRangeEnergy(alpha=ALPHA)(pos2, q2).sum()
+        assert float(energy) == pytest.approx(
+            -(2 * ALPHA / math.sqrt(math.pi)) * KE, rel=1e-12
+        )
+
+
+class TestConfiguration:
+    def test_periodic_only_settings_are_refused(self):
+        for bad in (
+            {"slab_correction": True},
+            {"pbc": [True, True, False]},
+            {"mesh_dimensions": [8, 8, 8]},
+            {"k_cutoff": 1.0},
+            {"slab_open_axis_length": 40.0},
+        ):
+            with pytest.raises(ValueError, match="do not apply to"):
+                IsolatedLongRangeEnergy(alpha=0.4, **bad)
+
+    def test_schema_defaults_are_not_mistaken_for_settings(self):
+        from mace_lr.lr.term import DEFAULT_ACCURACY, DEFAULT_SPLINE_ORDER
+
+        term = IsolatedLongRangeEnergy(
+            method="isolated",
+            alpha=0.4,
+            mesh_spacing=None,
+            mesh_dimensions=None,
+            spline_order=DEFAULT_SPLINE_ORDER,
+            k_cutoff=None,
+            accuracy=DEFAULT_ACCURACY,
+            slab_correction=False,
+            pbc=None,
+        )
+        assert term.alpha == 0.4
+
+    def test_rejects_nonpositive_alpha(self):
+        with pytest.raises(ValueError, match="alpha must be positive"):
+            IsolatedLongRangeEnergy(alpha=0.0)
+
+    def test_serialization_round_trip(self):
+        term = IsolatedLongRangeEnergy(alpha=0.37)
+        restored = build_long_range_energy(term.serialize())
+        assert isinstance(restored, IsolatedLongRangeEnergy) and restored.alpha == 0.37
+
+    def test_needs_cell_distinguishes_the_two(self):
+        assert IsolatedLongRangeEnergy(alpha=0.4).needs_cell is False
+        assert LongRangeEnergy(alpha=0.4, method="reference").needs_cell is True

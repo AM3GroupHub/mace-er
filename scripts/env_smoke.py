@@ -78,7 +78,9 @@ def oracle_reciprocal_energy(positions, charges, cell, alpha, accuracy=1e-14):
     exp(-k^2 / 4 alpha^2) > accuracy is included. Cell rows are lattice vectors.
     """
     volume = torch.linalg.det(cell).abs()
-    recip_vectors = 2.0 * math.pi * torch.linalg.inv(cell).T  # rows b_i, a_i.b_j = 2pi d_ij
+    recip_vectors = (
+        2.0 * math.pi * torch.linalg.inv(cell).T
+    )  # rows b_i, a_i.b_j = 2pi d_ij
     k_cut = 2.0 * alpha * math.sqrt(-math.log(accuracy))
     # |n_i| = |k . a_i| / 2pi <= k_cut |a_i| / 2pi for any cell shape
     n_max = torch.ceil(k_cut * cell.norm(dim=1) / (2.0 * math.pi)).long().tolist()
@@ -116,7 +118,9 @@ def _sync(device):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument(
+        "--device", default="cuda" if torch.cuda.is_available() else "cpu"
+    )
     parser.add_argument("--alpha", type=float, default=0.5)
     parser.add_argument("--json", default=None, help="write all measured numbers here")
     parser.add_argument(
@@ -143,7 +147,15 @@ def main() -> int:
         print(f"[{'PASS' if passed else 'FAIL'}] {name}: {detail}")
 
     # ---- versions ----------------------------------------------------------
-    for dist in ("mace-torch", "torch", "nvalchemi-toolkit-ops", "warp-lang", "e3nn", "ase", "torch-pme"):
+    for dist in (
+        "mace-torch",
+        "torch",
+        "nvalchemi-toolkit-ops",
+        "warp-lang",
+        "e3nn",
+        "ase",
+        "torch-pme",
+    ):
         try:
             report["versions"][dist] = metadata.version(dist)
         except metadata.PackageNotFoundError:
@@ -252,7 +264,13 @@ def main() -> int:
         # with a strained cell for a physical virial; PLAN.md section 3.2).
         k_vectors = generate_k_vectors_ewald_summation(cell_b, k_cutoff)
         return ewald_reciprocal_space(
-            pos, q, cell_b, k_vectors, alpha_t, batch_idx=batch_idx, energy_reduction="atom"
+            pos,
+            q,
+            cell_b,
+            k_vectors,
+            alpha_t,
+            batch_idx=batch_idx,
+            energy_reduction="atom",
         )
 
     # ---- T0.3 first call -----------------------------------------------------
@@ -263,7 +281,9 @@ def main() -> int:
     first_call = time.perf_counter() - t0
     report["first_pme_call_s"] = first_call
     if device.type == "cuda":
-        check("T0.3 first GPU PME call < 60 s", first_call < 60.0, f"{first_call:.2f} s")
+        check(
+            "T0.3 first GPU PME call < 60 s", first_call < 60.0, f"{first_call:.2f} s"
+        )
     else:
         print(f"[info] first CPU PME call (warp CPU compile): {first_call:.2f} s")
     _sync(device)
@@ -341,7 +361,9 @@ def main() -> int:
             (grad_q,) = torch.autograd.grad(loss, q)
             grads[name] = grad_q.detach()
             finite &= bool(torch.isfinite(grad_q).all())
-            detail_parts.append(f"{name}: max|dloss/dq| {grad_q.abs().max().item():.4e}")
+            detail_parts.append(
+                f"{name}: max|dloss/dq| {grad_q.abs().max().item():.4e}"
+            )
         except Exception as exc:  # noqa: BLE001
             finite = False
             detail_parts.append(f"{name}: {exc!r}")

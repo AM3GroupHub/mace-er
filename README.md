@@ -98,24 +98,41 @@ Short form: `erfc(α · r_max) ≲ 1e-3` with MACE's per-layer `r_max`
 fixed `mesh_dimensions` preferred; spline order 6; validate the mesh with the
 explicit k-sum on that very mesh.
 
-## `pme` or `ewald`
+## `pme`, `ewald` or `reference`
 
-Both evaluate the same reciprocal sum minus the self term. `pme` is
-O(N log N) and is the training backend; `ewald` is the exact oracle used to
-check a mesh and in tests. On the GB10 the explicit sum is never faster than
-PME (207 vs 20 ms at 2048 atoms).
+All three evaluate the same reciprocal sum minus the self term and background.
+`pme` is O(N log N) and is the training backend; `ewald` (nvalchemiops'
+explicit k-sum) is the exact oracle used to check a mesh; `reference` is a
+pure-torch explicit k-sum that needs no nvalchemiops — slow, but exactly
+consistent between energy and gradient, so it carries the tight
+finite-difference tests. For 10×192 atoms at a 10³ mesh the term costs 20 ms
+(float64) / 9 ms (float32) per training step with forces on the GB10, 26 ms
+with the strain derivative; the explicit sum at the default accuracy is 14 ms
+there but scales as O(N·K). See `experiments/phase1/README.md`.
 
 ## Non-periodic systems
 
-*(Phase 1/6.)* Graphs with `pbc = FFF` get the infinite-volume limit of the
-same split, `½ Σ_{i≠j} q_i q_j erf(α r_ij)/r_ij`, dispatched per graph from
-`data["pbc"]`, so periodic and isolated frames can share one batch.
+Graphs with `pbc = FFF` get the infinite-volume limit of the same split,
+`½ Σ_{i≠j} q_i q_j erf(α r_ij)/r_ij` (no self term, no background, no
+cutoff), dispatched per graph from `data["pbc"]`, so periodic and isolated
+frames share one batch and one backbone. It is the *same quantity*: putting an
+8-charge cluster in a cube of side L, the periodic `recip − self − background`
+converges onto it as 1/L³ (−2.4e-3 eV at 80 Å, −3.0e-4 eV at 160 Å, ratio
+8.0). The dense O(N²) kernel refuses more than `max_isolated_atoms` (5000)
+isolated atoms per batch. *(Dataset example: Phase 6.)*
 
 ## Slabs
 
-*(Phase 1/6.)* `pbc = TTF` with `slab_correction: true` adds the
-Yeh–Berkowitz term; `slab_open_axis_length` fixes the open-axis cell length
-(MACE inflates it for the neighbour list). Require `L_vac ≥ 1.5 L_∥`.
+`pbc = TTF` with `slab_correction: true` adds the Yeh–Berkowitz term
+(Ballenegger form for charged slabs) to that graph; a 2D-periodic graph with
+the correction off is refused. `slab_open_axis_length` fixes the open-axis
+cell length (MACE inflates that row for its neighbour list); the slab is
+unwrapped around its vacuum gap and refused if it fills more than half of the
+axis, because the correction uses raw normal coordinates. With the correction
+a polar 14 Å slab's energy is independent of the open-axis length to 2e-5 eV
+over 40–160 Å; without it, it drifts by 10 %. The residual scales as
+`exp(−2π L_vac/L_∥)`, so keep `L_vac ≥ 1.5 L_∥` (a warning is issued below).
+*(Dataset example: Phase 6.)*
 
 ## Several levels of theory (multi-head training)
 
@@ -177,10 +194,15 @@ pytest -q --device cpu    # CPU only (what CI runs)
 pytest -q --runslow       # include the slow physics gates
 ```
 
-Test files follow deepmd-lr's: `test_env` (Phase 0), `test_pme_physics`,
-`test_lr_term`, `test_isolated_term` (Phase 1), `test_charge_head`,
-`test_joint_model`, `test_pbc_dispatch`, `test_plugin_registration`,
-`test_state_dict_keys` (Phase 2), and so on per PLAN.md.
+Test files follow deepmd-lr's: `test_env` (Phase 0); `test_pme_physics`
+(the nvalchemiops engine itself, with its 0.4.1 quirks pinned),
+`test_lr_term` (our term against three independent oracles, gradients,
+stress, batching, slabs, timing), `test_isolated_term`, `test_argcheck`
+(Phase 1); `test_charge_head`, `test_joint_model`, `test_pbc_dispatch`,
+`test_plugin_registration`, `test_state_dict_keys` (Phase 2), and so on per
+PLAN.md. Two tests are expected failures pinning nvalchemiops 0.4.1 defects
+(Ewald double backward with a per-atom cotangent); they turn into failures the
+day upstream fixes them, which is the point.
 
 ## Results
 
@@ -191,7 +213,7 @@ Test files follow deepmd-lr's: `test_env` (Phase 0), `test_pme_physics`,
 | Phase | | |
 |---|---|---|
 | 0 | Environment + PME validation, repo bootstrap | **done** (2026-09-18) |
-| 1 | Oracles and the long-range term (`LongRangeEnergy`, reciprocal-only, eV) | |
+| 1 | Oracles and the long-range term (`LongRangeEnergy`, reciprocal-only, eV) | **done** (2026-09-18) |
 | 2 | Charge head, `MACELR`, registration | |
 | 3 | CLI, ASE calculator, training smoke | |
 | 4 | Known-limit trainings (synthetic molten salt, α sweep) | |

@@ -58,3 +58,6 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+# The formatter wraps code at 88; long strings, error messages and docstring
+# formulas are allowed to exceed it.
+ignore = ["E501"]

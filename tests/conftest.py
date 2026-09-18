@@ -20,11 +20,17 @@ Markers: ``gpu`` (skipped without CUDA), ``slow`` (needs ``--runslow``).
 # isort: off
 import mace  # noqa: F401  -- must stay first, see the module docstring
 
+import mace_lr  # noqa: F401  -- registers the MACELR patches before any test module binds MACE names
+
 # isort: on
 from pathlib import Path
 
 import pytest
 import torch
+
+# MACE builds AtomicData in torch's default dtype; every model-level gate in
+# this suite is float64 (the CLI does the same via --default_dtype float64).
+torch.set_default_dtype(torch.float64)
 
 
 def pytest_addoption(parser):

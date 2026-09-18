@@ -39,7 +39,8 @@ k_e = 14.399645351950541 eV·Å/e²    (= ase.units.Hartree * ase.units.Bohr, CO
   order, slab and isolated settings are runtime choices (the term has no
   parameters and no buffers).
 * Per-atom `E_lr` (`energy_reduction="atom"`) is folded into `node_energy`
-  (departure from upstream `MACELES`; PLAN.md Q8).
+  (decided 2026-09-18; a departure from upstream `MACELES`, whose
+  `node_energy` excludes it).
 * The global sign of `q` is unobservable (`E` is bilinear in `q`); report `|q|`
   and relative signs only.
 

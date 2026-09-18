@@ -79,8 +79,11 @@ def check_environment() -> None:
 
 check_environment()
 
-# Phase 2 adds here:
-#   from .register import install_core
-#   if _os.environ.get("MACE_LR_NO_PATCH") != "1":
-#       install_core()
-# so that pickled MACELR .model files rebuild inside a bare MACECalculator.
+# Import-time registration: a pickled MACELR .model unpickled inside a bare
+# MACECalculator, or rebuilt by extract_model / remove_pt_head, needs the
+# patched extract_config_mace_model already in place. MACE_LR_NO_PATCH=1 skips
+# it (for inspecting the stock behaviour).
+if _os.environ.get("MACE_LR_NO_PATCH") != "1":
+    from .register import install_core as _install_core
+
+    _install_core()

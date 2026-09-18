@@ -51,6 +51,15 @@ markers = [
     "slow: long-running test, enabled with --runslow",
 ]
 addopts = "-ra"
+filterwarnings = [
+    # e3nn / MACE TorchScript plumbing noise, thousands per run
+    "ignore:The TorchScript type system doesn't support instance-level annotations:UserWarning",
+    "ignore:.*torch.jit.script_method.*is deprecated:DeprecationWarning",
+    "ignore:Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected:UserWarning",
+    "ignore:To copy construct from a tensor:UserWarning",
+    "ignore:.*torch.jit.script. is deprecated:DeprecationWarning",
+    "ignore:.*torch.jit.save. is deprecated:DeprecationWarning",
+]
 
 [tool.ruff]
 line-length = 88

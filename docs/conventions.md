@@ -95,6 +95,15 @@ the same mesh — but:
 * NVE drift has a small floor; the conservation gate allows
   `|drift(0.25 fs)| < 0.02 meV/atom/ps` as an alternative to the 0.3× scaling.
 
+Second derivatives (verified 2026-09-18, Phase 1): every training direction is
+exact for PME as well as Ewald — `d/dq` of the position gradient (force loss)
+and `d/dq` of the strain gradient (stress loss) match finite differences to
+~1e-10 even when the cell requires grad. Only the reverse order, `d/d(cell)` or
+`d/d(positions)` of the PME *charge gradient* `dE/dq` with a cell that requires
+grad, is ~3e-5 relative off; training never differentiates in that order, and
+`tests/test_lr_term.py` pins it in a `[1e-8, 1e-3]` band so an upstream fix is
+noticed.
+
 Other verified traps: `int64 batch_idx` raises in PME; a **zero cell gives
 NaN silently**; `mesh_spacing=` sizes the mesh from `cell[0]` only; Ewald with
 *detached* k-vectors gives an unphysical virial; Ewald double backward with a
@@ -102,6 +111,16 @@ non-uniform per-atom cotangent is wrong (per-system cotangent, MACE's path, is
 exact); `compute_slab_correction` uses raw unwrapped z; PME is
 translation-variant at the discretisation level (rel ~6e-5 at a 10³ mesh);
 `torch.jit.script` of the call fails; `torch.compile` cannot double-backward.
+
+## torch-pme as a cross-check
+
+`torchpme.EwaldCalculator` takes `lr_wavelength` and derives
+`ns = ceil(|a_i| · (2π/λ) / 2π)` grid points per axis, then uses the FFT
+frequencies of that grid, which span only ±ns/2. Its effective |k| cutoff is
+therefore **half** of 2π/λ: at λ = 2π/k_cut the k-sum was 3.4e-4 eV short on a
+16-charge, 12 Å cell; at λ = π/k_cut it agrees with our explicit Ewald sum to
+1e-14. `mace_lr/lr/reference/torchpme_ref.py` passes π/k_cut. Its real-space
+part with `smearing = 1/(√2 α)` matches our `erfc(αr)/r` lattice sum to 3e-15.
 
 ## "LR share" metrics
 

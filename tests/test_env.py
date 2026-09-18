@@ -21,12 +21,20 @@ PY = sys.executable
 
 def _vtuple(version: str) -> tuple[int, ...]:
     core = version.split("+")[0]
-    return tuple(int("".join(c for c in p if c.isdigit()) or 0) for p in core.split(".")[:3])
+    return tuple(
+        int("".join(c for c in p if c.isdigit()) or 0) for p in core.split(".")[:3]
+    )
 
 
 def _run(code_or_args, timeout=900):
-    args = [PY, "-c", code_or_args] if isinstance(code_or_args, str) else [PY, *code_or_args]
-    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=REPO)
+    args = (
+        [PY, "-c", code_or_args]
+        if isinstance(code_or_args, str)
+        else [PY, *code_or_args]
+    )
+    return subprocess.run(
+        args, capture_output=True, text=True, timeout=timeout, cwd=REPO
+    )
 
 
 # --- versions -----------------------------------------------------------------
@@ -106,17 +114,30 @@ def test_e3nn_o3_needs_the_env_var_mace_sets():
     If the bare import ever starts working (e3nn or torch fixed it), this test
     skips with a note so the rule can be relaxed deliberately.
     """
-    env = {k: v for k, v in os.environ.items() if k != "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"}
+    env = {
+        k: v for k, v in os.environ.items() if k != "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"
+    }
     bare = subprocess.run(
-        [PY, "-c", "from e3nn import o3"], capture_output=True, text=True, timeout=600, env=env, cwd=REPO
+        [PY, "-c", "from e3nn import o3"],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env=env,
+        cwd=REPO,
     )
     with_mace = subprocess.run(
         [PY, "-c", "import mace; from e3nn import o3; print('ok')"],
-        capture_output=True, text=True, timeout=600, env=env, cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env=env,
+        cwd=REPO,
     )
     assert with_mace.returncode == 0, with_mace.stderr[-3000:]
     if bare.returncode == 0:
-        pytest.skip("e3nn.o3 now imports without the env var; the import-order rule can be relaxed")
+        pytest.skip(
+            "e3nn.o3 now imports without the env var; the import-order rule can be relaxed"
+        )
     assert "weights_only" in bare.stderr, bare.stderr[-3000:]
 
 

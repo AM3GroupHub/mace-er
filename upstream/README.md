@@ -54,7 +54,12 @@ small drift floor. Numbers will be pinned by Phase 1's T1.18.
 
 Status: to be filed with the T1.18 reproducer.
 
-Also worth reporting there: `spline_order ≥ 7` silently returns `−E_self`;
+Also worth reporting there (Phase 1 measurements): with a cell that requires
+grad, `d/d(cell)` and `d/d(positions)` of the PME *charge gradient*
+(`compute_charge_gradients` path / double backward of `dE/dq`) are ~3e-5
+relative off finite differences, while the reverse order used in training
+(`d/dq` of the position and strain gradients) is exact to 1e-10;
+`spline_order ≥ 7` silently returns `−E_self`;
 `ewald_reciprocal_space` double backward is wrong for a non-uniform per-atom
 cotangent (40 % error) while per-system cotangents are exact; a shuffled
 (non-contiguous) `batch_idx` is silently wrong for Ewald; a zero cell returns

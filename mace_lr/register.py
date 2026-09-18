@@ -1,0 +1,369 @@
+"""Register MACELR with mace-torch 0.3.15 without editing it.
+
+MACE has no plugin registry: ``--model`` is a fixed ``choices`` list, model
+construction is an if-chain in ``mace.tools.model_script_utils._build_model``,
+``extract_config_mace_model`` returns ``{"error": ...}`` for any class it does
+not know, and ``get_params_options`` enumerates parameter groups with no
+catch-all. The patches below are idempotent and delegate to the originals for
+every stock model. Two tiers:
+
+* :func:`install_core` -- applied at ``import mace_lr`` (so a pickled
+  ``.model`` rebuilt inside a bare ``MACECalculator``, ``extract_model`` or
+  ``remove_pt_head`` works). Touches only ``mace.tools.scripts_utils`` and
+  ``mace.tools.model_script_utils``: the vendored ``extract_config_mace_model``,
+  the ``_build_model`` branch that returns MACELR when ``args.lr_arguments`` is
+  set, and the ``charge_readouts`` optimizer group.
+* :func:`install_cli` -- called by the wrapper CLIs only. Imports
+  ``mace.cli.run_train`` (heavy) and rebinds the names it imported with
+  ``from ... import``, plus ``mace.tools.train.MACELoss`` (extra metrics).
+  :func:`extend_arg_parser` adds ``MACELR`` to ``--model`` and ``--lr_arguments``.
+
+``upstream/README.md`` maps every patch to the lines an ACEsuit/mace PR would
+change instead.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+from typing import Any
+
+import mace
+import mace.tools.model_script_utils as model_script_utils
+import mace.tools.scripts_utils as scripts_utils
+import torch
+from e3nn import o3
+
+import mace_lr
+
+SUPPORTED_MODEL_ALIASES = ("MACELES", "FoundationMACELES")
+_ORIGINALS: dict[str, Any] = {}
+
+
+# --------------------------------------------------------------------------- vendored
+def extract_config_mace_model(model: torch.nn.Module) -> dict[str, Any]:
+    """``mace.tools.scripts_utils.extract_config_mace_model`` (0.3.15) plus MACELR.
+
+    Vendored because the original's class-name check is its first statement
+    and returns early, so a delegating wrapper cannot reach the body. For every
+    class other than MACELR the original is called; for MACELR the same config
+    is built and ``lr_arguments`` (the resolved ``long_range`` block) is added.
+    """
+    if model.__class__.__name__ != "MACELR":
+        return _ORIGINALS["extract_config_mace_model"](model)
+
+    def radial_to_name(radial_type):
+        if radial_type == "BesselBasis":
+            return "bessel"
+        if radial_type == "GaussianBasis":
+            return "gaussian"
+        if radial_type == "ChebychevBasis":
+            return "chebyshev"
+        return radial_type
+
+    def radial_to_transform(radial):
+        if not hasattr(radial, "distance_transform"):
+            return None
+        if radial.distance_transform.__class__.__name__ == "AgnesiTransform":
+            return "Agnesi"
+        if radial.distance_transform.__class__.__name__ == "SoftTransform":
+            return "Soft"
+        return radial.distance_transform.__class__.__name__
+
+    scale = model.scale_shift.scale
+    shift = model.scale_shift.shift
+    heads = model.heads if hasattr(model, "heads") else ["default"]
+    model_mlp_irreps = (
+        o3.Irreps(str(model.readouts[-1].hidden_irreps))
+        if model.num_interactions.item() > 1
+        else 1
+    )
+    try:
+        correlation = (
+            len(model.products[0].symmetric_contractions.contractions[0].weights) + 1
+        )
+    except AttributeError:
+        correlation = model.products[0].symmetric_contractions.contraction_degree
+    config = {
+        "r_max": model.r_max.item(),
+        "num_bessel": len(model.radial_embedding.bessel_fn.bessel_weights),
+        "num_polynomial_cutoff": model.radial_embedding.cutoff_fn.p.item(),
+        "max_ell": model.spherical_harmonics._lmax,  # noqa: SLF001
+        "interaction_cls": model.interactions[-1].__class__,
+        "interaction_cls_first": model.interactions[0].__class__,
+        "num_interactions": model.num_interactions.item(),
+        "num_elements": len(model.atomic_numbers),
+        "hidden_irreps": o3.Irreps(str(model.products[0].linear.irreps_out)),
+        "edge_irreps": model.edge_irreps if hasattr(model, "edge_irreps") else None,
+        "MLP_irreps": (
+            o3.Irreps(f"{model_mlp_irreps.count((0, 1)) // len(heads)}x0e")
+            if model.num_interactions.item() > 1
+            else 1
+        ),
+        "gate": (
+            model.readouts[-1].non_linearity._modules["acts"][0].f  # noqa: SLF001
+            if model.num_interactions.item() > 1
+            else None
+        ),
+        "use_reduced_cg": (
+            model.use_reduced_cg if hasattr(model, "use_reduced_cg") else False
+        ),
+        "use_so3": model.use_so3 if hasattr(model, "use_so3") else False,
+        "use_edge_irreps_first": (
+            model.use_edge_irreps_first
+            if hasattr(model, "use_edge_irreps_first")
+            else False
+        ),
+        "use_agnostic_product": (
+            model.use_agnostic_product
+            if hasattr(model, "use_agnostic_product")
+            else False
+        ),
+        "use_last_readout_only": (
+            model.use_last_readout_only
+            if hasattr(model, "use_last_readout_only")
+            else False
+        ),
+        "use_embedding_readout": (hasattr(model, "embedding_readout")),
+        "readout_cls": model.readouts[-1].__class__,
+        "cueq_config": model.cueq_config if hasattr(model, "cueq_config") else None,
+        "atomic_energies": model.atomic_energies_fn.atomic_energies.cpu().numpy(),
+        "avg_num_neighbors": model.interactions[0].avg_num_neighbors,
+        "atomic_numbers": model.atomic_numbers,
+        "correlation": correlation,
+        "radial_type": radial_to_name(
+            model.radial_embedding.bessel_fn.__class__.__name__
+        ),
+        "embedding_specs": (
+            model.embedding_specs if hasattr(model, "embedding_specs") else None
+        ),
+        "apply_cutoff": model.apply_cutoff if hasattr(model, "apply_cutoff") else True,
+        "radial_MLP": scripts_utils.extract_radial_MLP(model),
+        "pair_repulsion": hasattr(model, "pair_repulsion_fn"),
+        "distance_transform": radial_to_transform(model.radial_embedding),
+        "atomic_inter_scale": scale.cpu().numpy(),
+        "atomic_inter_shift": shift.cpu().numpy(),
+        "heads": heads,
+        "lr_arguments": model.lr_arguments,
+    }
+    return config
+
+
+# --------------------------------------------------------------------------- patches
+def _build_model(args, model_config, model_config_foundation, heads):
+    """``_build_model`` that returns MACELR when ``args.lr_arguments`` is set.
+
+    ``configure_model`` only lets ``MACE``/``ScaleShiftMACE``/``MACELES`` through
+    its foundation gate (and renames MACELES -> FoundationMACELES), so the
+    wrapper CLI aliases ``--model MACELR`` to ``MACELES`` and sets
+    ``args.lr_arguments``; a stock ``--model MACELES`` run in a process that
+    imported mace_lr still delegates because it has no ``lr_arguments``.
+    """
+    lr_args = getattr(args, "lr_arguments", None)
+    if lr_args is None or args.model not in SUPPORTED_MODEL_ALIASES:
+        return _ORIGINALS["_build_model"](
+            args, model_config, model_config_foundation, heads
+        )
+    import ast  # noqa: PLC0415
+
+    from mace import modules  # noqa: PLC0415
+
+    from mace_lr.model import MACELR  # noqa: PLC0415
+
+    if isinstance(lr_args, str):
+        lr_args = read_lr_arguments(lr_args)
+    sr_shift = (lr_args or {}).get("sr_shift", "mean")
+
+    if args.model == "FoundationMACELES":
+        config = dict(model_config_foundation)
+        foundation_lr = config.pop("lr_arguments", None)  # a MACELR foundation (graft)
+        if foundation_lr is not None:
+            from mace_lr.argcheck import LongRangeSettings  # noqa: PLC0415
+
+            r_max = float(config["r_max"])
+            new_alpha = LongRangeSettings.from_dict(lr_args, r_max=r_max).alpha
+            old_alpha = LongRangeSettings.from_dict(foundation_lr, r_max=r_max).alpha
+            if abs(new_alpha - old_alpha) > 1e-12:
+                raise ValueError(
+                    f"the foundation MACELR was trained with alpha={old_alpha}; the new "
+                    f"lr_arguments give alpha={new_alpha}. alpha cannot change when "
+                    "starting from trained weights."
+                )
+        if sr_shift == "mean":
+            config["atomic_inter_shift"] = (
+                model_script_utils._determine_atomic_inter_shift(  # noqa: SLF001
+                    args.mean, heads
+                )
+            )
+        logging.info("Building MACELR from a foundation model (fresh charge head)")
+        return MACELR(lr_arguments=lr_args, **config)
+
+    logging.info("Building MACELR (ScaleShiftMACE + latent charges + nvalchemiops PME)")
+    return MACELR(
+        lr_arguments=lr_args,
+        **model_config,
+        pair_repulsion=args.pair_repulsion,
+        distance_transform=args.distance_transform,
+        correlation=args.correlation,
+        gate=modules.gate_dict[args.gate],
+        interaction_cls_first=modules.interaction_classes[args.interaction_first],
+        MLP_irreps=o3.Irreps(args.MLP_irreps),
+        atomic_inter_scale=args.std,
+        atomic_inter_shift=args.mean if sr_shift == "mean" else [0.0] * len(heads),
+        radial_MLP=ast.literal_eval(args.radial_MLP),
+        radial_type=args.radial_type,
+        heads=heads,
+        embedding_specs=args.embedding_specs,
+        use_embedding_readout=args.use_embedding_readout,
+        use_last_readout_only=args.use_last_readout_only,
+        use_agnostic_product=args.use_agnostic_product,
+    )
+
+
+def get_params_options(
+    args: argparse.Namespace, model: torch.nn.Module
+) -> dict[str, Any]:
+    """``get_params_options`` plus a ``charge_readouts`` group, appended LAST.
+
+    Optimizer state dicts are restored positionally on ``--restart_latest``,
+    so the new group must come after MACE's own. Every MACELR parameter must
+    land in exactly one group -- MACE's function has no catch-all and an
+    unlisted submodule would silently never be optimised.
+    """
+    options = _ORIGINALS["get_params_options"](args, model)
+    charge_readouts = getattr(model, "charge_readouts", None)
+    if charge_readouts is not None:
+        factors = json.loads(getattr(args, "lr_params_factors", "{}") or "{}")
+        options["params"].append(
+            {
+                "name": "charge_readouts",
+                "params": list(charge_readouts.parameters()),
+                "weight_decay": 0.0,
+                "lr": factors.get("charge_readouts_lr_factor", 1.0) * args.lr,
+            }
+        )
+        seen: dict[int, int] = {}
+        for group in options["params"]:
+            group["params"] = list(group["params"])
+            for p in group["params"]:
+                seen[id(p)] = seen.get(id(p), 0) + 1
+        model_params = {id(p) for p in model.parameters()}
+        missing = model_params - set(seen)
+        duplicated = [k for k, v in seen.items() if v > 1]
+        if missing or duplicated:
+            names = {id(p): n for n, p in model.named_parameters()}
+            raise RuntimeError(
+                "optimizer parameter groups do not cover the model exactly once: missing "
+                f"{sorted(names[i] for i in missing)}, duplicated {sorted(names[i] for i in duplicated)}"
+            )
+    return options
+
+
+# --------------------------------------------------------------------------- tiers
+def install_core() -> None:
+    """Patch ``scripts_utils`` / ``model_script_utils`` (idempotent, import-time)."""
+    if _ORIGINALS.get("core_installed"):
+        return
+    _ORIGINALS["extract_config_mace_model"] = scripts_utils.extract_config_mace_model
+    _ORIGINALS["_build_model"] = model_script_utils._build_model  # noqa: SLF001
+    _ORIGINALS["get_params_options"] = scripts_utils.get_params_options
+    scripts_utils.extract_config_mace_model = extract_config_mace_model
+    model_script_utils.extract_config_mace_model = extract_config_mace_model
+    model_script_utils._build_model = _build_model  # noqa: SLF001
+    scripts_utils.get_params_options = get_params_options
+    _ORIGINALS["core_installed"] = True
+
+
+#: Modules that bind ``extract_config_mace_model`` by ``from ... import`` (mace 0.3.15).
+CLI_BINDING_MODULES = (
+    "mace.cli.run_train",
+    "mace.cli.convert_e3nn_cueq",
+    "mace.cli.convert_cueq_e3nn",
+    "mace.cli.convert_e3nn_oeq",
+    "mace.cli.convert_oeq_e3nn",
+)
+
+
+def install_cli() -> None:
+    """Rebind the names ``mace.cli.run_train`` imported, and ``mace.tools.train.MACELoss``."""
+    install_core()
+    if _ORIGINALS.get("cli_installed"):
+        return
+    import importlib  # noqa: PLC0415
+
+    from mace_lr.metrics import LongRangeMACELoss  # noqa: PLC0415
+
+    # `mace.tools` re-exports its `train` function, which shadows the submodule
+    # under attribute access; go through the module registry instead.
+    train_module = importlib.import_module("mace.tools.train")
+
+    for name in CLI_BINDING_MODULES:
+        module = importlib.import_module(name)
+        if hasattr(module, "extract_config_mace_model"):
+            module.extract_config_mace_model = extract_config_mace_model
+        if hasattr(module, "get_params_options"):
+            module.get_params_options = get_params_options
+    _ORIGINALS["MACELoss"] = train_module.MACELoss
+    train_module.MACELoss = LongRangeMACELoss
+    _ORIGINALS["cli_installed"] = True
+
+
+def read_lr_arguments(spec: str | dict[str, Any] | None) -> dict[str, Any] | None:
+    """A ``long_range`` block from a YAML/JSON file path or an inline JSON string."""
+    if spec is None or isinstance(spec, dict):
+        return spec
+    text = spec.strip()
+    if os.path.isfile(text):
+        with open(text) as fh:
+            body = fh.read()
+        if text.endswith((".yaml", ".yml")):
+            import yaml  # noqa: PLC0415
+
+            return yaml.safe_load(body) or {}
+        return json.loads(body)
+    if text.startswith("{"):
+        return json.loads(text)
+    raise FileNotFoundError(
+        f"--lr_arguments: {spec!r} is neither a file nor inline JSON"
+    )
+
+
+def extend_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Add ``MACELR`` to ``--model`` and the ``--lr_arguments`` option (wrapper CLI)."""
+    model_action = parser._option_string_actions.get("--model")  # noqa: SLF001
+    if (
+        model_action is not None
+        and model_action.choices is not None
+        and "MACELR" not in model_action.choices
+    ):
+        model_action.choices = list(model_action.choices) + ["MACELR"]
+    if "--lr_arguments" not in parser._option_string_actions:  # noqa: SLF001
+        parser.add_argument(
+            "--lr_arguments",
+            type=str,
+            default=None,
+            help="long_range block for MACELR: path to a YAML/JSON file, or inline JSON",
+        )
+    return parser
+
+
+def alias_model_args(args: argparse.Namespace) -> argparse.Namespace:
+    """``--model MACELR`` -> the MACELES alias that passes configure_model's gates."""
+    if getattr(args, "model", None) == "MACELR":
+        args.model_requested = "MACELR"
+        args.model = "MACELES"
+        args.les_arguments = None
+        if getattr(args, "lr_arguments", None) is None:
+            args.lr_arguments = {}
+        if getattr(args, "enable_cueq", False) or getattr(args, "enable_oeq", False):
+            raise ValueError(
+                "MACELR does not support --enable_cueq / --enable_oeq (class-name allow-lists in mace 0.3.15)"
+            )
+        logging.info("Model requested: MACELR (routed through the MACELES branch)")
+    return args
+
+
+def mace_version_ok() -> bool:
+    return mace.__version__ in mace_lr.SUPPORTED_MACE_VERSIONS

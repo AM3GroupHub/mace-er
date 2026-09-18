@@ -71,14 +71,31 @@ documented fallback if that ever changes. The clone is 6.7 GB.
 
 ## Usage
 
-*(Phase 3.)* `mace_lr_run_train --model MACELR --lr_arguments long_range.yaml …`
-with every stock `mace_run_train` flag unchanged. The `long_range` block is
-deepmd-lr's, pasteable:
+The model class is `mace_lr.model.MACELR`, a `ScaleShiftMACE` with a second
+set of readouts predicting one latent charge per atom (and per head), an exact
+projection onto each graph's `total_charge`, and the reciprocal-space term
+added after `scale_shift`. It takes ScaleShiftMACE's keyword arguments plus
+`lr_arguments`, the deepmd-lr `long_range` block:
 
 ```yaml
-charge_net:  {type: copy_readouts, charge_scale: 0.1}
+charge_net:  {type: copy_readouts, charge_scale: 0.1}     # default; or {type: mlp, neuron: [64, 64]}
 reciprocal:  {alpha: 0.4, method: pme, mesh_dimensions: [10, 10, 10], spline_order: 6}
+heads_enabled: {pt_head: false}                            # optional (pt_head is off by default)
 ```
+
+`alpha: auto` resolves to `round(2.4 / r_max, 2)`; an alpha that leaves more
+than 1 % of `erfc(α r_max)` to the network is refused. Outputs add `charges`,
+`charges_raw`, `energy_short_range`, `energy_long_range` (= `lr_energy`) and
+`node_lr_energy` to MACE's; `node_energy` includes the long-range part.
+Forces, virials and stress come from MACE's own autograd machinery and include
+the electrostatics (upstream `MACELES` drops the long-range virial).
+
+`import mace_lr` registers the class with a stock `mace-torch` 0.3.15: the
+patched `_build_model` returns a MACELR when `args.lr_arguments` is set (the
+CLI in Phase 3 aliases `--model MACELR` through the `MACELES` branch),
+`extract_config_mace_model` learns to serialise `lr_arguments` (so
+`extract_model`, `remove_pt_head` and `mace_eval_configs` work), and the
+optimizer gets a `charge_readouts` group. *(Training CLI: Phase 3.)*
 
 ## Examples
 
@@ -198,9 +215,11 @@ Test files follow deepmd-lr's: `test_env` (Phase 0); `test_pme_physics`
 (the nvalchemiops engine itself, with its 0.4.1 quirks pinned),
 `test_lr_term` (our term against three independent oracles, gradients,
 stress, batching, slabs, timing), `test_isolated_term`, `test_argcheck`
-(Phase 1); `test_charge_head`, `test_joint_model`, `test_pbc_dispatch`,
-`test_plugin_registration`, `test_state_dict_keys` (Phase 2), and so on per
-PLAN.md. Two tests are expected failures pinning nvalchemiops 0.4.1 defects
+(Phase 1); `test_charge_head`, `test_joint_model` (decomposition, FD forces
+and stress with the long-range virial, invariances, double backward to the
+charge head, heads, serialisation), `test_pbc_dispatch` (one batch mixing a
+molecule, a bulk cell, a slab and a disabled head), `test_plugin_registration`,
+`test_state_dict_keys` (Phase 2), and so on per PLAN.md. Two tests are expected failures pinning nvalchemiops 0.4.1 defects
 (Ewald double backward with a per-atom cotangent); they turn into failures the
 day upstream fixes them, which is the point.
 
@@ -214,7 +233,7 @@ day upstream fixes them, which is the point.
 |---|---|---|
 | 0 | Environment + PME validation, repo bootstrap | **done** (2026-09-18) |
 | 1 | Oracles and the long-range term (`LongRangeEnergy`, reciprocal-only, eV) | **done** (2026-09-18) |
-| 2 | Charge head, `MACELR`, registration | |
+| 2 | Charge head, `MACELR`, registration | **done** (2026-09-18) |
 | 3 | CLI, ASE calculator, training smoke | |
 | 4 | Known-limit trainings (synthetic molten salt, α sweep) | |
 | 5 | Water benchmark (like-for-like MACE twin; indicative deepmd-lr table) | |

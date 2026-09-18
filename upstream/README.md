@@ -24,6 +24,13 @@ upstream defects found while planning. Paths are relative to the installed
 
 ## Upstream defects to report
 
+Minor, ACEsuit/mace: with `--loss stress` on a dataset without stress labels the
+end-of-training plot fails with `KeyError: 'rmse_stress'` ("Plotting failed"),
+harmless but noisy; and `torch.load(..., map_location=...)` leaves e3nn's
+compiled Wigner constants on the saving device (the calculator's `.to(device)`
+hides it).
+
+
 ### ACEsuit/mace — `MACELES` has an identically zero long-range virial
 
 `mace/modules/utils.py::prepare_graph` binds `positions = data["positions"]`

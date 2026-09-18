@@ -34,6 +34,7 @@ def base_config(
     use_last_readout_only: bool = False,
     z_table: AtomicNumberTable = Z_TABLE,
     atomic_inter_shift=None,
+    **extra,
 ) -> dict:
     """ScaleShiftMACE keyword arguments for a tiny model."""
     heads = list(heads)
@@ -71,6 +72,7 @@ def base_config(
         atomic_inter_shift=[0.0] * len(heads)
         if atomic_inter_shift is None
         else atomic_inter_shift,
+        **extra,
     )
 
 

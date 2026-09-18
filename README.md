@@ -91,21 +91,52 @@ Forces, virials and stress come from MACE's own autograd machinery and include
 the electrostatics (upstream `MACELES` drops the long-range virial).
 
 `import mace_lr` registers the class with a stock `mace-torch` 0.3.15: the
-patched `_build_model` returns a MACELR when `args.lr_arguments` is set (the
-CLI in Phase 3 aliases `--model MACELR` through the `MACELES` branch),
+patched `_build_model` returns a MACELR when `args.lr_arguments` is set,
 `extract_config_mace_model` learns to serialise `lr_arguments` (so
 `extract_model`, `remove_pt_head` and `mace_eval_configs` work), and the
-optimizer gets a `charge_readouts` group. *(Training CLI: Phase 3.)*
+optimizer gets a `charge_readouts` group.
+
+Training is stock `mace_run_train` behind a thin wrapper:
+
+```bash
+mace_lr_run_train --name water --model MACELR --lr_arguments long_range.yaml \
+  --train_file train.xyz --valid_fraction 0.1 --E0s average --r_max 6.0 \
+  --num_interactions 2 --num_channels 64 --max_L 1 --batch_size 4 \
+  --loss weighted --energy_weight 1 --forces_weight 100 --default_dtype float64 --device cuda
+```
+
+Every other `mace_run_train` flag works unchanged (`--restart_latest`, `--ema`,
+`--swa`, `--heads`, `--foundation_model`, `--lr_params_factors
+'{"charge_readouts_lr_factor": 0.1}'` ...). Under the hood `--model MACELR` is
+aliased to `MACELES`, the only name that passes MACE's model gates, and the
+patched `_build_model` builds a MACELR. The per-epoch results gain
+`lr_share_inter`, `mean_abs_q` and `max_abs_q`. A restart whose YAML changes
+`alpha` or `charge_scale` is refused when the checkpoint is loaded; the
+`*_compiled.model` MACE tries to write is skipped (MACELR refuses TorchScript);
+`--enable_cueq`/`--enable_oeq` are refused. See `examples/01-bulk/`.
 
 ## Examples
 
-*(Phases 3–6: `examples/01-bulk`, `02-molecules`, `03-slab`, `04-multi-head`,
-`05-finetune-foundation`.)*
+- [`examples/01-bulk`](examples/01-bulk/README.md): 20 frames of RPBE-D3
+  water, the deepmd-lr `long_range.yaml`, `train.sh`, and the evaluation /
+  diagnose / headroom commands. A smoke example (a minute on the GB10), not a
+  benchmark.
+- *(Phase 6: `02-molecules`, `03-slab`, `04-multi-head`, `05-finetune-foundation`.)*
 
 ## Does it apply to your data?
 
-*(Phase 3: `mace_lr_headroom` — the RMS Coulomb force from atoms beyond
-`r_max` relative to the label force RMS, computed before spending GPU time.)*
+```bash
+mace_lr_headroom --configs train.xyz --r_max 6.0 --charges "O:-0.8,H:0.4"
+```
+
+reports the RMS Coulomb force from all pairs and images **beyond** `r_max`
+(the exact Ewald total minus the bare `1/r` sum inside the cutoff — the part
+no cutoff-`r_max` network can represent) relative to the label force RMS, for
+nominal per-element charges or a trained model's (`--model`). Run it before
+spending GPU time: deepmd-lr's synthetic molten salt had 17.7 % beyond 6 Å
+(a 0.37 eV/Å floor for the local model); the RPBE water example gives 26 %
+for SPC-like charges, i.e. an upper bound — the real water charges are
+smaller and better screened.
 
 ## Choosing `alpha` and the mesh
 
@@ -165,13 +196,37 @@ charge head, `charge_scale: 0.01`.
 
 ## What to watch
 
-*(Phase 3.)* `lr_share_inter`, `mean|q|`, `max|q|` per epoch from the
-`MACELoss` subclass; PME-vs-Ewald `--check-mesh` on the model's actual mesh.
+During training, the per-epoch results file (`results/<name>_train.txt`,
+JSON lines) carries `lr_share_inter = |Σ E_lr| / |Σ inter_e|`, `mean_abs_q`
+and `max_abs_q` next to MACE's errors. Charges that grow without bound, or a
+share that jumps at the SWA switch, are the two failure modes deepmd-lr
+documented. After training:
+
+```bash
+mace_lr_diagnose --model water.model --configs valid.xyz --device cuda --check-mesh
+```
+
+prints both long-range shares, the latent charges per element (mean, std) and
+which sign branch the head landed on (the global sign is unobservable; the
+report flips it so the most electronegative element is negative), the alpha
+safety margin `erfc(α r_max)`, the time per frame, and the PME error against
+the explicit Ewald sum **on the model's actual mesh** (exit status 1 above
+1e-4 relative — the only valid mesh check, the error is not monotonic in the
+mesh size).
 
 ## Validating a trained model
 
-*(Phase 3/5.)* `mace_lr_eval_configs`, `mace_lr_diagnose`, and the
-like-for-like SR/LR twin protocol of PLAN.md Phase 5.
+```bash
+mace_lr_eval_configs --model water.model --configs test.xyz --output eval.xyz \
+  --device cuda --return_node_energies --long_range '{"method": "ewald", "accuracy": 1e-8}'
+```
+
+writes `MACE_energy`, `MACE_forces`, `MACE_charges`, `MACE_energy_long_range`,
+`MACE_energy_short_range` (and `MACE_node_energies`, long-range part included)
+and reads each frame's `total_charge`. The stock `mace_eval_configs` also runs
+on a MACELR file, but evaluates every frame at total charge 0 (it builds its
+configurations with an empty key specification). The like-for-like SR/LR twin
+protocol is PLAN.md Phase 5.
 
 ## Troubleshooting
 
@@ -188,11 +243,31 @@ for 4×192 atoms, 64 channels, L_max 1: 350 ms at 1 layer, 1.73 s at 2 layers.
 
 ## Running MD
 
-*(Phase 3.)* `mace_lr.ase.LongRangeCalculator` (an ASE calculator). LAMMPS
-is **not supported**: the warp custom ops cannot be TorchScripted and the
-ML-IAP path passes no cell. No short-range-only export is shipped either —
-the short-range net has learned the `erfc(αr)/r` complement, so a model with
-the long-range term stripped is silently wrong physics.
+```python
+from mace_lr.ase import LongRangeCalculator
+atoms.info["charge"] = 0.0                                  # or "total_charge"
+atoms.calc = LongRangeCalculator(model_paths="water.model", device="cuda",
+                                 long_range={"method": "pme", "mesh_dimensions": [10, 10, 10]})
+atoms.get_potential_energy(); atoms.get_forces(); atoms.get_stress()
+atoms.calc.results["charges"], atoms.calc.results["energy_long_range"]
+```
+
+`LongRangeCalculator` is MACE's ASE calculator plus `charges`, `charges_raw`,
+`energy_short_range`, `energy_long_range` and `node_lr_energy` in `results`
+(`energies` include the long-range part). `long_range={...}` swaps the
+runtime reciprocal settings (method, mesh, `slab_correction`,
+`slab_open_axis_length`) — `alpha` and `charge_scale` are refused. Stress is
+reported only for fully periodic atoms; a 2D-periodic system needs
+`slab_correction: true`; `compile_mode` is refused. A plain `ScaleShiftMACE`
+(the short-range twin) is accepted. Check energy conservation before trusting
+a trajectory: with the same library deepmd-lr measured NVE drifts of +10.7 /
+−0.40 / −0.005 meV/atom/ps at 1.0 / 0.5 / 0.25 fs; a small floor that does not
+shrink with the timestep is the PME energy/gradient culling
+(`docs/conventions.md`). LAMMPS is **not supported**: the warp custom ops
+cannot be TorchScripted and the ML-IAP path passes no cell. No
+short-range-only export is shipped either — the short-range net has learned
+the `erfc(αr)/r` complement, so a model with the long-range term stripped is
+silently wrong physics.
 
 ## Convention
 
@@ -219,7 +294,10 @@ stress, batching, slabs, timing), `test_isolated_term`, `test_argcheck`
 and stress with the long-range virial, invariances, double backward to the
 charge head, heads, serialisation), `test_pbc_dispatch` (one batch mixing a
 molecule, a bulk cell, a slab and a disabled head), `test_plugin_registration`,
-`test_state_dict_keys` (Phase 2), and so on per PLAN.md. Two tests are expected failures pinning nvalchemiops 0.4.1 defects
+`test_state_dict_keys` (Phase 2); `test_ase_calculator`, `test_cli_tools`,
+`test_training_smoke` (the real CLI in subprocesses: restart, changed-alpha
+refusal, EMA/SWA, two heads, float32, CPU), `test_md_conservation` (NVE drift
+vs timestep, `--runslow`) (Phase 3), and so on per PLAN.md. Two tests are expected failures pinning nvalchemiops 0.4.1 defects
 (Ewald double backward with a per-atom cotangent); they turn into failures the
 day upstream fixes them, which is the point.
 
@@ -234,7 +312,7 @@ day upstream fixes them, which is the point.
 | 0 | Environment + PME validation, repo bootstrap | **done** (2026-09-18) |
 | 1 | Oracles and the long-range term (`LongRangeEnergy`, reciprocal-only, eV) | **done** (2026-09-18) |
 | 2 | Charge head, `MACELR`, registration | **done** (2026-09-18) |
-| 3 | CLI, ASE calculator, training smoke | |
+| 3 | CLI, ASE calculator, training smoke | **done** (2026-09-18) |
 | 4 | Known-limit trainings (synthetic molten salt, α sweep) | |
 | 5 | Water benchmark (like-for-like MACE twin; indicative deepmd-lr table) | |
 | 6 | Molecules, slabs, foundation fine-tuning, graft | |

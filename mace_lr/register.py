@@ -76,11 +76,20 @@ def extract_config_mace_model(model: torch.nn.Module) -> dict[str, Any]:
     scale = model.scale_shift.scale
     shift = model.scale_shift.shift
     heads = model.heads if hasattr(model, "heads") else ["default"]
-    model_mlp_irreps = (
-        o3.Irreps(str(model.readouts[-1].hidden_irreps))
-        if model.num_interactions.item() > 1
-        else 1
-    )
+    if model.num_interactions.item() > 1:
+        model_mlp_irreps = o3.Irreps(str(model.readouts[-1].hidden_irreps))
+        mlp_irreps = o3.Irreps(f"{model_mlp_irreps.count((0, 1)) // len(heads)}x0e")
+        gate = model.readouts[-1].non_linearity._modules["acts"][0].f  # noqa: SLF001
+    else:
+        # One interaction layer: MACE builds no NonLinearReadoutBlock, so the
+        # constructor never reads MLP_irreps or gate. mace-torch 0.3.15 stores
+        # the int 1 here, and remove_pt_head then crashes on
+        # ``model_config["MLP_irreps"].count((0, 1))`` for every one-layer
+        # multi-head model (0.3.16 stores a real Irreps). The scalar count is
+        # the per-head width remove_pt_head uses to re-slice ``linear_1`` of
+        # the only MLP a one-layer MACELR can have: an ``mlp`` charge head.
+        mlp_irreps = o3.Irreps(f"{_charge_mlp_width(model) or 1}x0e")
+        gate = None
     try:
         correlation = (
             len(model.products[0].symmetric_contractions.contractions[0].weights) + 1
@@ -98,16 +107,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> dict[str, Any]:
         "num_elements": len(model.atomic_numbers),
         "hidden_irreps": o3.Irreps(str(model.products[0].linear.irreps_out)),
         "edge_irreps": model.edge_irreps if hasattr(model, "edge_irreps") else None,
-        "MLP_irreps": (
-            o3.Irreps(f"{model_mlp_irreps.count((0, 1)) // len(heads)}x0e")
-            if model.num_interactions.item() > 1
-            else 1
-        ),
-        "gate": (
-            model.readouts[-1].non_linearity._modules["acts"][0].f  # noqa: SLF001
-            if model.num_interactions.item() > 1
-            else None
-        ),
+        "MLP_irreps": mlp_irreps,
+        "gate": gate,
         "use_reduced_cg": (
             model.use_reduced_cg if hasattr(model, "use_reduced_cg") else False
         ),
@@ -150,6 +151,14 @@ def extract_config_mace_model(model: torch.nn.Module) -> dict[str, Any]:
         "lr_arguments": model.lr_arguments,
     }
     return config
+
+
+def _charge_mlp_width(model: torch.nn.Module) -> int | None:
+    """Per-head hidden width of an ``mlp`` charge head, or None (``copy_readouts``)."""
+    settings = getattr(model, "lr_settings", None)
+    if settings is None or settings.charge_net.type != "mlp":
+        return None
+    return int(settings.charge_net.neuron[-1])
 
 
 # --------------------------------------------------------------------------- patches
@@ -363,7 +372,10 @@ def alias_model_args(args: argparse.Namespace) -> argparse.Namespace:
                 "MACELR does not support --enable_cueq / --enable_oeq (class-name allow-lists in mace 0.3.15)"
             )
         # MACE configures logging inside run(); print so the notice is not swallowed.
-        print("mace_lr_run_train: model requested MACELR (routed through the MACELES branch)", file=sys.stderr)
+        print(
+            "mace_lr_run_train: model requested MACELR (routed through the MACELES branch)",
+            file=sys.stderr,
+        )
         logging.info("Model requested: MACELR (routed through the MACELES branch)")
     return args
 

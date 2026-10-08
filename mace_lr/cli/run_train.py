@@ -36,6 +36,15 @@ def build_parser():
 
 def prepare_args(args):
     """Resolve ``--lr_arguments`` and route ``--model MACELR`` through the MACELES alias."""
+    if (
+        getattr(args, "use_last_readout_only", False)
+        and int(getattr(args, "num_interactions", 2)) == 1
+    ):
+        raise ValueError(
+            "--use_last_readout_only True with --num_interactions 1 builds a model "
+            "with no readouts (stock MACE 0.3.15 fails later with an empty "
+            "torch.stack); drop the flag or use two interaction layers."
+        )
     args.lr_arguments = read_lr_arguments(getattr(args, "lr_arguments", None))
     if args.lr_arguments is not None and getattr(args, "model", None) not in (
         "MACELR",

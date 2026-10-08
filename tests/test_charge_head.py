@@ -13,9 +13,7 @@ from mace.modules.blocks import LinearReadoutBlock, NonLinearReadoutBlock
 from mace_lr.fitting.charge import ChargeReadouts, project_to_total_charge
 from tests.model_utils import DT, make_model, to_batch, water_box
 
-DEEPMD_LR_WATER = (
-    "/home/admin/storage/repo/deepmd-lr/experiments/water_joint/H2O_BEC.xyz"
-)
+DEEPMD_LR_WATER = "/home/admin/storage/repo/deepmd-lr/experiments/water/H2O_BEC.xyz"
 
 
 class TestProjection:

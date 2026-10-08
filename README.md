@@ -299,7 +299,9 @@ molecule, a bulk cell, a slab and a disabled head), `test_plugin_registration`,
 `test_state_dict_keys` (Phase 2); `test_ase_calculator`, `test_cli_tools`,
 `test_training_smoke` (the real CLI in subprocesses: restart, changed-alpha
 refusal, EMA/SWA, two heads, float32, CPU), `test_md_conservation` (NVE drift
-vs timestep, `--runslow`) (Phase 3), and so on per PLAN.md. Two tests are expected failures pinning nvalchemiops 0.4.1 defects
+vs timestep, `--runslow`) (Phase 3); `test_one_layer` (one interaction layer:
+the vendored one-layer config, `remove_pt_head`, the `use_last_readout_only`
+refusals; roadmap Phase A), and so on per PLAN.md. Two tests are expected failures pinning nvalchemiops 0.4.1 defects
 (Ewald double backward with a per-atom cotangent); they turn into failures the
 day upstream fixes them, which is the point.
 
@@ -333,3 +335,8 @@ gates and budgets in [`docs/roadmap-plan-2026-10.md`](docs/roadmap-plan-2026-10.
 | D | symmetrix-xl spike (x86 only; short-range / fixed-charge models) | |
 | E | Production reruns: water IR first, then PMN FIRE-swap and SiC NEMD | |
 | F | PLAN phases 6 and 8 remainder | |
+
+## Licence
+
+LGPL-3.0-or-later (`LICENSE`), the same as deepmd-lr, so code moves between
+the two packages without relicensing. MACE itself is MIT.

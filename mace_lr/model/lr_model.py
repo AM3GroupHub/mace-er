@@ -84,7 +84,9 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
             "short-/long-range split the network was trained for and cannot change on "
             "restart; rebuild the model with the checkpoint's alpha or start a new training."
         )
-    if _buffer_mismatch(module.lr_q_prefactor, module.lr_settings.charge_net.charge_scale):
+    if _buffer_mismatch(
+        module.lr_q_prefactor, module.lr_settings.charge_net.charge_scale
+    ):
         raise ValueError(
             f"the loaded state dict carries lr_q_prefactor={float(module.lr_q_prefactor.item())} "
             f"but this model was built with charge_scale="
@@ -112,6 +114,16 @@ class MACELR(ScaleShiftMACE):
     def __init__(
         self, lr_arguments: dict[str, Any] | None = None, **kwargs: Any
     ) -> None:
+        if (
+            kwargs.get("use_last_readout_only", False)
+            and int(kwargs.get("num_interactions", 2)) == 1
+        ):
+            raise ValueError(
+                "use_last_readout_only=True with num_interactions=1 builds a MACE "
+                "with no readouts at all (the only readout is the first layer's, "
+                "which that flag drops); the charge head would have nothing to copy. "
+                "Use num_interactions >= 2 or use_last_readout_only=False."
+            )
         super().__init__(**kwargs)
         settings = LongRangeSettings.from_dict(
             lr_arguments or {}, r_max=float(self.r_max.item()), heads=list(self.heads)

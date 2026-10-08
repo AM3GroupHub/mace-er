@@ -139,6 +139,8 @@ def run(args: argparse.Namespace) -> dict:
         "lr_share_inter": float(lr.sum().abs() / inter.sum().abs().clamp_min(1e-12)),
         "lr_energy_per_atom_meV": float((lr / n_atoms).mean() * 1e3),
         "seconds_per_frame": elapsed / len(atoms_list),
+        "charge_filter": model.effective_charge_filter,
+        "fraction_zero_charges": float((charges == 0).double().mean()),
     }
     sign, q_report = unflip_sign_for_reporting(charges, numbers)
     report["sign_branch"] = (
@@ -191,6 +193,11 @@ def _print(report: dict) -> None:
         f"  lr_share_total {report['lr_share_total']:.3%}   lr_share_inter {report['lr_share_inter']:.3%}   "
         f"E_lr/atom {report['lr_energy_per_atom_meV']:+.2f} meV   {report['seconds_per_frame'] * 1e3:.1f} ms/frame"
     )
+    if report.get("charge_filter") is not None:
+        print(
+            f"  charge filter {report['charge_filter']}: "
+            f"{report['fraction_zero_charges']:.1%} of the charges are exactly zero"
+        )
     print(f"  sign branch: {report['sign_branch']}")
     for sym, stats in report["charges_per_element"].items():
         print(

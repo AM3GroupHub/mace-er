@@ -44,8 +44,11 @@ from mace.tools.scatter import scatter_sum
 from mace_lr.argcheck import LongRangeSettings
 from mace_lr.fitting.charge import (
     ChargeReadouts,
+    check_charge_filter,
     energy_mlp_width,
+    filter_charges,
     project_to_total_charge,
+    projection_shift,
 )
 from mace_lr.model.utils import displaced_cell
 
@@ -62,6 +65,7 @@ RUNTIME_KEYS = (
     "isolated",
     "slab_open_axis_length",
     "max_isolated_atoms",
+    "mesh_follow_cell",
 )
 
 
@@ -93,6 +97,23 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
             f"{module.lr_settings.charge_net.charge_scale}; the charge head's weights are only "
             "meaningful with the scale they were trained at."
         )
+    trained = module.lr_settings.charge_filter
+    buffer = getattr(module, "lr_charge_filter", None)
+    if trained is not None and buffer is not None:
+        if any(_buffer_mismatch(buffer[k], float(trained[k])) for k in range(2)):
+            raise ValueError(
+                f"the loaded state dict carries lr_charge_filter={buffer.tolist()} but this "
+                f"model was built with charge_filter={list(trained)}; a trained filter is "
+                "part of the model and cannot change on restart."
+            )
+
+
+def _charge_heads(module: torch.nn.Module, node_heads: torch.Tensor) -> torch.Tensor:
+    """Head index the charge path sees: ``charge_head_map`` applied (absent on old pickles)."""
+    index = getattr(module, "lr_charge_head_index", None)
+    if index is None:
+        return node_heads
+    return index[node_heads]
 
 
 @compile_mode("unsupported")
@@ -140,6 +161,13 @@ class MACELR(ScaleShiftMACE):
             torch.tensor(settings.charge_net.charge_scale, dtype=dtype),
         )
         self.register_buffer(
+            "lr_charge_head_index",
+            torch.tensor(
+                settings.charge_head_index(list(self.heads)), dtype=torch.long
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
             "lr_head_enabled",
             torch.tensor(
                 [settings.head_enabled(h) for h in self.heads], dtype=torch.bool
@@ -160,6 +188,16 @@ class MACELR(ScaleShiftMACE):
                 cueq_config,
             )
         self.long_range_energy = settings.build_term()
+        if settings.charge_filter is not None:
+            # Registered only when configured: a checkpoint trained with a
+            # filter and one without then refuse to cross-load (missing /
+            # unexpected key), and the post-load hook refuses a changed pair.
+            self.register_buffer(
+                "lr_charge_filter", torch.tensor(settings.charge_filter, dtype=dtype)
+            )
+        #: Simulation-time override: None = the model's own filter, False = off,
+        #: (c_t, delta) = that filter. Refused in training (see forward).
+        self._charge_filter_override: Any = None
         self.register_load_state_dict_post_hook(_check_lr_buffers)
 
     # ------------------------------------------------------------------ config
@@ -197,6 +235,7 @@ class MACELR(ScaleShiftMACE):
             for key in (
                 "mesh_spacing",
                 "mesh_dimensions",
+                "mesh_follow_cell",
                 "spline_order",
                 "k_cutoff",
                 "accuracy",
@@ -210,6 +249,25 @@ class MACELR(ScaleShiftMACE):
         )
         self.long_range_energy = new_settings.build_term()
         self.lr_settings = new_settings
+
+    @property
+    def effective_charge_filter(self) -> tuple[float, float] | None:
+        """The filter forward applies: the override if set, else the trained one."""
+        override = getattr(self, "_charge_filter_override", None)
+        if override is None:
+            return getattr(self.lr_settings, "charge_filter", None)
+        return check_charge_filter(override)
+
+    def set_charge_filter(self, charge_filter: Any) -> None:
+        """Simulation-time charge filter: None (the model's own), False (off) or ``(c_t, delta)``.
+
+        Refused in training: training with an override would train one model
+        and record another; a filter meant for training goes in
+        ``long_range.charge_filter``.
+        """
+        if charge_filter is not None and charge_filter is not False:
+            charge_filter = check_charge_filter(charge_filter)
+        self._charge_filter_override = charge_filter
 
     def extra_repr(self) -> str:
         return f"alpha={self.lr_settings.alpha}, charge_head={self.lr_settings.charge_net.type}"
@@ -347,7 +405,11 @@ class MACELR(ScaleShiftMACE):
 
         # Latent charges: bypass scale_shift and E0, exact total-charge projection.
         q_raw = (
-            self.charge_readouts(node_feats_list, node_heads, num_atoms_arange)
+            self.charge_readouts(
+                node_feats_list,
+                _charge_heads(self, node_heads),
+                num_atoms_arange,
+            )
             * self.lr_q_prefactor
         )
         total_charge = data.get("total_charge")
@@ -355,9 +417,23 @@ class MACELR(ScaleShiftMACE):
             total_charge = torch.zeros(
                 num_graphs, dtype=q_raw.dtype, device=q_raw.device
             )
+        total_charge = total_charge.reshape(-1)
         charges = project_to_total_charge(
-            q_raw, data["batch"], total_charge.reshape(-1), num_graphs
+            q_raw, data["batch"], total_charge, num_graphs
         )
+        shift = projection_shift(q_raw, data["batch"], total_charge, num_graphs)
+        if training and getattr(self, "_charge_filter_override", None) is not None:
+            raise RuntimeError(
+                "a simulation-time charge filter override is set (set_charge_filter); "
+                "clear it with set_charge_filter(None) before training. A filter meant "
+                "for training belongs in the config: long_range.charge_filter."
+            )
+        charges_projected = charges
+        charge_filter = self.effective_charge_filter
+        if charge_filter is not None:
+            charges = filter_charges(
+                charges, data["batch"], total_charge, num_graphs, charge_filter
+            )
 
         # Long-range term on the STRAINED positions and cell (see module docstring).
         pos_lr = data["positions"]
@@ -415,6 +491,8 @@ class MACELR(ScaleShiftMACE):
             "node_lr_energy": node_lr_energy,
             "charges": charges,
             "charges_raw": q_raw,
+            "charges_projected": charges_projected,
+            "charge_projection_shift": shift,
             "forces": forces,
             "edge_forces": edge_forces,
             "virials": virials,

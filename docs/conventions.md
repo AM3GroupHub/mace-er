@@ -33,7 +33,18 @@ k_e = 14.399645351950541 eV·Å/e²    (= ase.units.Hartree * ase.units.Bohr, CO
   prefactor.
 * Charges are **projected exactly** to `Q_g`; the background term is left on,
   so `Q_g ≠ 0` is handled consistently and the conditionally convergent k-sum
-  is well defined. No neutrality penalty.
+  is well defined. No neutrality penalty **by default**; `--charge_shift_weight`
+  adds `w · mean_g δ_g²` (or `|δ_g|`) on the projection shift
+  `δ_g = (Q_g − Σ_i q̃_i)/N_g` (deepmd-lr's `ener_lr`), which pins each
+  material's otherwise free raw offset (the C/Si interface lesson).
+* An optional **trained charge filter** `long_range.charge_filter: [c_t, δ]`
+  is applied after the projection, inside the force graph: weight
+  `y = u⁴(35 − 84u + 70u² − 20u³)`, `u = clamp((|q| − c_t + δ)/(2δ), 0, 1)`
+  (C³), `q'_i = y_i q_i + y_i (Q − Σ_j y_j q_j)/Σ_j y_j`; charges below
+  `c_t − δ` are exactly zero and totals are kept. It is part of the model
+  (buffer `lr_charge_filter`, refused on a mismatched restart); a runtime
+  override (`set_charge_filter`, the calculator's `charge_filter=`) is refused
+  in training.
 * `α` is a model hyperparameter: stored in the checkpoint, immutable,
   identical across heads. `method` (pme | ewald | reference), mesh, spline
   order, slab and isolated settings are runtime choices (the term has no

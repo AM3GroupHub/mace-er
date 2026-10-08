@@ -28,7 +28,6 @@ data/
 *.lmdb
 *.npy
 
-# benchmark summaries are tracked; their training work directories are not
-!benchmarks/*/results/
-!benchmarks/*/data/
-benchmarks/*/work*/
+# experiment and benchmark directories stay local
+experiments/
+benchmarks/

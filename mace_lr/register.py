@@ -207,7 +207,10 @@ def _build_model(args, model_config, model_config_foundation, heads):
                     args.mean, heads
                 )
             )
-        logging.info("Building MACELR from a foundation model (fresh charge head)")
+        logging.info(
+            "Building MACELR from a foundation model (the charge head is transferred "
+            "with the readouts when both are MACELR)"
+        )
         return MACELR(lr_arguments=lr_args, **config)
 
     logging.info("Building MACELR (ScaleShiftMACE + latent charges + nvalchemiops PME)")
@@ -238,9 +241,11 @@ def get_params_options(
     """``get_params_options`` plus a ``charge_readouts`` group, appended LAST.
 
     Optimizer state dicts are restored positionally on ``--restart_latest``,
-    so the new group must come after MACE's own. Every MACELR parameter must
-    land in exactly one group -- MACE's function has no catch-all and an
-    unlisted submodule would silently never be optimised.
+    so the new group must come after MACE's own. The charge head must land in
+    exactly one group and no parameter in two -- MACE's function has no
+    catch-all and an unlisted submodule would silently never be optimised.
+    Parameters stock MACE itself leaves out (a fine-tuned model's
+    ``bessel_weights``) are logged, not refused.
     """
     options = _ORIGINALS["get_params_options"](args, model)
     charge_readouts = getattr(model, "charge_readouts", None)
@@ -259,14 +264,22 @@ def get_params_options(
             group["params"] = list(group["params"])
             for p in group["params"]:
                 seen[id(p)] = seen.get(id(p), 0) + 1
-        model_params = {id(p) for p in model.parameters()}
-        missing = model_params - set(seen)
+        names = {id(p): n for n, p in model.named_parameters()}
+        missing = {id(p) for p in model.parameters()} - set(seen)
         duplicated = [k for k, v in seen.items() if v > 1]
-        if missing or duplicated:
-            names = {id(p): n for n, p in model.named_parameters()}
+        ours = {id(p) for p in charge_readouts.parameters()}
+        if duplicated or (missing & ours):
             raise RuntimeError(
                 "optimizer parameter groups do not cover the model exactly once: missing "
                 f"{sorted(names[i] for i in missing)}, duplicated {sorted(names[i] for i in duplicated)}"
+            )
+        if missing:
+            # Stock MACE behaviour, e.g. load_foundations_elements turns
+            # radial_embedding.bessel_fn.bessel_weights into a Parameter that
+            # no group lists, so it keeps the foundation's values.
+            logging.info(
+                "parameters outside every optimizer group (as in stock MACE, not trained): "
+                f"{sorted(names[i] for i in missing)}"
             )
     return options
 
@@ -283,12 +296,96 @@ def install_core() -> None:
     model_script_utils.extract_config_mace_model = extract_config_mace_model
     model_script_utils._build_model = _build_model  # noqa: SLF001
     scripts_utils.get_params_options = get_params_options
+    _ORIGINALS["remove_pt_head"] = scripts_utils.remove_pt_head
+    scripts_utils.remove_pt_head = remove_pt_head
+    _ORIGINALS["load_foundations_elements"] = (
+        model_script_utils.load_foundations_elements
+    )
+    model_script_utils.load_foundations_elements = load_foundations_elements
     _ORIGINALS["core_installed"] = True
+
+
+def load_foundations_elements(
+    model, model_foundations, table, load_readout=False, **kwargs
+):
+    """MACE's foundation transfer, plus the charge head when both models are MACELR.
+
+    The energy readouts are transferred by MACE when ``load_readout`` is set
+    (``--foundation_filter_elements``); the charge head follows the same rule
+    and the same recipe (repeat per head, ``linear_2`` scaled by sqrt(heads)),
+    by running MACE's transfer once more with the charge readouts standing in
+    for the energy readouts. A different ``charge_scale`` is absorbed into the
+    last linear layer so the charges are unchanged. Mismatched charge heads
+    (type or width) are left freshly initialised, with a warning.
+    """
+    original = _ORIGINALS["load_foundations_elements"]
+    model = original(
+        model, model_foundations, table, load_readout=load_readout, **kwargs
+    )
+    if not load_readout:
+        return model
+    if not (
+        hasattr(model, "charge_readouts")
+        and hasattr(model_foundations, "charge_readouts")
+    ):
+        return model
+    ours, theirs = model.charge_readouts, model_foundations.charge_readouts
+    same = ours.head_type == theirs.head_type and len(ours) == len(theirs)
+    if same and ours.head_type == "mlp":
+        same = ours[0].hidden_irreps.count((0, 1)) // len(model.heads) == theirs[
+            0
+        ].hidden_irreps.count((0, 1))
+    if not same:
+        logging.warning(
+            "Foundation charge head does not match this model's (type or width); "
+            "the charge head starts from a fresh initialisation."
+        )
+        return model
+    saved = (model.readouts, model_foundations.readouts)
+    try:
+        model.readouts = ours
+        model_foundations.readouts = theirs
+        original(model, model_foundations, table, load_readout=True, **kwargs)
+    finally:
+        model.readouts, model_foundations.readouts = saved
+    ratio = float(model_foundations.lr_q_prefactor) / float(model.lr_q_prefactor)
+    if ratio != 1.0:
+        with torch.no_grad():
+            for block in ours:
+                last = block.linear_2 if hasattr(block, "linear_2") else block.linear
+                last.weight.mul_(ratio)
+                if getattr(last, "bias", None) is not None:
+                    last.bias.mul_(ratio)
+    logging.info("Transferred the foundation charge head (charge_readouts).")
+    return model
+
+
+def remove_pt_head(model: torch.nn.Module, head_to_keep: str | None = None):
+    """``remove_pt_head`` that honours ``charge_head_map``.
+
+    MACE slices every ``readouts`` key to the kept head's columns, which for a
+    head that borrows another head's charge model is the wrong (unused) set.
+    The original runs once for the kept head and, when it is mapped, once for
+    its owner; the owner's sliced charge head replaces the kept one.
+    """
+    original = _ORIGINALS["remove_pt_head"]
+    reduced = original(model, head_to_keep)
+    settings = getattr(model, "lr_settings", None)
+    if settings is None or not getattr(settings, "charge_head_map", None):
+        return reduced
+    kept = reduced.heads[0]
+    owner = settings.charge_head_map.get(kept)
+    if owner is None or owner == kept:
+        return reduced
+    donor = original(model, owner)
+    reduced.charge_readouts.load_state_dict(donor.charge_readouts.state_dict())
+    return reduced
 
 
 #: Modules that bind ``extract_config_mace_model`` by ``from ... import`` (mace 0.3.15).
 CLI_BINDING_MODULES = (
     "mace.cli.run_train",
+    "mace.cli.select_head",
     "mace.cli.convert_e3nn_cueq",
     "mace.cli.convert_cueq_e3nn",
     "mace.cli.convert_e3nn_oeq",
@@ -315,9 +412,45 @@ def install_cli() -> None:
             module.extract_config_mace_model = extract_config_mace_model
         if hasattr(module, "get_params_options"):
             module.get_params_options = get_params_options
+        if hasattr(module, "remove_pt_head"):
+            module.remove_pt_head = remove_pt_head
     _ORIGINALS["MACELoss"] = train_module.MACELoss
     train_module.MACELoss = LongRangeMACELoss
+
+    # The neutrality penalty wraps the loss MACE builds, in both stages.
+    run_train_module = importlib.import_module("mace.cli.run_train")
+    _ORIGINALS["get_loss_fn"] = run_train_module.get_loss_fn
+    _ORIGINALS["get_swa"] = run_train_module.get_swa
+    run_train_module.get_loss_fn = _get_loss_fn
+    run_train_module.get_swa = _get_swa
     _ORIGINALS["cli_installed"] = True
+
+
+def _get_loss_fn(args, *rest, **kwargs):
+    from mace_lr.loss import wrap  # noqa: PLC0415
+
+    loss_fn = _ORIGINALS["get_loss_fn"](args, *rest, **kwargs)
+    return wrap(
+        loss_fn,
+        getattr(args, "charge_shift_weight", 0.0),
+        getattr(args, "charge_shift_loss", "mse"),
+    )
+
+
+def _get_swa(args, *rest, **kwargs):
+    from mace_lr.loss import wrap  # noqa: PLC0415
+
+    swa, swas = _ORIGINALS["get_swa"](args, *rest, **kwargs)
+    if swa is not None:
+        weight = getattr(args, "swa_charge_shift_weight", None)
+        if weight is None:
+            weight = getattr(args, "charge_shift_weight", 0.0)
+        swa.loss_fn = wrap(
+            swa.loss_fn, weight, getattr(args, "charge_shift_loss", "mse")
+        )
+        if weight:
+            logging.info(f"Stage two loss with the neutrality penalty: {swa.loss_fn!r}")
+    return swa, swas
 
 
 def read_lr_arguments(spec: str | dict[str, Any] | None) -> dict[str, Any] | None:
@@ -355,6 +488,26 @@ def extend_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParse
             type=str,
             default=None,
             help="long_range block for MACELR: path to a YAML/JSON file, or inline JSON",
+        )
+    if "--charge_shift_weight" not in parser._option_string_actions:  # noqa: SLF001
+        parser.add_argument(
+            "--charge_shift_weight",
+            type=float,
+            default=0.0,
+            help="MACELR: weight of the charge-neutrality penalty on the projection "
+            "shift (Q - sum q_raw)/N per graph (deepmd-lr ener_lr); 0 = off",
+        )
+        parser.add_argument(
+            "--swa_charge_shift_weight",
+            type=float,
+            default=None,
+            help="the same weight in the SWA / stage-two loss (default: --charge_shift_weight)",
+        )
+        parser.add_argument(
+            "--charge_shift_loss",
+            choices=["mse", "mae"],
+            default="mse",
+            help="mean of the squared (mse) or absolute (mae) shift",
         )
     return parser
 

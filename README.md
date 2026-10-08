@@ -29,13 +29,13 @@ units, α/mesh rules, stress sign, the PME culling caveat) are in
 
 ## Install
 
-Into a clone of an environment that already has `mace-torch==0.3.15` and a
-CUDA-13 `torch` 2.11 (on this machine the `mace` conda env; the clone keeps
-it untouched):
+Into an environment that already has `mace-torch==0.3.15` and a CUDA-13
+`torch` 2.11 (on this machine the `mace` conda env, which is where mace-lr is
+installed since 2026-10-08; the install only adds packages and upgrades warp
+to 1.17.0):
 
 ```bash
-conda create -n mace-lr --clone mace
-conda activate mace-lr
+conda activate mace
 pip install "nvalchemi-toolkit-ops==0.4.1" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest pytest-xdist
 pip install -e . --no-deps
 pip check
@@ -62,14 +62,14 @@ pytest tests/test_env.py -q
 ```
 
 Measured on the GB10 when the environment was built (2026-09-18; full numbers
-in [`experiments/phase0/`](experiments/phase0/README.md)): the first PME call
+in [`experiments/phase0/`](experiments/phase0/README.md), then in a cloned `mace-lr` env): the first PME call
 compiles the warp kernels in 3.1 s on the GPU (2.4 s on the CPU backend) with an
 empty kernel cache and 0.5 s with a warm one; a 32³ PME evaluation then takes
 ~2 ms; PME (order 6) agrees with a pure-torch Ewald oracle to 7.8e-8 relative,
 the explicit Ewald sum to 1e-15, and a force loss double-backwards to the
 charges identically through both. The warp 1.17.0 PyPI wheel is a CUDA 12.9
 build and runs on the 13.0 driver; NVIDIA's cu13 GitHub-release wheel is the
-documented fallback if that ever changes. The clone is 6.7 GB.
+documented fallback if that ever changes.
 
 ## Usage
 
@@ -148,6 +148,12 @@ Short form: `erfc(α · r_max) ≲ 1e-3` with MACE's per-layer `r_max`
 fixed `mesh_dimensions` preferred; spline order 6; validate the mesh with the
 explicit k-sum on that very mesh.
 
+A fixed mesh is sized for the training cell. In simulation,
+`LongRangeCalculator` grows each axis to `ceil(2αL)` for a larger first cell
+and then freezes it (`mesh_follow_cell="once"`, the default; `"always"`
+re-derives it every call, `"never"` keeps the trained mesh);
+`mace_lr_eval_configs --mesh_follow_cell` does the same per frame.
+
 ## `pme`, `ewald` or `reference`
 
 All three evaluate the same reciprocal sum minus the self term and background.
@@ -190,19 +196,44 @@ over 40–160 Å; without it, it drifts by 10 %. The residual scales as
 masks the long-range term for heads whose data must not carry it
 (`pt_head` replay data by default).
 
+`charge_head_map: {mace: dft}` makes a head compute its charges with another
+head's charge model (deepmd-lr's `charge_same_as`): two label sources share
+one charge model while keeping their own energy readouts, E0 and scale.
+`remove_pt_head` / `mace_select_head` keep the owner's charges when reducing
+to the mapped head.
+
 ## The training schedule
 
 *(Phase 4/5.)* Plan A: joint from scratch, `charge_scale: 0.1`. Plan B:
 graft onto a trained short-range MACE or a foundation model with a fresh
 charge head, `charge_scale: 0.01`.
 
+### Charge filter and neutrality penalty (deepmd-lr parity)
+
+A material whose atoms each carry a little charge (bulk SiC) can be made to
+carry **exactly none** with a trained filter in the `long_range` block,
+
+```yaml
+charge_filter: [0.0035, 0.0015]   # c_t, delta (e): |q| < 0.002 -> exactly 0
+```
+
+applied in training and in every simulation (override with
+`LongRangeCalculator(charge_filter=False)` or `mace_lr_eval_configs
+--charge_filter off`). The neutrality penalty `--charge_shift_weight W`
+(`--swa_charge_shift_weight` for stage two, `--charge_shift_loss mse|mae`)
+keeps the raw charges near the total by themselves, so materials meeting at
+an interface do not inherit different raw offsets. Both are off by default;
+see [`docs/conventions.md`](docs/conventions.md).
+
 ## What to watch
 
 During training, the per-epoch results file (`results/<name>_train.txt`,
-JSON lines) carries `lr_share_inter = |Σ E_lr| / |Σ inter_e|`, `mean_abs_q`
-and `max_abs_q` next to MACE's errors. Charges that grow without bound, or a
+JSON lines) carries `lr_share_inter = |Σ E_lr| / |Σ inter_e|`, `mean_abs_q`,
+`max_abs_q`, `frac_q_zero` and `rmse_qn` next to MACE's errors. Charges that grow without bound, or a
 share that jumps at the SWA switch, are the two failure modes deepmd-lr
-documented. After training:
+documented. With a charge filter, `frac_q_zero` is the fraction of atoms
+switched off; with `--charge_shift_weight`, `rmse_qn` is the rms projection
+shift the penalty drives down. After training:
 
 ```bash
 mace_lr_diagnose --model water.model --configs valid.xyz --device cuda --check-mesh
@@ -330,7 +361,7 @@ gates and budgets in [`docs/roadmap-plan-2026-10.md`](docs/roadmap-plan-2026-10.
 | Roadmap phase | | |
 |---|---|---|
 | A | Strictly local MACE benchmark (water 589/65, 1 vs 2 layers, MACELR twins, compression scans) | **in progress** (2026-10-08, branch `phase-a-benchmark`) |
-| B | Parity features: charge filter, neutrality loss, `charge_head_map`, mesh-follows-cell, SiC recipe | |
+| B | Parity features: charge filter, neutrality loss, `charge_head_map`, mesh-follows-cell, SiC recipe | **in progress** (branch `phase-b-parity`): filter, neutrality loss, head map, mesh-follows-cell |
 | C / C′ | MD engine port (`mace_lr.nvalchemi`) / cuEquivariance | |
 | D | symmetrix-xl spike (x86 only; short-range / fixed-charge models) | |
 | E | Production reruns: water IR first, then PMN FIRE-swap and SiC NEMD | |

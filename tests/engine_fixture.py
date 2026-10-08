@@ -97,3 +97,71 @@ def atoms_of(coord, atype, cell, pbc=(True, True, True)):
         cell=cell.reshape(3, 3).cpu().numpy(),
         pbc=pbc,
     )
+
+
+def engine_term(model, cell, pbc=(True, True, True), settings=None):
+    """The long-range term the engine evaluates for this system (None without one)."""
+    from mace_lr.nvalchemi.model_api import as_engine_model  # noqa: PLC0415
+
+    engine = as_engine_model(model)
+    if not engine.has_long_range:
+        return None
+    cell = cell.reshape(3, 3).detach().cpu().numpy() if torch.is_tensor(cell) else cell
+    return engine.long_range_energy_for(np.asarray(cell).reshape(3, 3), pbc, settings)
+
+
+def serial(
+    model,
+    coord,
+    atype,
+    cell,
+    pbc=(True, True, True),
+    compute_virial: bool = False,
+    total_charge: float = 0.0,
+):
+    """The batched model on the whole frame: the engine's reference.
+
+    Uses the same reciprocal settings the engine derives for this system
+    (``engine_term``): the mesh from ``system_mesh`` and, for a slab, the slab
+    correction on the real cell.
+    """
+    from mace.tools import AtomicNumberTable  # noqa: PLC0415
+
+    from tests.model_utils import to_batch  # noqa: PLC0415
+
+    coord = torch.as_tensor(np.asarray(coord) if not torch.is_tensor(coord) else coord)
+    atype = torch.as_tensor(np.asarray(atype) if not torch.is_tensor(atype) else atype)
+    cell = torch.as_tensor(np.asarray(cell) if not torch.is_tensor(cell) else cell)
+    atoms = atoms_of(coord, atype, cell, pbc)
+    atoms.info["total_charge"] = float(total_charge)
+    m = copy.deepcopy(model)
+    term = engine_term(model, cell, pbc)
+    if term is not None:
+        runtime = {"slab_correction": bool(term.slab_correction)}
+        if term.slab_correction:
+            # MACE inflates the open-axis cell row for its neighbour list; the
+            # training term takes the real length through this setting.
+            open_axis = [k for k in range(3) if not pbc[k]][0]
+            runtime["slab_open_axis_length"] = float(cell.reshape(3, 3)[open_axis].norm())
+        if term.method == "pme":
+            runtime["mesh_dimensions"] = list(term.mesh_dimensions)
+        m.set_long_range(**runtime)
+    device = next(model.parameters()).device
+    data = to_batch(
+        [atoms],
+        r_max=float(model.r_max),
+        z_table=AtomicNumberTable([1, 8]),
+        device=device,
+    )
+    out = m(data, compute_force=True, compute_virials=compute_virial)
+    result = {
+        "energy": float(out["energy"][0]),
+        "force": out["forces"].detach().cpu().numpy(),
+        "atom_energy": out["node_energy"].detach().cpu().numpy(),
+    }
+    if term is not None:
+        result["charge"] = out["charges"].detach().cpu().numpy()
+        result["energy_long_range"] = float(out["energy_long_range"][0])
+    if compute_virial:
+        result["virial"] = out["virials"][0].detach().cpu().numpy()
+    return result

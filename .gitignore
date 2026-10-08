@@ -27,3 +27,8 @@ data/
 *.hdf5
 *.lmdb
 *.npy
+
+# benchmark summaries are tracked; their training work directories are not
+!benchmarks/*/results/
+!benchmarks/*/data/
+benchmarks/*/work*/

@@ -17,6 +17,7 @@ upstream defects found while planning. Paths are relative to the installed
 | vendored `extract_config_mace_model` (+ `lr_arguments` in the config) | `tools/scripts_utils.py:227-229` (class-name early return), body `227-325` | add `"MACELR"` and serialise `lr_arguments` |
 | `get_params_options` gains a `charge_readouts` group | `tools/scripts_utils.py:786-878` | one more parameter group (no catch-all exists today) |
 | `remove_pt_head` — not patched; MACELR obeys its substring rules | `tools/scripts_utils.py:388-461` (`397`, `405`, `415-458`) | nothing, provided the naming rule holds |
+| vendored `extract_config_mace_model` stores a real `MLP_irreps` for one-layer models (0.3.15 stores the int `1`, which crashes `remove_pt_head`) | `tools/scripts_utils.py:258-262, 283-287` | `o3.Irreps("1x0e")` for `num_interactions == 1` (0.3.16 does this) |
 | class-name asserts for cuEquivariance/OEQ conversion | `cli/run_train.py:777, 781` | extend the allow-lists (MACELR refuses `--enable_cueq/--enable_oeq` for now) |
 | `eval_configs` reads `total_charge`/`charges` keys | `cli/eval_configs.py:141` (BEC gate), `160` (default empty `KeySpecification()`) | use `KeySpecification.from_defaults()` and expose the key flags |
 | `MACECalculator` copies `charges`, `energy_short_range`, `energy_long_range` | `calculators/mace.py:357-368` (`tensor_shapes` property list) | add the keys |
@@ -30,6 +31,25 @@ harmless but noisy; and `torch.load(..., map_location=...)` leaves e3nn's
 compiled Wigner constants on the saving device (the calculator's `.to(device)`
 hides it).
 
+
+### ACEsuit/mace 0.3.15 — one-layer multi-head models cannot be reduced by `remove_pt_head`
+
+`extract_config_mace_model` stores `MLP_irreps = 1` (an int) whenever
+`num_interactions == 1` (`tools/scripts_utils.py:258-262, 283-287`), and
+`remove_pt_head` then fails at `model_config["MLP_irreps"].count((0, 1))`
+(`tools/scripts_utils.py:409`) with `AttributeError: 'int' object has no
+attribute 'count'` for every one-layer model with more than one head —
+i.e. every one-layer multi-head fine-tune. 0.3.16 stores `o3.Irreps("1x0e")`.
+The vendored copy in `mace_lr/register.py` does the same for `MACELR` (with
+the per-head width of an `mlp` charge head as the scalar count, which is what
+the slicing needs); stock one-layer models still go through the original and
+stay broken on 0.3.15 (pinned by `tests/test_one_layer.py`).
+
+Related, same release: `--use_last_readout_only True` with
+`--num_interactions 1` builds a model with **no readouts** (the only readout
+is the first layer's, which the flag drops; `modules/models.py:209-218`), and
+training fails later with an empty `torch.stack`. `mace_lr_run_train` refuses
+the combination for every model.
 
 ### ACEsuit/mace — `MACELES` has an identically zero long-range virial
 

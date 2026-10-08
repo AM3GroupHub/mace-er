@@ -165,6 +165,12 @@ class ChargeReadouts(torch.nn.ModuleList):
 
 def energy_mlp_width(readouts: torch.nn.ModuleList, num_heads: int) -> int | None:
     """Scalar width per head of the energy MLP readout, or None for a linear one."""
+    if len(readouts) == 0:
+        raise ValueError(
+            "the model has no energy readouts: use_last_readout_only=True with a "
+            "single interaction layer builds none (MACE 0.3.15 then fails in "
+            "forward); use num_interactions >= 2 or use_last_readout_only=False"
+        )
     last = readouts[-1]
     if isinstance(last, NonLinearReadoutBlock):
         return last.hidden_irreps.count((0, 1)) // num_heads

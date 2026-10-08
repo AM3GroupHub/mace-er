@@ -73,7 +73,9 @@ def test_eval_configs_writes_charges_and_the_energy_split(
         assert {"MACE_forces", "MACE_charges", "MACE_node_energies"} <= set(
             atoms.arrays
         )
-        assert abs(atoms.arrays["MACE_charges"].sum() - expected_q) <= 1e-7  # extxyz text precision
+        assert (
+            abs(atoms.arrays["MACE_charges"].sum() - expected_q) <= 1e-7
+        )  # extxyz text precision
         assert (
             abs(
                 atoms.info["MACE_energy_long_range"]

@@ -10,7 +10,9 @@ This is a **plugin package, not a fork** of MACE. It targets a stock
 `pip install mace-torch==0.3.15` and patches nothing on disk; see
 [`upstream/README.md`](upstream/README.md) for what an upstream PR would change.
 
-The design is in [`PLAN.md`](PLAN.md); the fixed conventions (energy split,
+The design is in [`PLAN.md`](PLAN.md) and the October 2026 roadmap -- a
+strictly local MACE as the short-range model, the deepmd-lr MD engine ported
+here -- in [`docs/roadmap-2026-10.md`](docs/roadmap-2026-10.md); the fixed conventions (energy split,
 units, α/mesh rules, stress sign, the PME culling caveat) are in
 [`docs/conventions.md`](docs/conventions.md).
 
@@ -297,7 +299,9 @@ molecule, a bulk cell, a slab and a disabled head), `test_plugin_registration`,
 `test_state_dict_keys` (Phase 2); `test_ase_calculator`, `test_cli_tools`,
 `test_training_smoke` (the real CLI in subprocesses: restart, changed-alpha
 refusal, EMA/SWA, two heads, float32, CPU), `test_md_conservation` (NVE drift
-vs timestep, `--runslow`) (Phase 3), and so on per PLAN.md. Two tests are expected failures pinning nvalchemiops 0.4.1 defects
+vs timestep, `--runslow`) (Phase 3); `test_one_layer` (one interaction layer:
+the vendored one-layer config, `remove_pt_head`, the `use_last_readout_only`
+refusals; roadmap Phase A), and so on per PLAN.md. Two tests are expected failures pinning nvalchemiops 0.4.1 defects
 (Ewald double backward with a per-atom cotangent); they turn into failures the
 day upstream fixes them, which is the point.
 
@@ -318,3 +322,21 @@ day upstream fixes them, which is the point.
 | 6 | Molecules, slabs, foundation fine-tuning, graft | |
 | 7 | Hardening and optimisation | |
 | 8 | Born charges, external field, charge losses (v2) | |
+
+Phases 4–8 are reordered by the October 2026 roadmap
+([`docs/roadmap-2026-10.md`](docs/roadmap-2026-10.md); executable plan with
+gates and budgets in [`docs/roadmap-plan-2026-10.md`](docs/roadmap-plan-2026-10.md)):
+
+| Roadmap phase | | |
+|---|---|---|
+| A | Strictly local MACE benchmark (water 589/65, 1 vs 2 layers, MACELR twins, compression scans) | **in progress** (2026-10-08, branch `phase-a-benchmark`) |
+| B | Parity features: charge filter, neutrality loss, `charge_head_map`, mesh-follows-cell, SiC recipe | |
+| C / C′ | MD engine port (`mace_lr.nvalchemi`) / cuEquivariance | |
+| D | symmetrix-xl spike (x86 only; short-range / fixed-charge models) | |
+| E | Production reruns: water IR first, then PMN FIRE-swap and SiC NEMD | |
+| F | PLAN phases 6 and 8 remainder | |
+
+## Licence
+
+LGPL-3.0-or-later (`LICENSE`), the same as deepmd-lr, so code moves between
+the two packages without relicensing. MACE itself is MIT.

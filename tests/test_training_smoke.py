@@ -233,3 +233,112 @@ def test_train_on_cpu(tmp_path):
         timeout=3600,
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+
+
+@pytest.mark.gpu
+def test_one_layer_macelr_trains(tmp_path):
+    """Roadmap A.1: a strictly local MACELR (one layer, ZBL, Agnesi) trains and round-trips."""
+    work = tmp_path / "work"
+    result = _run(
+        work,
+        "--max_num_epochs",
+        "1",
+        "--num_interactions",
+        "1",
+        "--pair_repulsion",
+        "--distance_transform",
+        "Agnesi",
+        name="one_layer",
+    )
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    from mace.tools.scripts_utils import extract_model
+
+    import mace_lr  # noqa: F401
+    from mace_lr.model import MACELR
+    from tests.model_utils import to_batch
+
+    model = torch.load(work / "one_layer.model", weights_only=False, map_location="cpu")
+    model = model.to("cpu")
+    assert isinstance(model, MACELR) and int(model.num_interactions.item()) == 1
+    assert hasattr(model, "pair_repulsion_fn")
+    assert (
+        model.radial_embedding.distance_transform.__class__.__name__
+        == "AgnesiTransform"
+    )
+    from mace.tools import AtomicNumberTable
+
+    frame = ase.io.read(WATER20, index=0)
+    zt = AtomicNumberTable([int(z) for z in model.atomic_numbers])
+    data = to_batch([frame], r_max=float(model.r_max), z_table=zt)
+    out = model(data, compute_force=True)
+    rebuilt = extract_model(model, map_location="cpu")  # the vendored one-layer config
+    again = rebuilt(data, compute_force=True)
+    assert float((again["energy"] - out["energy"]).abs().max()) <= 1e-10
+    assert float((again["charges"] - out["charges"]).abs().max()) <= 1e-10
+    rows = _eval_rows(work)
+    assert rows and {"lr_share_inter", "mean_abs_q"} <= set(rows[-1])
+
+
+@pytest.mark.slow
+def test_stock_model_delegates_to_mace_run_train(tmp_path):
+    """Roadmap A.1(5): with --model ScaleShiftMACE the wrapper equals stock mace_run_train.
+
+    One epoch on the CPU (deterministic), same seed: the saved models' state
+    dicts and the logged metrics must agree to round-off.
+    """
+    common = [
+        "--name",
+        "delegate",
+        "--model",
+        "ScaleShiftMACE",
+        "--train_file",
+        WATER20,
+        "--default_dtype",
+        "float64",
+        "--device",
+        "cpu",
+        "--max_num_epochs",
+        "1",
+        *COMMON,
+    ]
+    works = {}
+    for tag, module in (
+        ("ours", "mace_lr.cli.run_train"),
+        ("stock", "mace.cli.run_train"),
+    ):
+        work = tmp_path / tag
+        result = subprocess.run(
+            [PY, "-m", module, "--work_dir", str(work), *common],
+            capture_output=True,
+            text=True,
+            timeout=1800,
+            cwd=REPO,
+        )
+        assert result.returncode == 0, (
+            tag,
+            result.stdout[-3000:] + result.stderr[-3000:],
+        )
+        works[tag] = work
+    import mace_lr  # noqa: F401
+
+    ours = torch.load(
+        works["ours"] / "delegate.model", weights_only=False, map_location="cpu"
+    )
+    stock = torch.load(
+        works["stock"] / "delegate.model", weights_only=False, map_location="cpu"
+    )
+    assert type(ours).__name__ == type(stock).__name__ == "ScaleShiftMACE"
+    sd_a, sd_b = ours.state_dict(), stock.state_dict()
+    assert set(sd_a) == set(sd_b)
+    worst = max(
+        float((sd_a[k].double() - sd_b[k].double()).abs().max())
+        for k in sd_a
+        if sd_a[k].numel() > 0  # e3nn keeps empty bias tensors
+    )
+    assert worst <= 1e-12, worst
+    rows_a, rows_b = _eval_rows(works["ours"]), _eval_rows(works["stock"])
+    assert len(rows_a) == len(rows_b) >= 2
+    for a, b in zip(rows_a, rows_b, strict=True):
+        for key in ("loss", "mae_e", "mae_f", "rmse_e", "rmse_f"):
+            if key in a and key in b:
+                assert abs(a[key] - b[key]) <= 1e-10 * max(1.0, abs(b[key])), key

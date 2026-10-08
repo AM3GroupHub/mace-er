@@ -50,6 +50,7 @@ from mace_lr.fitting.charge import (
     project_to_total_charge,
     projection_shift,
 )
+from mace_lr.model.graph import graph_e0, short_range_block
 from mace_lr.model.utils import displaced_cell
 
 #: Runtime-swappable reciprocal settings (the term holds no parameters).
@@ -250,6 +251,36 @@ class MACELR(ScaleShiftMACE):
         self.long_range_energy = new_settings.build_term()
         self.lr_settings = new_settings
 
+    def forward_graph(
+        self,
+        node_attrs: torch.Tensor,
+        edge_index: torch.Tensor,
+        vectors: torch.Tensor,
+        head=0,
+    ) -> dict[str, torch.Tensor]:
+        """Per-node short-range energy and raw charges on an explicit edge list (MD engine).
+
+        MACE's convention: ``vectors = x[edge_index[1]] - x[edge_index[0]] +
+        shift``, no zero-length edges. Returns ``node_energy_sr`` (E0 +
+        scaled interaction energy) and ``charges_raw`` (after
+        ``charge_scale``, before the projection onto the total charge, which
+        is per system and belongs to the caller), plus the pieces. Nothing is
+        batched, reduced or differentiated here.
+        """
+        from mace_lr.model.graph import forward_graph  # noqa: PLC0415
+
+        out = forward_graph(self, node_attrs, edge_index, vectors, head)
+        n = node_attrs.shape[0]
+        out["charges_raw"] = (
+            self.charge_readouts(
+                out["node_feats_list"],
+                _charge_heads(self, out["node_heads"]),
+                torch.arange(n, device=node_attrs.device),
+            )
+            * self.lr_q_prefactor
+        )
+        return out
+
     def long_range_energy_for(
         self, cell: Any, pbc: Any, settings: dict[str, Any] | None = None
     ):
@@ -335,7 +366,7 @@ class MACELR(ScaleShiftMACE):
                 "energy has no pairwise (edge) decomposition."
             )
 
-        # ---- ScaleShiftMACE.forward, verbatim (mace/modules/models.py) ---------
+        # ---- ScaleShiftMACE.forward (mace/modules/models.py), via short_range_block --
         ctx = prepare_graph(
             data,
             compute_virials=compute_virials,
@@ -343,7 +374,6 @@ class MACELR(ScaleShiftMACE):
             compute_displacement=compute_displacement,
             lammps_mliap=lammps_mliap,
         )
-        is_lammps = ctx.is_lammps
         num_atoms_arange = ctx.num_atoms_arange.to(torch.int64)
         num_graphs = ctx.num_graphs
         displacement = ctx.displacement
@@ -352,89 +382,28 @@ class MACELR(ScaleShiftMACE):
         lengths = ctx.lengths
         cell = ctx.cell
         node_heads = ctx.node_heads.to(torch.int64)
-        interaction_kwargs = ctx.interaction_kwargs
-        lammps_natoms = interaction_kwargs.lammps_natoms
-        lammps_class = interaction_kwargs.lammps_class
 
-        node_e0 = self.atomic_energies_fn(data["node_attrs"])[
-            num_atoms_arange, node_heads
-        ]
-        e0 = scatter_sum(
-            src=node_e0, index=data["batch"], dim=0, dim_size=num_graphs
-        ).to(vectors.dtype)
-
-        node_feats = self.node_embedding(data["node_attrs"])
-        edge_attrs = self.spherical_harmonics(vectors)
-        edge_feats, cutoff = self.radial_embedding(
-            lengths, data["node_attrs"], data["edge_index"], self.atomic_numbers
-        )
-
-        if hasattr(self, "pair_repulsion"):
-            pair_node_energy = self.pair_repulsion_fn(
-                lengths, data["node_attrs"], data["edge_index"], self.atomic_numbers
-            )
-            if is_lammps:
-                pair_node_energy = pair_node_energy[: lammps_natoms[0]]
-        else:
-            pair_node_energy = torch.zeros_like(node_e0)
-
+        embedding_inputs = None
         if hasattr(self, "joint_embedding"):
-            embedding_features: dict[str, torch.Tensor] = {}
-            for name, _ in self.embedding_specs.items():
-                embedding_features[name] = data[name]
-            node_feats += self.joint_embedding(data["batch"], embedding_features)
-            if hasattr(self, "embedding_readout"):
-                embedding_node_energy = torch.atleast_1d(
-                    self.embedding_readout(node_feats, node_heads)[
-                        num_atoms_arange, node_heads
-                    ].squeeze(-1)
-                )
-                e0 += scatter_sum(
-                    src=embedding_node_energy,
-                    index=data["batch"],
-                    dim=0,
-                    dim_size=num_graphs,
-                )
-
-        node_es_list = [pair_node_energy]
-        node_feats_list: list[torch.Tensor] = []
-        for i, (interaction, product) in enumerate(
-            zip(self.interactions, self.products, strict=True)
-        ):
-            node_attrs_slice = data["node_attrs"]
-            if is_lammps and i > 0:
-                node_attrs_slice = node_attrs_slice[: lammps_natoms[0]]
-            node_feats, sc = interaction(
-                node_attrs=node_attrs_slice,
-                node_feats=node_feats,
-                edge_attrs=edge_attrs,
-                edge_feats=edge_feats,
-                edge_index=data["edge_index"],
-                cutoff=cutoff,
-                first_layer=(i == 0),
-                lammps_class=lammps_class,
-                lammps_natoms=lammps_natoms,
-            )
-            if is_lammps and i == 0:
-                node_attrs_slice = node_attrs_slice[: lammps_natoms[0]]
-            node_feats = product(
-                node_feats=node_feats, sc=sc, node_attrs=node_attrs_slice
-            )
-            node_feats_list.append(node_feats)
-
-        for i, readout in enumerate(self.readouts):
-            feat_idx = -1 if len(self.readouts) == 1 else i
-            node_es_list.append(
-                readout(node_feats_list[feat_idx], node_heads)[
-                    num_atoms_arange, node_heads
-                ]
-            )
-
+            embedding_inputs = {name: data[name] for name in self.embedding_specs}
+        block = short_range_block(
+            self,
+            data["node_attrs"],
+            data["edge_index"],
+            vectors,
+            lengths,
+            node_heads,
+            num_atoms_arange,
+            batch=data["batch"],
+            embedding_inputs=embedding_inputs,
+        )
+        node_e0 = block["node_e0"]
+        node_inter_es = block["node_inter_es"]
+        node_feats_list = block["node_feats_list"]
         node_feats_out = torch.cat(node_feats_list, dim=-1)
-        node_inter_es = torch.sum(torch.stack(node_es_list, dim=0), dim=0)
-        node_inter_es = self.scale_shift(node_inter_es, node_heads)
+        e0 = graph_e0(block, data["batch"], num_graphs, vectors.dtype)
         inter_e = scatter_sum(node_inter_es, data["batch"], dim=-1, dim_size=num_graphs)
-        # ---- end of the verbatim block -----------------------------------------
+        # ---- end of the ScaleShiftMACE part --------------------------------------
 
         # Latent charges: bypass scale_shift and E0, exact total-charge projection.
         q_raw = (

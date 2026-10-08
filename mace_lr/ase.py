@@ -15,6 +15,8 @@ Differences from :class:`mace.calculators.MACECalculator`:
   TorchScripted or ``torch.compile``d for training);
 * stress is reported only for fully periodic atoms; a 2D-periodic system needs
   a model (or ``long_range``) with ``slab_correction: true``;
+* ``charge_filter=`` overrides the model's trained charge filter
+  (``None``: the model's own, ``False``: off, ``(c_t, delta)``: that filter);
 * a plain ``ScaleShiftMACE`` (the short-range twin) is accepted and simply
   lacks the extras.
 """
@@ -48,6 +50,7 @@ class LongRangeCalculator(MACECalculator):
         device: str = "cpu",
         default_dtype: str = "",
         long_range: dict[str, Any] | None = None,
+        charge_filter: Any = None,
         compile_mode=None,
         **kwargs: Any,
     ) -> None:
@@ -77,6 +80,13 @@ class LongRangeCalculator(MACECalculator):
         if long_range:
             for model in self.long_range_models:
                 model.set_long_range(**long_range)
+        if charge_filter is not None:
+            if not self.long_range_models:
+                raise ValueError(
+                    "charge_filter needs a MACELR model (one with charges)"
+                )
+            for model in self.long_range_models:
+                model.set_charge_filter(charge_filter)
         self._last_ret_tensors: dict[str, torch.Tensor] = {}
 
     # ------------------------------------------------------------- helpers

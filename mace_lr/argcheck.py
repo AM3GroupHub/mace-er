@@ -24,6 +24,7 @@ import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
+from mace_lr.fitting.charge import check_charge_filter
 from mace_lr.lr.term import build_long_range_energy
 
 #: erfc(alpha * r_max) above this is a warning: the network is handed a tail.
@@ -41,6 +42,7 @@ _TOP_LEVEL_KEYS = (
     "heads_enabled",
     "sr_shift",
     "allow_unsafe_alpha",
+    "charge_filter",
 )
 
 
@@ -135,6 +137,10 @@ class LongRangeSettings:
     heads_enabled: dict[str, bool] = field(default_factory=dict)
     sr_shift: str = "mean"
     allow_unsafe_alpha: bool = False
+    #: ``(c_t, delta)`` of the trained charge filter (deepmd-lr
+    #: ``long_range.charge_filter``), or None. Part of the model: applied in
+    #: training and in every simulation unless overridden at runtime.
+    charge_filter: tuple[float, float] | None = None
 
     @property
     def alpha(self) -> float:
@@ -195,6 +201,7 @@ class LongRangeSettings:
             heads_enabled=heads_enabled,
             sr_shift=sr_shift,
             allow_unsafe_alpha=allow_unsafe,
+            charge_filter=check_charge_filter(block.get("charge_filter")),
         )
         if heads is not None:
             settings.validate_heads(heads)
@@ -250,4 +257,6 @@ class LongRangeSettings:
             data["sr_shift"] = self.sr_shift
         if self.allow_unsafe_alpha:
             data["allow_unsafe_alpha"] = True
+        if self.charge_filter is not None:
+            data["charge_filter"] = list(self.charge_filter)
         return data

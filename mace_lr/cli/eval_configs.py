@@ -53,12 +53,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="atoms.arrays key holding reference charges (read, unused)",
     )
     parser.add_argument(
+        "--charge_filter",
+        type=str,
+        default=None,
+        help="override the trained charge filter: 'c_t,delta', or 'off'",
+    )
+    parser.add_argument(
         "--long_range",
         type=str,
         default=None,
         help="runtime reciprocal settings override (JSON string or file)",
     )
     return parser
+
+
+def parse_charge_filter(spec: str):
+    """``'off'``/``'false'`` -> False; ``'c_t,delta'`` -> (c_t, delta)."""
+    if spec.strip().lower() in ("off", "false", "none"):
+        return False
+    return tuple(float(x) for x in spec.replace("[", "").replace("]", "").split(","))
 
 
 def run(args: argparse.Namespace) -> list:
@@ -72,6 +85,10 @@ def run(args: argparse.Namespace) -> list:
         if not isinstance(model, MACELR):
             raise ValueError("--long_range only applies to a MACELR model")
         model.set_long_range(**read_lr_arguments(args.long_range))
+    if args.charge_filter:
+        if not isinstance(model, MACELR):
+            raise ValueError("--charge_filter only applies to a MACELR model")
+        model.set_charge_filter(parse_charge_filter(args.charge_filter))
 
     atoms_list = ase.io.read(args.configs, index=":")
     heads = getattr(model, "heads", None)

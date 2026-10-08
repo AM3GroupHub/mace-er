@@ -53,6 +53,18 @@ def prepare_args(args):
         raise ValueError(
             f"--lr_arguments is only meaningful with --model MACELR (got --model {args.model})"
         )
+    shift_weights = [
+        getattr(args, "charge_shift_weight", 0.0) or 0.0,
+        getattr(args, "swa_charge_shift_weight", None) or 0.0,
+    ]
+    if any(w < 0 for w in shift_weights):
+        raise ValueError(
+            "--charge_shift_weight / --swa_charge_shift_weight must be >= 0"
+        )
+    if any(shift_weights) and getattr(args, "model", None) != "MACELR":
+        raise ValueError(
+            "--charge_shift_weight needs --model MACELR (only MACELR has charges to constrain)"
+        )
     args = alias_model_args(args)
     if getattr(args, "model_requested", None) == "MACELR":
         if (

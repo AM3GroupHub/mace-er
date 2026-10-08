@@ -196,13 +196,32 @@ masks the long-range term for heads whose data must not carry it
 graft onto a trained short-range MACE or a foundation model with a fresh
 charge head, `charge_scale: 0.01`.
 
+### Charge filter and neutrality penalty (deepmd-lr parity)
+
+A material whose atoms each carry a little charge (bulk SiC) can be made to
+carry **exactly none** with a trained filter in the `long_range` block,
+
+```yaml
+charge_filter: [0.0035, 0.0015]   # c_t, delta (e): |q| < 0.002 -> exactly 0
+```
+
+applied in training and in every simulation (override with
+`LongRangeCalculator(charge_filter=False)` or `mace_lr_eval_configs
+--charge_filter off`). The neutrality penalty `--charge_shift_weight W`
+(`--swa_charge_shift_weight` for stage two, `--charge_shift_loss mse|mae`)
+keeps the raw charges near the total by themselves, so materials meeting at
+an interface do not inherit different raw offsets. Both are off by default;
+see [`docs/conventions.md`](docs/conventions.md).
+
 ## What to watch
 
 During training, the per-epoch results file (`results/<name>_train.txt`,
-JSON lines) carries `lr_share_inter = |Σ E_lr| / |Σ inter_e|`, `mean_abs_q`
-and `max_abs_q` next to MACE's errors. Charges that grow without bound, or a
+JSON lines) carries `lr_share_inter = |Σ E_lr| / |Σ inter_e|`, `mean_abs_q`,
+`max_abs_q`, `frac_q_zero` and `rmse_qn` next to MACE's errors. Charges that grow without bound, or a
 share that jumps at the SWA switch, are the two failure modes deepmd-lr
-documented. After training:
+documented. With a charge filter, `frac_q_zero` is the fraction of atoms
+switched off; with `--charge_shift_weight`, `rmse_qn` is the rms projection
+shift the penalty drives down. After training:
 
 ```bash
 mace_lr_diagnose --model water.model --configs valid.xyz --device cuda --check-mesh
@@ -330,7 +349,7 @@ gates and budgets in [`docs/roadmap-plan-2026-10.md`](docs/roadmap-plan-2026-10.
 | Roadmap phase | | |
 |---|---|---|
 | A | Strictly local MACE benchmark (water 589/65, 1 vs 2 layers, MACELR twins, compression scans) | **in progress** (2026-10-08, branch `phase-a-benchmark`) |
-| B | Parity features: charge filter, neutrality loss, `charge_head_map`, mesh-follows-cell, SiC recipe | |
+| B | Parity features: charge filter, neutrality loss, `charge_head_map`, mesh-follows-cell, SiC recipe | **in progress** (branch `phase-b-parity`): filter, neutrality loss |
 | C / C′ | MD engine port (`mace_lr.nvalchemi`) / cuEquivariance | |
 | D | symmetrix-xl spike (x86 only; short-range / fixed-charge models) | |
 | E | Production reruns: water IR first, then PMN FIRE-swap and SiC NEMD | |

@@ -25,6 +25,7 @@ charge by :func:`project_to_total_charge`.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import torch
@@ -53,6 +54,89 @@ def project_to_total_charge(
     sums = scatter_sum(q_raw, batch, dim=0, dim_size=num_graphs)
     excess = (sums - total_charge.to(q_raw.dtype)) / counts
     return q_raw - excess[batch]
+
+
+def projection_shift(
+    q_raw: torch.Tensor,
+    batch: torch.Tensor,
+    total_charge: torch.Tensor,
+    num_graphs: int,
+) -> torch.Tensor:
+    """Per-graph uniform shift the projection applies, ``(Q_g − Σ_j q̃_j) / N_g``, shape ``(G,)``.
+
+    What deepmd-lr's ``ener_lr`` neutrality loss penalises: a head that already
+    predicts the right total needs no shift.
+    """
+    ones = torch.ones_like(q_raw)
+    counts = scatter_sum(ones, batch, dim=0, dim_size=num_graphs)
+    sums = scatter_sum(q_raw, batch, dim=0, dim_size=num_graphs)
+    return (total_charge.to(q_raw.dtype) - sums) / counts
+
+
+def check_charge_filter(charge_filter: Any) -> tuple[float, float] | None:
+    """Validate ``charge_filter = (c_t, delta)``: finite, ``0 < delta <= c_t``.
+
+    ``None`` and ``False`` both return None (no filter). deepmd-lr's rule.
+    """
+    if charge_filter is None or charge_filter is False:
+        return None
+    if isinstance(charge_filter, str):
+        raise ValueError("charge_filter must be a pair (c_t, delta)")
+    try:
+        c_t, delta = (float(x) for x in charge_filter)
+    except (TypeError, ValueError):
+        raise ValueError("charge_filter must be a pair (c_t, delta)") from None
+    if not (math.isfinite(c_t) and math.isfinite(delta) and 0.0 < delta <= c_t):
+        raise ValueError(
+            f"charge_filter needs finite 0 < delta <= c_t, got c_t={c_t}, delta={delta}"
+        )
+    return c_t, delta
+
+
+def charge_filter_weight(
+    charge: torch.Tensor, c_t: float, delta: float
+) -> torch.Tensor:
+    """0 for ``|q| <= c_t − delta``, 1 for ``|q| >= c_t + delta``, C³ between.
+
+    ``y = 35u⁴ − 84u⁵ + 70u⁶ − 20u⁷`` with ``u = (|q| − c_t + delta) / (2 delta)``
+    clipped to [0, 1] (deepmd-lr ``a001798``).
+    """
+    u = torch.clamp((charge.abs() - (c_t - delta)) / (2.0 * delta), 0.0, 1.0)
+    u2 = u * u
+    return u2 * u2 * (35.0 - 84.0 * u + 70.0 * u2 - 20.0 * u2 * u)
+
+
+def filter_charges(
+    charges: torch.Tensor,
+    batch: torch.Tensor,
+    total_charge: torch.Tensor,
+    num_graphs: int,
+    charge_filter: tuple[float, float],
+) -> torch.Tensor:
+    r"""Switch small charges off, smoothly, and restore each graph's total on the rest.
+
+    Flat-layout port of deepmd-lr's ``filter_charges``. With weights ``y_i``
+    from :func:`charge_filter_weight`,
+
+    .. math:: q'_i = y_i q_i + y_i (Q_g - \sum_j y_j q_j) / \sum_j y_j ,
+
+    so an atom switched off is *exactly* zero. A graph with no atom above the
+    threshold gets ``Q_g / N_g`` on every atom (what the plain projection of
+    zero charges gives). ``charges`` already satisfy the totals (applied after
+    :func:`project_to_total_charge`); differentiable, C³.
+    """
+    y = charge_filter_weight(charges, *charge_filter)
+    kept = y * charges
+    total = total_charge.to(charges.dtype).reshape(-1)
+    deficit = total - scatter_sum(kept, batch, dim=0, dim_size=num_graphs)
+    y_sum = scatter_sum(y, batch, dim=0, dim_size=num_graphs)
+    counts = scatter_sum(torch.ones_like(y), batch, dim=0, dim_size=num_graphs)
+    any_kept = y_sum > 0
+    safe = torch.where(any_kept, y_sum, torch.ones_like(y_sum))
+    share = torch.where(
+        any_kept[batch], y / safe[batch], 1.0 / torch.clamp(counts, min=1.0)[batch]
+    )
+    return kept + share * deficit[batch]
 
 
 def copy_readout(readout: torch.nn.Module, cueq_config: Any = None) -> torch.nn.Module:

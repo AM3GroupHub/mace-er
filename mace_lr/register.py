@@ -317,7 +317,41 @@ def install_cli() -> None:
             module.get_params_options = get_params_options
     _ORIGINALS["MACELoss"] = train_module.MACELoss
     train_module.MACELoss = LongRangeMACELoss
+
+    # The neutrality penalty wraps the loss MACE builds, in both stages.
+    run_train_module = importlib.import_module("mace.cli.run_train")
+    _ORIGINALS["get_loss_fn"] = run_train_module.get_loss_fn
+    _ORIGINALS["get_swa"] = run_train_module.get_swa
+    run_train_module.get_loss_fn = _get_loss_fn
+    run_train_module.get_swa = _get_swa
     _ORIGINALS["cli_installed"] = True
+
+
+def _get_loss_fn(args, *rest, **kwargs):
+    from mace_lr.loss import wrap  # noqa: PLC0415
+
+    loss_fn = _ORIGINALS["get_loss_fn"](args, *rest, **kwargs)
+    return wrap(
+        loss_fn,
+        getattr(args, "charge_shift_weight", 0.0),
+        getattr(args, "charge_shift_loss", "mse"),
+    )
+
+
+def _get_swa(args, *rest, **kwargs):
+    from mace_lr.loss import wrap  # noqa: PLC0415
+
+    swa, swas = _ORIGINALS["get_swa"](args, *rest, **kwargs)
+    if swa is not None:
+        weight = getattr(args, "swa_charge_shift_weight", None)
+        if weight is None:
+            weight = getattr(args, "charge_shift_weight", 0.0)
+        swa.loss_fn = wrap(
+            swa.loss_fn, weight, getattr(args, "charge_shift_loss", "mse")
+        )
+        if weight:
+            logging.info(f"Stage two loss with the neutrality penalty: {swa.loss_fn!r}")
+    return swa, swas
 
 
 def read_lr_arguments(spec: str | dict[str, Any] | None) -> dict[str, Any] | None:
@@ -355,6 +389,26 @@ def extend_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParse
             type=str,
             default=None,
             help="long_range block for MACELR: path to a YAML/JSON file, or inline JSON",
+        )
+    if "--charge_shift_weight" not in parser._option_string_actions:  # noqa: SLF001
+        parser.add_argument(
+            "--charge_shift_weight",
+            type=float,
+            default=0.0,
+            help="MACELR: weight of the charge-neutrality penalty on the projection "
+            "shift (Q - sum q_raw)/N per graph (deepmd-lr ener_lr); 0 = off",
+        )
+        parser.add_argument(
+            "--swa_charge_shift_weight",
+            type=float,
+            default=None,
+            help="the same weight in the SWA / stage-two loss (default: --charge_shift_weight)",
+        )
+        parser.add_argument(
+            "--charge_shift_loss",
+            choices=["mse", "mae"],
+            default="mse",
+            help="mean of the squared (mse) or absolute (mae) shift",
         )
     return parser
 

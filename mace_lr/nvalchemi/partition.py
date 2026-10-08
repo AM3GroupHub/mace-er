@@ -4,10 +4,11 @@
 
 Follows DistMLIP's design -- one process, several devices, an owned/halo split
 per partition -- rather than its code: DistMLIP's partitioner is a C extension
-emitting a graph format built for multi-layer message-passing networks, and
-DPA4C is strictly one-hop. One halo of width ``rcut`` is all it needs, with no
-per-layer exchange, so a partitioner that emits DeePMD-kit ``NeighborGraph``
-objects directly is both smaller and better matched.
+emitting a graph format built for multi-layer message-passing networks, and a
+one-layer MACE (like deepmd-lr's DPA4C) is strictly one-hop. One halo of width
+``rcut`` is all it needs, with no per-layer exchange, so a partitioner that
+emits edge graphs directly is both smaller and better matched. (A deeper
+MACE is refused on two or more partitions; see ``model_api``.)
 
 Two invariants make the assembled result exact rather than approximate.
 
@@ -483,8 +484,8 @@ def default_skin(
     explicit ``skin`` when the system is neither.
 
     What it deliberately does not model is memory. Bytes per node belong to
-    the model, not the geometry -- an uncompressed descriptor holds several
-    times what a compressed one does -- so
+    the model, not the geometry -- e3nn MACE holds several times what the same
+    model holds with cuEquivariance kernels -- so
     :class:`~mace_lr.nvalchemi.evaluator.DistributedEvaluator` caps this
     value by measurement instead: a first-step probe of the cost per node, and
     a halving whenever a device runs out anyway.
@@ -518,7 +519,7 @@ def partition_system(
     cell
         ``(3, 3)`` cell vectors as rows.
     rcut
-        Descriptor cutoff; sets the halo width.
+        The model's cutoff (``r_max``); sets the halo width.
     skin
         Extra halo width. Ghosts are collected within ``rcut + skin`` so the
         partition stays valid while atoms move, which is what lets an MD run

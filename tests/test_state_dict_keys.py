@@ -1,4 +1,4 @@
-"""The state-dict naming rule MACE's ``remove_pt_head`` imposes (PLAN.md 3.3).
+"""The state-dict naming rule MACE's ``remove_pt_head`` imposes.
 
 ``remove_pt_head`` slices every key containing ``atomic_energies``, ``scale``
 or ``shift`` as ``param[head:head+1]``, reshapes every ``embedding_readout.linear``

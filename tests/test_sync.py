@@ -1,4 +1,4 @@
-"""One evaluation, few downloads (roadmap Phase C step 7).
+"""One evaluation, few downloads.
 
 Ported from deepmd-lr (dev-md @ 3967793, tests/test_sync.py). The step leaves
 the host free: device results stay on the device, and the copies back are the

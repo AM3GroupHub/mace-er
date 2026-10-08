@@ -842,7 +842,7 @@ class MolecularDynamics:
 
         The checkpoint must come from this class, on this system (atom
         order, masses, fixed atoms) and on an evaluator with the same physics
-        (cutoff, boundary, field, eps_inf, charge/spin, virial); a mismatch is
+        (cutoff, boundary, field, eps_inf, total charge, head, virial); a mismatch is
         refused before anything changes. The state is written into ``atoms``,
         the evaluator's cell set, and the log and trajectory are trimmed back
         to the checkpoint after a hard kill. Only output settings may be

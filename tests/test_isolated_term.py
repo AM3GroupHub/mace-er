@@ -1,4 +1,4 @@
-"""The long-range term for graphs with no cell (T1.12).
+"""The long-range term for graphs with no cell.
 
 The load-bearing claim is not that this term is *reasonable* for a molecule
 but that it is the **same quantity** the periodic term computes: grow a cube
@@ -58,7 +58,7 @@ class TestMatchesThePeriodicTerm:
         ids=["ewald", "reference"],
     )
     def test_converges_to_the_periodic_result_as_the_cell_grows(self, request, kwargs):
-        """T1.12: 1/L^3 convergence; L = 80/160 always, 320 under --runslow."""
+        """1/L^3 convergence; L = 80/160 always, 320 under --runslow."""
         device = "cuda"
         pos, q = cluster(device=device)
         reference = IsolatedLongRangeEnergy(alpha=ALPHA)(pos, q).sum()

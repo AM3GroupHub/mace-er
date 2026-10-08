@@ -3,7 +3,7 @@
 The first statement is ``import mace``: ``mace/__init__.py`` sets
 ``TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1``, without which ``e3nn.o3`` (its
 ``_wigner.py`` torch.loads ``constants.pt`` at import) cannot be imported under
-torch >= 2.6 (PLAN.md, Phase 0). Keep it first; the ``isort: off`` marker
+torch >= 2.6. Keep it first; the ``isort: off`` marker
 stops ruff from moving it.
 
 Fixtures
@@ -12,7 +12,7 @@ device       parametrised over "cpu" and, when available, "cuda"; restrict with
              ``--device cpu`` / ``--device cuda``.
 dtype        float64 and float32.
 nondet_tol   tolerance for gradcheck/gradgradcheck through warp kernels that
-             accumulate with atomic adds (PLAN.md T1.7).
+             accumulate with atomic adds.
 repo_root    path of the checkout (for scripts/ and examples/).
 Markers: ``gpu`` (skipped without CUDA), ``slow`` (needs ``--runslow``).
 """

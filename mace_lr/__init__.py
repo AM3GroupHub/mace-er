@@ -27,7 +27,7 @@ __version__ = "0.0.1"
 
 #: MACE releases whose internals this package was written and tested against.
 #: mace_lr/register.py patches functions by name and relies on line-verified
-#: behaviour (upstream/README.md), so other releases are refused by default.
+#: behaviour (docs/upstream.md), so other releases are refused by default.
 SUPPORTED_MACE_VERSIONS = ("0.3.15",)
 
 #: First nvalchemi-toolkit-ops release with the electrostatics package and a

@@ -1,4 +1,4 @@
-"""Foundation fine-tuning carries the charge head over (roadmap B.5).
+"""Foundation fine-tuning carries the charge head over.
 
 MACE transfers the energy readouts of a single-head foundation into every
 head of the new model (``--foundation_filter_elements``); the patched

@@ -1,7 +1,7 @@
 # CPU-only CI. GPU tests are marked `gpu` and skipped here; the warp CPU
 # backend evaluates the nvalchemiops kernels. Not yet exercised on GitHub
 # (the project is developed on an aarch64 GB10 box); versions are pinned to
-# the ones PLAN.md was written against.
+# the ones mace-lr supports (pyproject.toml, docs/installation.md).
 name: ci
 
 on:
@@ -26,7 +26,7 @@ jobs:
                       "torch-pme==0.5.0" pytest pytest-xdist
           pip install -e . --no-deps
           pip check
-      - name: Environment smoke test (T0.1-T0.2, CPU)
+      - name: Environment smoke test (CPU)
         run: python scripts/env_smoke.py --device cpu --json smoke_cpu.json
       - name: Tests (CPU, non-GPU)
         run: pytest -m "not gpu" --device cpu -q

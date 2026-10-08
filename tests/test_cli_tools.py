@@ -1,4 +1,4 @@
-"""T3.5: mace_lr_eval_configs, stock mace_eval_configs, mace_lr_diagnose, mace_lr_headroom."""
+"""The CLI tools: ``mace_lr_eval_configs`` (and MACE's ``mace_eval_configs``), ``mace_lr_diagnose``, ``mace_lr_headroom``."""
 
 from __future__ import annotations
 

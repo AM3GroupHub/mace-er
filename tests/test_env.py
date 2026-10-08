@@ -1,7 +1,7 @@
-"""Phase 0 gate T0.4: the environment is the one PLAN.md was written against.
+"""The environment mace-lr is pinned to.
 
-Covers versions, CUDA/warp agreement, the electrostatics import (T0.1), the
-mace-before-e3nn import order, and runs scripts/env_smoke.py (T0.2, T0.3) on
+Covers versions, CUDA/warp agreement, the electrostatics import, the
+mace-before-e3nn import order, and runs scripts/env_smoke.py on
 every device the `device` fixture provides.
 """
 
@@ -61,7 +61,7 @@ def test_mace_lr_importable_and_guarded():
     mace_lr.check_environment()  # must not raise in the target env
 
 
-# --- T0.1 ---------------------------------------------------------------------
+# --- the electrostatics package ------------------------------------------------
 
 
 def test_electrostatics_modules_import():
@@ -155,10 +155,10 @@ def test_cuda_visible_to_torch_and_warp():
     major, minor = torch.cuda.get_device_capability(0)
     assert dev.arch == major * 10 + minor, (dev.arch, major, minor)
     if torch.cuda.get_device_name(0) == "NVIDIA GB10":
-        assert dev.arch == 121  # the machine PLAN.md was written on
+        assert dev.arch == 121  # the GB10 the package is developed on
 
 
-# --- T0.2 / T0.3 --------------------------------------------------------------
+# --- the smoke script ---------------------------------------------------------
 
 
 def test_env_smoke_script(device):

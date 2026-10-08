@@ -1,3 +1,4 @@
+# Python and tooling
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -10,7 +11,7 @@ dist/
 .idea/
 *.swp
 
-# training / MD artefacts
+# training and MD outputs
 checkpoints/
 logs/
 results/
@@ -19,18 +20,15 @@ wandb/
 *.model
 *.traj
 *.log
-!experiments/**/RESULTS.md
 
-# large data (keep the small example inputs that are committed explicitly)
+# large data (the small example inputs are committed explicitly)
 data/
 *.h5
 *.hdf5
 *.lmdb
 *.npy
 
-# experiment and benchmark directories stay local
+# local working folders: experiments, benchmarks and planning documents
 experiments/
 benchmarks/
-
-# planning documents stay local
 plans/

@@ -1,4 +1,4 @@
-"""The charge-neutrality penalty (roadmap B.2; deepmd-lr ``ener_lr``).
+"""The charge-neutrality penalty (deepmd-lr ``ener_lr``).
 
 Pinned: the shift the model reports is what the projection added
 (``charges = raw + shift``, totals included); weight 0 is the base loss
@@ -114,7 +114,9 @@ def test_a_few_steps_shrink_the_shift():
         return float(s.pow(2).mean().sqrt())
 
     before = rms()
-    opt = torch.optim.Adam(model.parameters(), lr=1e-2)  # the penalty reaches the shared layers too
+    opt = torch.optim.Adam(
+        model.parameters(), lr=1e-2
+    )  # the penalty reaches the shared layers too
     for _ in range(100):
         opt.zero_grad()
         loss_fn(

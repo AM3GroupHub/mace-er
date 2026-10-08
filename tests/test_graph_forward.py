@@ -1,4 +1,4 @@
-"""``forward_graph``: the MD engine's model seam (roadmap Phase C step 2).
+"""``forward_graph``: the MD engine's model seam.
 
 The engine supplies node attributes, an edge list and edge vectors built from
 its own neighbour list; ``forward_graph`` returns per-node short-range

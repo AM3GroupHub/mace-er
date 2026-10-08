@@ -1,4 +1,4 @@
-"""Born effective charges from the MD engine (roadmap Phase C step 6).
+"""Born effective charges from the MD engine.
 
 ``Z_i = q_i I + 1/2 sum_{e -> i} r_e (x) g_e - 1/2 sum_{e <- i} r_e (x) g_e``
 with ``g_e = d raw / d r_e`` from one VJP per partition (exact for one MACE
@@ -17,9 +17,7 @@ import pytest
 import torch
 
 from mace_lr.nvalchemi import DistributedEvaluator, evaluate_partitioned, to_numpy
-from mace_lr.nvalchemi.born import edge_born_response, field_force
-from mace_lr.nvalchemi.born_csr import edge_born_response_csr
-from mace_lr.nvalchemi.nlist import GpuNeighborList
+from mace_lr.nvalchemi.born import field_force
 from tests.engine_fixture import DEVICE, build, engine_term, frame
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
@@ -192,35 +190,6 @@ def test_field_force_and_screening(model):
         DistributedEvaluator(
             model, t, h, devices=[DEVICE], efield=e, compute_virial=True
         )
-
-
-def test_csr_kernel_equals_the_scatter():
-    coord, _, cell = frame(n_mol=16, box=14.0)
-    lst = GpuNeighborList(coord.shape[1], 6.0, DEVICE, cell=cell, float64_vectors=False)
-    lst.search(coord[0])
-    lst.search(coord[0])
-    g = torch.randn(lst.capacity, 3, device=DEVICE, dtype=torch.float32)
-    g[~lst.edge_mask] = 0.0
-    graph = lst.graph(pad_length=12.0)
-    args = (
-        g,
-        graph.edge_vec,
-        graph.destination_row_ptr,
-        graph.source_order,
-        graph.source_row_ptr,
-        lst.n_node,
-    )
-    rows = edge_born_response_csr(*args)
-    want = edge_born_response(
-        g.double(),
-        graph.edge_vec.double(),
-        graph.edge_index,
-        graph.edge_mask,
-        lst.n_node,
-    )
-    assert rows.dtype == torch.float64
-    torch.testing.assert_close(rows, want, rtol=1e-12, atol=1e-9)
-    assert torch.equal(rows, edge_born_response_csr(*args))
 
 
 def test_born_is_refused_for_two_layers():

@@ -8,13 +8,13 @@ version = "0.0.1"
 description = "Long-range electrostatics for MACE via nvalchemiops PME, as a plugin (not a fork)"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
-# Same licence as deepmd-lr (decided 2026-10-08), so its MD engine moves here
-# in Phase C without relicensing; MACE itself is MIT.
+# Same licence as deepmd-lr, so code moves between the two packages without
+# relicensing; MACE itself is MIT.
 license = "LGPL-3.0-or-later"
 license-files = ["LICENSE"]
 dependencies = [
     # Pinned: mace_lr/register.py patches functions by name and line-verified
-    # behaviour of exactly this release (see upstream/README.md). The import-time
+    # behaviour of exactly this release (see docs/upstream.md). The import-time
     # version guard in mace_lr/__init__.py enforces it.
     "mace-torch==0.3.15",
     # 0.4.1 is the first release with the electrostatics package (ewald, pme,
@@ -31,8 +31,14 @@ dependencies = [
 test = [
     "pytest",
     "pytest-xdist",
-    # Independent Ewald/PME reference for the Phase 1 cross-checks (T1.14).
+    # An independent Ewald/PME implementation for cross-checks (tests/oracles).
     "torch-pme==0.5.0",
+]
+# NVIDIA cuEquivariance kernels (optional; CUDA 13 wheels shown, -cu12 for CUDA 12).
+cueq = [
+    "cuequivariance==0.12.0",
+    "cuequivariance-torch==0.12.0",
+    "cuequivariance-ops-torch-cu13==0.12.0",
 ]
 dev = ["ruff", "pre-commit"]
 

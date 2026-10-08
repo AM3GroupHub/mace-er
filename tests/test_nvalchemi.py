@@ -1,4 +1,4 @@
-"""The partitioned engine reproduces the serial model (roadmap Phase C step 4).
+"""The partitioned engine reproduces the serial model.
 
 Ported from deepmd-lr (dev-md @ 3967793, tests/test_nvalchemi.py). The
 partitioner, halo, skin and memory classes are deepmd-lr's with import edits;

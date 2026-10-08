@@ -1,4 +1,4 @@
-"""The MD engine's long-range term (``mace_lr.lr.system``, roadmap Phase C step 1).
+"""The MD engine's long-range term (``mace_lr.lr.system``).
 
 Pinned: it equals the training term on the same system (3D PME and Ewald, a
 slab with the open axis padded to the length the training term substitutes);

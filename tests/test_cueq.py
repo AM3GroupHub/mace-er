@@ -1,4 +1,4 @@
-"""cuEquivariance for MACELR (roadmap C′).
+"""cuEquivariance for MACELR.
 
 Pinned: e3nn -> cuEquivariance -> e3nn is exact to round-off for one and two
 layers, short-range and long-range models, two heads with a charge-head map

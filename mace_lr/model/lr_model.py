@@ -8,7 +8,7 @@ exactly onto each graph's total charge. The long-range term then receives
 
 * ``data["positions"]`` -- the *strained* positions when a virial or stress is
   requested (``prepare_graph`` writes them back into ``data``), and
-* the strained cell rebuilt by :func:`mace_lr.model.utils.displaced_cell`,
+* the strained cell rebuilt by :func:`displaced_cell`,
 
 so ``get_outputs`` differentiates ``inter_e + e_lr`` with respect to the
 position leaf and the displacement and returns forces, virials and stress that
@@ -51,7 +51,6 @@ from mace_lr.fitting.charge import (
     projection_shift,
 )
 from mace_lr.model.graph import graph_e0, short_range_block
-from mace_lr.model.utils import displaced_cell
 
 #: Runtime-swappable reciprocal settings (the term holds no parameters).
 RUNTIME_KEYS = (
@@ -68,6 +67,24 @@ RUNTIME_KEYS = (
     "max_isolated_atoms",
     "mesh_follow_cell",
 )
+
+
+def displaced_cell(
+    cell: torch.Tensor, displacement: torch.Tensor | None
+) -> torch.Tensor:
+    """The strained cell MACE uses for its edge shifts but does not return.
+
+    ``prepare_graph`` applies ``cell + cell @ sym(D)`` (``sym(D) = ½(D + Dᵀ)``)
+    inside ``get_symmetric_displacement`` and discards it; ``GraphContext.cell``
+    is the unstrained one. Feeding that to a long-range term gives an
+    identically zero long-range virial (upstream ``MACELES`` does exactly
+    this). Rebuilding the strained cell here keeps ``−∂E/∂D`` complete.
+    """
+    cell3 = cell.reshape(-1, 3, 3)
+    if displacement is None:
+        return cell3
+    sym = 0.5 * (displacement + displacement.transpose(-1, -2))
+    return cell3 + torch.matmul(cell3, sym)
 
 
 def _buffer_mismatch(buffer: torch.Tensor, expected: float) -> bool:

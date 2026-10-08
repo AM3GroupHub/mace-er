@@ -154,7 +154,7 @@ class TestChargeReadouts:
     not os.path.exists(DEEPMD_LR_WATER), reason="deepmd-lr water data not available"
 )
 class TestInitialisationScale:
-    """T2.12: a fresh charge head must not swamp the short-range model at step 0.
+    """A fresh charge head must not swamp the short-range model at step 0.
 
     Thresholds calibrated on 4 deepmd-lr water frames (192 atoms, r_max 4,
     alpha auto = 0.6, charge_scale 0.1, seeds 0-2): rms q 0.012-0.022 e,

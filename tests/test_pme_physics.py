@@ -169,12 +169,12 @@ def _fd_force_residual(energy_fn, pos, h=1e-4):
 
 
 def test_pme_energy_gradient_consistency_pinned(device):
-    """T1.18: nvalchemiops 0.4.1 culls B-spline weights <= 1e-8 in the energy kernels
+    """nvalchemiops 0.4.1 culls B-spline weights <= 1e-8 in the energy kernels
     but not in the gradient path (nvalchemiops/math/spline.py:1293-1461), so PME
     forces are not exactly the gradient of the returned PME energy. The residual is
     harmless for training but bounded here as a *negative expectation*: if it drops
     below 1e-6 eV/A upstream fixed it and the PME gates can be tightened. Explicit
-    Ewald is exactly consistent. Upstream issue: to be filed (upstream/README.md)."""
+    Ewald is exactly consistent. Upstream issue: to be filed (docs/upstream.md)."""
     gen = torch.Generator("cpu").manual_seed(0)
     n, box, alpha = 64, 12.0, 0.5
     pos = (torch.rand((n, 3), generator=gen, dtype=DT) * box).to(device)

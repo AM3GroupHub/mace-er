@@ -30,6 +30,7 @@ from typing import Any
 import ase.data
 import torch
 
+from mace_lr.io import load_model  # noqa: F401  (re-exported for the engine)
 from mace_lr.model.graph import forward_graph, padding_is_inert
 
 __all__ = ["EngineModel", "as_engine_model", "load_model"]
@@ -170,27 +171,3 @@ def as_engine_model(model: Any, head: Any = None) -> EngineModel:
             )
         return model
     return EngineModel(model, head=head)
-
-
-def load_model(
-    path: str, device: Any = "cuda", dtype: str | None = None, enable_cueq: bool = False
-):
-    """A ``.model`` file on ``device`` (e3nn's constants moved too), in eval mode.
-
-    ``enable_cueq`` converts it to cuEquivariance; a file that holds a pickled
-    cuEquivariance model is rebuilt from its weights either way.
-    """
-    import mace_lr  # noqa: F401, PLC0415  (registers MACELR for unpickling)
-    from mace_lr.cueq import is_cueq, rebuild, to_cueq  # noqa: PLC0415
-
-    model = torch.load(path, map_location=device, weights_only=False)
-    model = model.to(device)  # torch.load(map_location) leaves e3nn's constants behind
-    if dtype is not None:
-        model = model.to(getattr(torch, dtype))
-    if enable_cueq:
-        model = to_cueq(model, device=device)
-    elif is_cueq(model):
-        model = rebuild(model, device=device)
-    for p in model.parameters():
-        p.requires_grad_(False)
-    return model.eval()

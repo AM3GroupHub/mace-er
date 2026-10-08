@@ -1,4 +1,4 @@
-"""T3.1 / T3.2: the training CLI end to end (subprocess, real files, GPU).
+"""The training CLI end to end (subprocess, real files, GPU).
 
 Each run trains the 20-frame water example for a few epochs. Asserted: the
 alias is exercised, the model is a MACELR, checkpoints and the pickled model
@@ -188,7 +188,6 @@ def test_enable_oeq_and_only_cueq_are_refused(tmp_path):
 
 @pytest.mark.gpu
 def test_two_heads_with_the_term_on_one(tmp_path):
-    """T3.2."""
     frames = ase.io.read(WATER20, index=":")
     ase.io.write(tmp_path / "a.xyz", frames[:10])
     ase.io.write(tmp_path / "b.xyz", frames[10:])

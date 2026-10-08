@@ -131,7 +131,7 @@ translation-variant at the discretisation level (rel ~6e-5 at a 10³ mesh);
 frequencies of that grid, which span only ±ns/2. Its effective |k| cutoff is
 therefore **half** of 2π/λ: at λ = 2π/k_cut the k-sum was 3.4e-4 eV short on a
 16-charge, 12 Å cell; at λ = π/k_cut it agrees with our explicit Ewald sum to
-1e-14. `mace_lr/lr/reference/torchpme_ref.py` passes π/k_cut. Its real-space
+1e-14. `tests/oracles/torchpme_ref.py` passes π/k_cut. Its real-space
 part with `smearing = 1/(√2 α)` matches our `erfc(αr)/r` lattice sum to 3e-15.
 
 ## "LR share" metrics

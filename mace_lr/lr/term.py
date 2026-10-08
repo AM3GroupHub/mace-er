@@ -152,6 +152,98 @@ def follow_cell_mesh(alpha: float, length: float) -> int:
     return max(int(math.ceil(2.0 * alpha * length - 1e-9)), 2)
 
 
+def check_reciprocal_settings(
+    method: str,
+    alpha: Any,
+    *,
+    mesh_spacing: float | None = None,
+    mesh_dimensions: Any = None,
+    spline_order: int = DEFAULT_SPLINE_ORDER,
+    k_cutoff: float | None = None,
+    accuracy: float = DEFAULT_ACCURACY,
+    methods: tuple[str, ...] = METHODS,
+    pme_only_extra: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Validate one reciprocal-sum configuration and resolve its defaults.
+
+    Shared by the training term and the MD engine's term
+    (:mod:`mace_lr.lr.system`). Cross-method parameters are refused, not
+    ignored: a mesh setting silently ignored under ``ewald`` would look
+    applied. ``pme_only_extra`` names further PME-only options the caller
+    received. ``mesh_dimensions`` may hold ``None`` entries (that axis from
+    ``mesh_spacing``, meant for a slab's open axis). Returns ``alpha``,
+    ``mesh_spacing``, ``mesh_dimensions``, ``spline_order`` and ``k_cutoff``.
+    """
+    if method not in methods:
+        raise ValueError(f"method must be one of {methods}, got {method!r}")
+    if alpha is None or not (float(alpha) > 0.0):
+        raise ValueError(f"alpha must be positive, got {alpha}")
+    alpha = float(alpha)
+    explicit = "/".join(repr(m) for m in methods if m != "pme")
+    supplied_pme = [
+        name
+        for name, value in (
+            ("mesh_spacing", mesh_spacing),
+            ("mesh_dimensions", mesh_dimensions),
+        )
+        if value is not None
+    ]
+    if spline_order != DEFAULT_SPLINE_ORDER:
+        supplied_pme.append("spline_order")
+    supplied_pme += list(pme_only_extra)
+    supplied_ewald = ["k_cutoff"] if k_cutoff is not None else []
+    if accuracy != DEFAULT_ACCURACY:
+        supplied_ewald.append("accuracy")
+    if method != "pme" and supplied_pme:
+        raise ValueError(
+            f"{supplied_pme} only apply to method='pme'; with method={method!r} "
+            "the k-vectors are summed explicitly and there is no mesh. Use "
+            "k_cutoff (or accuracy) instead."
+        )
+    if method == "pme" and supplied_ewald:
+        raise ValueError(
+            f"{supplied_ewald} only apply to method={explicit}; with method='pme' "
+            "the reciprocal sum is evaluated on a mesh. Use mesh_dimensions (or "
+            "mesh_spacing) instead."
+        )
+    if method == "pme":
+        if spline_order > MAX_SPLINE_ORDER:
+            raise ValueError(
+                f"spline_order={spline_order} exceeds the maximum order nvalchemiops "
+                f"computes correctly ({MAX_SPLINE_ORDER}). At order >= 7 the "
+                "reciprocal-space sum is silently dropped and only the self-energy "
+                "is returned, with no error."
+            )
+        if spline_order < 3:
+            raise ValueError(f"spline_order must be at least 3, got {spline_order}")
+        if mesh_dimensions is not None:
+            dims = tuple(None if m is None else int(m) for m in mesh_dimensions)
+            if len(dims) != 3 or any(m is not None and m < 2 for m in dims):
+                raise ValueError(
+                    "mesh_dimensions must be three integers >= 2 (or null to "
+                    f"derive an axis from mesh_spacing), got {mesh_dimensions}"
+                )
+            mesh_dimensions = None if all(m is None for m in dims) else dims
+        if mesh_spacing is None and (
+            mesh_dimensions is None or any(m is None for m in mesh_dimensions)
+        ):
+            mesh_spacing = default_mesh_spacing(alpha)
+        if mesh_spacing is not None and mesh_spacing <= 0:
+            raise ValueError(f"mesh_spacing must be positive, got {mesh_spacing}")
+    else:
+        if k_cutoff is None:
+            k_cutoff = k_cutoff_from_accuracy(alpha, accuracy)
+        if k_cutoff <= 0:
+            raise ValueError(f"k_cutoff must be positive, got {k_cutoff}")
+    return {
+        "alpha": alpha,
+        "mesh_spacing": None if mesh_spacing is None else float(mesh_spacing),
+        "mesh_dimensions": mesh_dimensions,
+        "spline_order": int(spline_order),
+        "k_cutoff": None if k_cutoff is None else float(k_cutoff),
+    }
+
+
 def classify_pbc(pbc: torch.Tensor) -> dict[str, torch.Tensor]:
     """Boolean (B,) masks ``periodic`` (3 axes), ``slab`` (2), ``wire`` (1), ``isolated`` (0)."""
     if pbc.ndim != 2 or pbc.shape[1] != 3:
@@ -243,76 +335,23 @@ class LongRangeEnergy(torch.nn.Module):
                 "max_isolated_atoms. Note `rcut` does not exist: this term computes "
                 "only the reciprocal-space half of the Ewald sum."
             )
-        if method not in METHODS:
-            raise ValueError(f"method must be one of {METHODS}, got {method!r}")
-        if alpha is None or not (float(alpha) > 0.0):
-            raise ValueError(f"alpha must be positive, got {alpha}")
-        alpha = float(alpha)
-        if method == "ewald":
+        resolved = check_reciprocal_settings(
+            method,
+            alpha,
+            mesh_spacing=mesh_spacing,
+            mesh_dimensions=mesh_dimensions,
+            spline_order=spline_order,
+            k_cutoff=k_cutoff,
+            accuracy=accuracy,
+            pme_only_extra=("mesh_follow_cell",) if mesh_follow_cell else (),
+        )
+        if method in ("pme", "ewald"):
             _require_nvalchemiops(method)
-
-        # Cross-method parameters are refused, not ignored: a mesh setting
-        # silently ignored under `ewald` would look applied.
-        supplied_pme = [
-            name
-            for name, value in (
-                ("mesh_spacing", mesh_spacing),
-                ("mesh_dimensions", mesh_dimensions),
-            )
-            if value is not None
-        ]
-        if spline_order != DEFAULT_SPLINE_ORDER:
-            supplied_pme.append("spline_order")
-        if mesh_follow_cell:
-            supplied_pme.append("mesh_follow_cell")
-        supplied_ewald = [
-            name for name, value in (("k_cutoff", k_cutoff),) if value is not None
-        ]
-        if accuracy != DEFAULT_ACCURACY:
-            supplied_ewald.append("accuracy")
-        if method in ("ewald", "reference") and supplied_pme:
-            raise ValueError(
-                f"{supplied_pme} only apply to method='pme'; with method={method!r} "
-                "the k-vectors are summed explicitly and there is no mesh. Use "
-                "k_cutoff (or accuracy) instead."
-            )
-        if method == "pme" and supplied_ewald:
-            raise ValueError(
-                f"{supplied_ewald} only apply to method='ewald'/'reference'; with "
-                "method='pme' the reciprocal sum is evaluated on a mesh. Use "
-                "mesh_dimensions (or mesh_spacing) instead."
-            )
-
-        if method == "pme":
-            _require_nvalchemiops(method)
-            if spline_order > MAX_SPLINE_ORDER:
-                raise ValueError(
-                    f"spline_order={spline_order} exceeds the maximum order nvalchemiops "
-                    f"computes correctly ({MAX_SPLINE_ORDER}). At order >= 7 the "
-                    "reciprocal-space sum is silently dropped and only the self-energy "
-                    "is returned, with no error."
-                )
-            if spline_order < 3:
-                raise ValueError(f"spline_order must be at least 3, got {spline_order}")
-            if mesh_dimensions is not None:
-                dims = tuple(None if m is None else int(m) for m in mesh_dimensions)
-                if len(dims) != 3 or any(m is not None and m < 2 for m in dims):
-                    raise ValueError(
-                        "mesh_dimensions must be three integers >= 2 (or null to "
-                        f"derive an axis from mesh_spacing), got {mesh_dimensions}"
-                    )
-                mesh_dimensions = None if all(m is None for m in dims) else dims
-            if mesh_spacing is None and (
-                mesh_dimensions is None or any(m is None for m in mesh_dimensions)
-            ):
-                mesh_spacing = default_mesh_spacing(alpha)
-            if mesh_spacing is not None and mesh_spacing <= 0:
-                raise ValueError(f"mesh_spacing must be positive, got {mesh_spacing}")
-        else:
-            if k_cutoff is None:
-                k_cutoff = k_cutoff_from_accuracy(alpha, accuracy)
-            if k_cutoff <= 0:
-                raise ValueError(f"k_cutoff must be positive, got {k_cutoff}")
+        alpha = resolved["alpha"]
+        mesh_spacing = resolved["mesh_spacing"]
+        mesh_dimensions = resolved["mesh_dimensions"]
+        spline_order = resolved["spline_order"]
+        k_cutoff = resolved["k_cutoff"]
 
         if pbc is not None:
             pbc = tuple(bool(p) for p in pbc)

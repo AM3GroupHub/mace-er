@@ -29,13 +29,13 @@ units, α/mesh rules, stress sign, the PME culling caveat) are in
 
 ## Install
 
-Into a clone of an environment that already has `mace-torch==0.3.15` and a
-CUDA-13 `torch` 2.11 (on this machine the `mace` conda env; the clone keeps
-it untouched):
+Into an environment that already has `mace-torch==0.3.15` and a CUDA-13
+`torch` 2.11 (on this machine the `mace` conda env, which is where mace-lr is
+installed since 2026-10-08; the install only adds packages and upgrades warp
+to 1.17.0):
 
 ```bash
-conda create -n mace-lr --clone mace
-conda activate mace-lr
+conda activate mace
 pip install "nvalchemi-toolkit-ops==0.4.1" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest pytest-xdist
 pip install -e . --no-deps
 pip check
@@ -62,14 +62,14 @@ pytest tests/test_env.py -q
 ```
 
 Measured on the GB10 when the environment was built (2026-09-18; full numbers
-in [`experiments/phase0/`](experiments/phase0/README.md)): the first PME call
+in [`experiments/phase0/`](experiments/phase0/README.md), then in a cloned `mace-lr` env): the first PME call
 compiles the warp kernels in 3.1 s on the GPU (2.4 s on the CPU backend) with an
 empty kernel cache and 0.5 s with a warm one; a 32³ PME evaluation then takes
 ~2 ms; PME (order 6) agrees with a pure-torch Ewald oracle to 7.8e-8 relative,
 the explicit Ewald sum to 1e-15, and a force loss double-backwards to the
 charges identically through both. The warp 1.17.0 PyPI wheel is a CUDA 12.9
 build and runs on the 13.0 driver; NVIDIA's cu13 GitHub-release wheel is the
-documented fallback if that ever changes. The clone is 6.7 GB.
+documented fallback if that ever changes.
 
 ## Usage
 

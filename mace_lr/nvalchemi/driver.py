@@ -183,7 +183,13 @@ def partition_graph(
         nlist.search(nodes)
     leaf = node_coord if requires_grad else node_coord.detach()
     if edge_padding == "compact":
-        graph = nlist.graph(leaf, strain, dtype=dtype, compact=True)
+        # The count is read once per search; a second graph over the same
+        # search (the recompute pass) reuses it.
+        graph = nlist.graph(
+            leaf, strain, dtype=dtype, compact=True,
+            n_real=None if search else getattr(nlist, "_compact_n", None),
+        )  # fmt: skip
+        nlist._compact_n = graph.edge_index.shape[1]
         graph.destination_order = graph.source_order = None
         graph.destination_row_ptr = graph.source_row_ptr = None
         graph.destination_sorted = False

@@ -1817,3 +1817,27 @@ class TestFixedAtoms:
         md.run(20)
         np.testing.assert_array_equal(atoms.positions[bottom], x0[bottom])
         assert md.thermo.ndof == 3 * (len(atoms) - len(bottom))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("n", [1, 2])
+def test_an_nve_trajectory_equals_the_ase_calculators(model, n):
+    """100 steps of VelocityVerlet: the engine and ASE's integrator on
+    LongRangeCalculator stay on the same trajectory, total energy to 1e-6 eV."""
+    atoms = make_atoms(model)
+    ref = atoms.copy()
+    ref.calc = LongRangeCalculator(
+        models=[model.model],
+        device="cuda",
+        default_dtype="float64",
+        mesh_follow_cell="never",
+    )
+    ase_md = AseVelocityVerlet(ref, timestep=DT)
+    md = VelocityVerlet(make_ev(model, atoms, n=n), atoms, DT)
+    for _ in range(10):
+        ase_md.run(10)
+        md.run(10)
+        e_ref = ref.get_potential_energy() + ref.get_kinetic_energy()
+        e = atoms.get_potential_energy() + atoms.get_kinetic_energy()
+        assert abs(e - e_ref) < 1e-6
+    np.testing.assert_allclose(atoms.positions, ref.positions, atol=1e-8)

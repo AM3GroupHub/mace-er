@@ -67,6 +67,10 @@ class EngineModel(torch.nn.Module):
                 raise ValueError(f"head {head!r} not in this model's heads {heads}")
             head = heads.index(head)
         self.head_index = int(head)
+        # Fixed for the model's life; cached because both are device buffers,
+        # and reading one is a host synchronisation the engine's step must not pay.
+        self._rcut = float(model.r_max)
+        self._num_interactions = int(model.num_interactions.item())
         self.head_name = heads[self.head_index]
         n_elements = len(model.atomic_numbers)
         dtype = next(model.parameters()).dtype
@@ -89,10 +93,10 @@ class EngineModel(torch.nn.Module):
 
     @property
     def num_interactions(self) -> int:
-        return int(self.model.num_interactions.item())
+        return self._num_interactions
 
     def get_rcut(self) -> float:
-        return float(self.model.r_max)
+        return self._rcut
 
     def get_type_map(self) -> list[str]:
         return [ase.data.chemical_symbols[int(z)] for z in self.model.atomic_numbers]

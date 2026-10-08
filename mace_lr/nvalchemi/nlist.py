@@ -796,6 +796,7 @@ class GpuNeighborList:
         dtype: torch.dtype | None = None,
         compact: bool = False,
         pad_length: float | None = None,
+        n_real: int | None = None,
     ) -> EdgeGraph:
         """This step's graph, without zero-length guard edges.
 
@@ -820,7 +821,9 @@ class GpuNeighborList:
         edge_index, mask = self.edge_index, self.edge_mask
         d_order, s_order = self.destination_order, self.source_order
         if compact:
-            n = int(self.n_real)
+            # `n_real` passes a count already read since the last search (a
+            # second graph over the same search), saving the host read.
+            n = int(self.n_real) if n_real is None else int(n_real)
             edge_index, vec, mask = edge_index[:, :n], vec[:n], mask[:n]
             d_order, s_order = d_order[:n], s_order[:n]
         else:

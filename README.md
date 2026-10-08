@@ -311,6 +311,25 @@ Gaussian's interaction with itself — a smearing artefact, positive-definite in
 `q²`, that biases charges toward zero if left in. deepmd-lr adopted this
 convention on 2026-09-07; mace-lr uses it from the start.
 
+## GPU molecular dynamics
+
+`mace_lr.nvalchemi` is deepmd-lr's MD engine, ported: a GPU-direct neighbour
+list, ASE-style integrators (NVE, Langevin, Nosé–Hoover, MTK NPT/NPH), FIRE
+relaxation, Born charges and fields, spatial partitioning across GPUs.
+
+```python
+from ase import units
+from mace_lr.nvalchemi import Langevin, build_evaluator, read_structure
+
+atoms = read_structure("water.xyz")
+ev = build_evaluator("water.model", atoms, devices=["cuda"])
+Langevin(ev, atoms, timestep=0.5 * units.fs, temperature_K=300, friction=0.01).run(10_000)
+```
+
+Partitioning (two or more devices), Born charges and fields need a model with
+one interaction layer (`--num_interactions 1`); one device runs any depth. See
+[`docs/engine.md`](docs/engine.md).
+
 ## Tests
 
 ```bash
@@ -362,7 +381,7 @@ gates and budgets in [`docs/roadmap-plan-2026-10.md`](docs/roadmap-plan-2026-10.
 |---|---|---|
 | A | Strictly local MACE benchmark (water 589/65, 1 vs 2 layers, MACELR twins, compression scans) | **in progress** (2026-10-08, branch `phase-a-benchmark`) |
 | B | Parity features: charge filter, neutrality loss, `charge_head_map`, mesh-follows-cell, SiC recipe | **in progress** (branch `phase-b-parity`): filter, neutrality loss, head map, mesh-follows-cell |
-| C / C′ | MD engine port (`mace_lr.nvalchemi`) / cuEquivariance | |
+| C / C′ | MD engine port (`mace_lr.nvalchemi`) / cuEquivariance | C: **done** (2026-10-08, branch `phase-c-engine`; uncontended timings after the Phase A queue). C′: open |
 | D | symmetrix-xl spike (x86 only; short-range / fixed-charge models) | |
 | E | Production reruns: water IR first, then PMN FIRE-swap and SiC NEMD | |
 | F | PLAN phases 6 and 8 remainder | |

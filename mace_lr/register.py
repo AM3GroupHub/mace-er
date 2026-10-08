@@ -207,7 +207,10 @@ def _build_model(args, model_config, model_config_foundation, heads):
                     args.mean, heads
                 )
             )
-        logging.info("Building MACELR from a foundation model (fresh charge head)")
+        logging.info(
+            "Building MACELR from a foundation model (the charge head is transferred "
+            "with the readouts when both are MACELR)"
+        )
         return MACELR(lr_arguments=lr_args, **config)
 
     logging.info("Building MACELR (ScaleShiftMACE + latent charges + nvalchemiops PME)")
@@ -238,9 +241,11 @@ def get_params_options(
     """``get_params_options`` plus a ``charge_readouts`` group, appended LAST.
 
     Optimizer state dicts are restored positionally on ``--restart_latest``,
-    so the new group must come after MACE's own. Every MACELR parameter must
-    land in exactly one group -- MACE's function has no catch-all and an
-    unlisted submodule would silently never be optimised.
+    so the new group must come after MACE's own. The charge head must land in
+    exactly one group and no parameter in two -- MACE's function has no
+    catch-all and an unlisted submodule would silently never be optimised.
+    Parameters stock MACE itself leaves out (a fine-tuned model's
+    ``bessel_weights``) are logged, not refused.
     """
     options = _ORIGINALS["get_params_options"](args, model)
     charge_readouts = getattr(model, "charge_readouts", None)
@@ -259,14 +264,22 @@ def get_params_options(
             group["params"] = list(group["params"])
             for p in group["params"]:
                 seen[id(p)] = seen.get(id(p), 0) + 1
-        model_params = {id(p) for p in model.parameters()}
-        missing = model_params - set(seen)
+        names = {id(p): n for n, p in model.named_parameters()}
+        missing = {id(p) for p in model.parameters()} - set(seen)
         duplicated = [k for k, v in seen.items() if v > 1]
-        if missing or duplicated:
-            names = {id(p): n for n, p in model.named_parameters()}
+        ours = {id(p) for p in charge_readouts.parameters()}
+        if duplicated or (missing & ours):
             raise RuntimeError(
                 "optimizer parameter groups do not cover the model exactly once: missing "
                 f"{sorted(names[i] for i in missing)}, duplicated {sorted(names[i] for i in duplicated)}"
+            )
+        if missing:
+            # Stock MACE behaviour, e.g. load_foundations_elements turns
+            # radial_embedding.bessel_fn.bessel_weights into a Parameter that
+            # no group lists, so it keeps the foundation's values.
+            logging.info(
+                "parameters outside every optimizer group (as in stock MACE, not trained): "
+                f"{sorted(names[i] for i in missing)}"
             )
     return options
 

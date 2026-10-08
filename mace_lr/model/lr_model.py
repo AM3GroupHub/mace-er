@@ -250,6 +250,39 @@ class MACELR(ScaleShiftMACE):
         self.long_range_energy = new_settings.build_term()
         self.lr_settings = new_settings
 
+    def long_range_energy_for(
+        self, cell: Any, pbc: Any, settings: dict[str, Any] | None = None
+    ):
+        """The MD engine's long-range term for one system (``mace_lr.lr.system``).
+
+        ``alpha``, method and spline order are the model's; ``pbc`` picks the
+        3D sum or a slab (Yeh-Berkowitz on the real cell); the cell sets the
+        PME mesh, never coarser than ``1/(2 alpha)``. ``settings`` overrides
+        the model's ``reciprocal`` block (alpha may not change).
+        """
+        from mace_lr.lr.system import (  # noqa: PLC0415
+            SystemLongRangeEnergy,
+            system_reciprocal,
+        )
+
+        block = dict(self.lr_settings.reciprocal)
+        if settings:
+            alpha = settings.get("alpha", block["alpha"])
+            if abs(float(alpha) - float(block["alpha"])) > 1e-12:
+                raise ValueError(
+                    f"alpha is fixed at {block['alpha']} for this model; got {alpha}"
+                )
+            if settings.get("method", block.get("method")) != block.get("method"):
+                for key in (
+                    "mesh_spacing",
+                    "mesh_dimensions",
+                    "spline_order",
+                    "k_cutoff",
+                ):
+                    block.pop(key, None)
+            block.update(settings)
+        return SystemLongRangeEnergy(**system_reciprocal(block, cell, pbc))
+
     @property
     def effective_charge_filter(self) -> tuple[float, float] | None:
         """The filter forward applies: the override if set, else the trained one."""

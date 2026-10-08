@@ -1,6 +1,6 @@
 # Conventions
 
-Fixed for the whole project. Every test threshold in PLAN.md assumes these.
+The physics and numerical conventions mace-lr fixes, and the test suite assumes.
 Units: eV, Å, e. Cell rows are lattice vectors. Per graph g with N atoms,
 head h.
 
@@ -107,7 +107,7 @@ the same mesh — but:
 * NVE drift has a small floor; the conservation gate allows
   `|drift(0.25 fs)| < 0.02 meV/atom/ps` as an alternative to the 0.3× scaling.
 
-Second derivatives (verified 2026-09-18, Phase 1): every training direction is
+Second derivatives: every training direction is
 exact for PME as well as Ewald — `d/dq` of the position gradient (force loss)
 and `d/dq` of the strain gradient (stress loss) match finite differences to
 ~1e-10 even when the cell requires grad. Only the reverse order, `d/d(cell)` or
@@ -138,9 +138,9 @@ part with `smearing = 1/(√2 α)` matches our `erfc(αr)/r` lattice sum to 3e-1
 
 Two different normalisations are used and must not be confused:
 
-* `lr_share_inter = |Σ E_lr| / |Σ inter_e|` — init/graft sanity (T2.12, T6.5);
+* `lr_share_inter = |Σ E_lr| / |Σ inter_e|` — the training metric; a sanity check at initialisation and after adding charges to a trained model;
 * `lr_share_total = |mean E_lr| / |mean E_total|` — deepmd-lr parity
-  (`experiments/compare_models.py:35`; 10.4 % for the water twin), T5.3.
+  (deepmd-lr's `experiments/compare_models.py`; 10.4 % for its water model), reported by `mace_lr_diagnose`.
 
 ## Stress and virial sign
 

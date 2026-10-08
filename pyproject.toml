@@ -14,7 +14,7 @@ license = "LGPL-3.0-or-later"
 license-files = ["LICENSE"]
 dependencies = [
     # Pinned: mace_lr/register.py patches functions by name and line-verified
-    # behaviour of exactly this release (PLAN.md section 3.6). The import-time
+    # behaviour of exactly this release (see upstream/README.md). The import-time
     # version guard in mace_lr/__init__.py enforces it.
     "mace-torch==0.3.15",
     # 0.4.1 is the first release with the electrostatics package (ewald, pme,
@@ -42,7 +42,7 @@ mace_lr_eval_configs = "mace_lr.cli.eval_configs:main"
 mace_lr_diagnose = "mace_lr.cli.diagnose:main"
 mace_lr_headroom = "mace_lr.cli.headroom:main"
 mace_lr_wall_scan = "mace_lr.cli.wall_scan:main"
-# mace_lr_graft_short_range arrives in roadmap Phase F
+
 
 [tool.setuptools.packages.find]
 include = ["mace_lr*"]

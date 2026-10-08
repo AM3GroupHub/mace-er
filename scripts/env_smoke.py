@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Phase 0 environment smoke test (PLAN.md gates T0.1, T0.2, T0.3).
+"""Environment smoke test: imports, PME against a pure-torch oracle, double backward, first-call time.
 
 Deliberately self-contained: it imports nothing from ``mace_lr``, so a failure
 points at the environment, not at the package. Run it in the target env::
@@ -50,7 +50,7 @@ import time
 
 import torch
 
-#: k_e in eV*A/e^2 from ase.units defaults (CODATA 2014); PLAN.md section 2.
+#: k_e in eV*A/e^2 from ase.units defaults (CODATA 2014); see docs/conventions.md.
 K_E_EV_A = 14.399645351950541
 #: Measured in the planning session (2026-09-17) for the recipe above, e^2/A.
 REFERENCE_E2_PER_A = -4.086909572769237
@@ -261,7 +261,7 @@ def main() -> int:
 
     def ewald_per_atom(pos, q):
         # k-vectors regenerated from the cell on every call (they must deform
-        # with a strained cell for a physical virial; PLAN.md section 3.2).
+        # with a strained cell for a physical virial).
         k_vectors = generate_k_vectors_ewald_summation(cell_b, k_cutoff)
         return ewald_reciprocal_space(
             pos,

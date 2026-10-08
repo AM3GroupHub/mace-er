@@ -3,7 +3,7 @@
 A plugin for mace-torch, not a fork: a per-atom latent-charge head on the
 MACE backbone plus a reciprocal-space Ewald term (``recip - self - background``,
 PME for training, explicit Ewald as the oracle) evaluated by
-NVIDIA's ``nvalchemiops``. Conventions follow deepmd-lr; see PLAN.md and
+NVIDIA's ``nvalchemiops``. Conventions follow deepmd-lr; see
 docs/conventions.md.
 
 Import order matters: ``import mace`` must be the first statement of this
@@ -27,7 +27,7 @@ __version__ = "0.0.1"
 
 #: MACE releases whose internals this package was written and tested against.
 #: mace_lr/register.py patches functions by name and relies on line-verified
-#: behaviour (PLAN.md section 3.6), so other releases are refused by default.
+#: behaviour (upstream/README.md), so other releases are refused by default.
 SUPPORTED_MACE_VERSIONS = ("0.3.15",)
 
 #: First nvalchemi-toolkit-ops release with the electrostatics package and a

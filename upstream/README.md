@@ -1,9 +1,9 @@
 # Upstream map
 
-`mace_lr/register.py` (Phase 2) patches mace-torch **0.3.15** by name and
+`mace_lr/register.py` patches mace-torch **0.3.15** by name and
 relies on line-verified behaviour. This file maps each patch to the upstream
 lines an ACEsuit/mace pull request would change instead, and records the two
-upstream defects found while planning. Paths are relative to the installed
+upstream defects found along the way. Paths are relative to the installed
 `mace/` package. Nothing here has been filed upstream yet.
 
 ## Patches → upstream lines
@@ -63,12 +63,12 @@ used for the edge shifts and discarded. `GraphContext.positions/cell` are
 therefore unstrained. `MACELES.forward` feeds exactly those to `les`
 (`modules/extensions.py:216-217`), so `∂E_lr/∂D ≡ 0`: the long-range
 contribution to virials and stress is silently missing while forces are
-correct. Verified by finite differences in the planning session (the
+correct. Verified by finite differences (the
 `data["positions"]` + `cell + cell @ sym(D)` construction reproduces the FD
 strain derivative to 1e-11; the MACELES pattern gives exactly 0). Also:
 `node_energy` excludes `E_lr` (`extensions.py:211`).
 
-Status: to be filed with a minimal reproducer once Phase 2's T2.2 test exists.
+Status: to be filed; the reproducer is `tests/test_joint_model.py` (finite-difference stress with the long-range virial).
 
 ### NVIDIA/nvalchemi-toolkit-ops 0.4.1 — PME energy/gradient culling inconsistency
 
@@ -79,11 +79,11 @@ are then the gradient of an un-culled function, not of the returned energy:
 `max|F_analytic − F_FD|` ≈ 2e-5..4e-4 e²/Å² for orders 3–6 (float64, 64 unit
 charges, L 12 Å, α 0.5, mesh 24³), independent of the FD step; explicit Ewald
 8.9e-10. Harmless for training, but it breaks tight FD tests and gives NVE a
-small drift floor. Numbers will be pinned by Phase 1's T1.18.
+small drift floor (pinned in `tests/test_pme_physics.py`).
 
-Status: to be filed with the T1.18 reproducer.
+Status: to be filed with that test as the reproducer.
 
-Also worth reporting there (Phase 1 measurements): with a cell that requires
+Also worth reporting there: with a cell that requires
 grad, `d/d(cell)` and `d/d(positions)` of the PME *charge gradient*
 (`compute_charge_gradients` path / double backward of `dE/dq`) are ~3e-5
 relative off finite differences, while the reverse order used in training

@@ -1,0 +1,169 @@
+# Molecular dynamics on the GPU (`mace_lr.nvalchemi`)
+
+A GPU MD engine for MACE and MACELR models, ported from deepmd-lr: a GPU
+neighbour list, ASE-style integrators, FIRE relaxation, Born charges and
+fields, and spatial partitioning across GPUs. Positions, velocities and
+forces stay on the device; a step reads back a few bytes.
+
+```python
+from ase import units
+from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
+from mace_lr.nvalchemi import FIRE2, Langevin, build_evaluator, read_structure
+
+atoms = read_structure("water.xyz")             # bulk cell or slab; a slab gets vacuum
+ev = build_evaluator("water.model", atoms)      # one GPU; devices=[...] for several
+
+FIRE2(ev, atoms).run(fmax=0.05, steps=2000)      # relax first
+MaxwellBoltzmannDistribution(atoms, temperature_K=300)
+Stationary(atoms)
+md = Langevin(ev, atoms, 0.5 * units.fs, temperature_K=300,
+              friction=0.01 / units.fs, logfile="md.log", loginterval=100,
+              trajectory="md.extxyz", traj_interval=400)
+md.run(100_000)
+```
+
+Units are ASE's throughout: `timestep` in ASE time (`0.5 * units.fs`),
+`friction` in 1/ASE time, `tdamp`/`pdamp` in ASE time, `pressure_au` in eV/Å³.
+
+## The evaluator
+
+`build_evaluator(model, atoms, devices=None, head=None, long_range=None, **kw)`
+loads a `.model` file (or takes a model) and returns a
+`DistributedEvaluator`, shared by every MD and relaxation object you build on
+it. Useful keywords:
+
+| keyword | meaning |
+|---|---|
+| `devices` | `["cuda"]` (default) or one entry per partition, e.g. `["cuda:0", "cuda:1"]` |
+| `compute_virial` | needed for NPT and cell relaxation |
+| `total_charge` | the system's charge (default: `atoms.info["charge"]` or `["total_charge"]`, else 0) |
+| `head` | which head of a multi-head model |
+| `long_range` | reciprocal settings for this run (method, mesh …; not `alpha`) |
+| `charge_filter` | `False` switches a trained filter off |
+| `compute_born`, `efield`, `eps_inf` | Born charges and an external field (below) |
+| `edge_padding` | `"compact"` (default) or `"masked"`: one host read per step fewer, slightly more memory |
+| `response_mode` | `"retain"` (default) or `"recompute"`: one more forward per step, much less memory |
+| `skin`, `repartition_every`, `memory_headroom` | halo control for several partitions (defaults are measured, see below) |
+
+`ev(positions)` returns `(energy, forces)`; `ev.results` holds `charge`,
+`energy_long_range`, `energy_short_range`, `atom_energy`, … and, with
+`compute_virial`, `ev.virial` / `ev.stress`.
+
+The PME mesh is set from the structure's cell, never coarser than `1/(2α)`,
+and kept for the run; the structure's `pbc` picks the 3D or the slab sum.
+
+## Integrators
+
+| class | ensemble | extra arguments |
+|---|---|---|
+| `VelocityVerlet` | NVE | |
+| `VelocityRescaling` | NVT (rescaling) | `temperature_K`, `interval`, `tolerance` |
+| `Langevin` | NVT (BAOAB) | `temperature_K`, `friction`, `fixcm`, `seed` |
+| `NoseHooverChainNVT` | NVT | `temperature_K`, `tdamp`, `tchain`, `tloop` |
+| `MTKNPT` | NPT (Martyna–Tobias–Klein) | `temperature_K`, `pressure_au`, `tdamp`, `pdamp`, `cell="full"\|"orthorhombic"\|"isotropic"` |
+| `MTKNPH` | NPH | `pressure_au`, `pdamp`, `cell` |
+
+All take `(evaluator, atoms, timestep, ...)` and the common options
+`logfile`, `loginterval`, `extra_columns`, `trajectory`, `traj_interval`,
+`trajectory_properties`, `checkpoint`, `checkpoint_interval` and
+`max_temperature` (stops a run that heats past it with
+`MDInstabilityError`). They provide `run(steps)`, `irun(steps)`,
+`attach(callback, interval)` for observers, and `stop()`.
+
+- `atoms` is kept in sync with the device at log, trajectory and observer
+  intervals and at the end of a run. Positions are **unwrapped** (never
+  folded into the cell).
+- ASE's `FixAtoms` on `atoms` holds those atoms in place (the barostats refuse
+  them).
+- Several objects may use one evaluator one after another (relax → NVT → NPT)
+  without copying the model.
+
+### Checkpoints
+
+```python
+md = Langevin(ev, atoms, dt, temperature_K=300, friction=0.01 / units.fs,
+              checkpoint="run.ckpt.npz", checkpoint_interval=10_000)
+...
+md = Langevin.from_checkpoint(ev, atoms, "run.ckpt.npz")   # continues exactly
+```
+
+A checkpoint stores positions, velocities, the cell and the thermostat or
+barostat state, and refuses to restore onto a different system or physics
+(atoms, masses, cutoff, total charge, head, field, `eps_inf`, boundary,
+virial). The log and trajectory are trimmed back to it after a hard kill.
+
+## Relaxation
+
+`FIRE(ev, atoms, ...)` (ASE's defaults) and `FIRE2(ev, atoms, ...)` (FIRE 2.0)
+with `run(fmax=..., steps=...)`. `relax_cell=None | "isotropic" |
+"orthorhombic" | "full"` relaxes the cell too towards `pressure_au` (needs
+`compute_virial=True`; `run(smax=...)` sets the stress tolerance). A run that
+diverges, does not converge, raises the energy or changes the covalent bond
+topology raises `RelaxationError` (`check=False` accepts it anyway). Relax a
+packed starting structure before MD: a model has never seen its clashes.
+
+## Several GPUs
+
+```python
+ev = build_evaluator("water.model", atoms, devices=["cuda:0", "cuda:1"])
+```
+
+The system is cut into one block per device, each with a halo of ghost atoms
+`r_max + skin` wide; short-range work is split, the long-range sum is
+gathered onto the first device (it does not survive spatial decomposition),
+and the charge-response force goes back to each block. Results are identical
+to one device (charges to 1e-10 e, forces to 1e-8 eV/Å).
+
+**This needs a model with one interaction layer** (`--num_interactions 1`):
+the halo covers one cutoff, which is the whole receptive field of a
+one-layer MACE but not of a deeper one. A deeper model runs on one device
+(any size the memory allows) and is refused on several. The skin is chosen
+automatically from the cell and the partition count, and capped by a
+first-step memory measurement; on an out-of-memory error it is halved and the
+step retried.
+
+## Born charges and an external field
+
+```python
+ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
+```
+
+- `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`, from
+  one extra backward pass. This is the local, translation-invariant Born
+  tensor (the definition deepmd-lr uses), not the derivative of `Σ q r`, which
+  is undefined in a periodic cell.
+- `efield` (V/Å) adds the force `F_i = Z_iᵀ E`; it implies `compute_born`.
+  The field force is not the gradient of an energy, so `E_tot` is not
+  conserved under a field: use a thermostat.
+- `eps_inf` scales the reported charges and Born tensors by `√ε∞` (and hence
+  the field force); energies are unchanged.
+- Born charges and fields need a one-layer model, and are refused together
+  with `compute_virial` (field) and a charge filter.
+
+## Slabs
+
+`read_structure` keeps the file's `pbc`; with one open axis it pads the
+vacuum to at least 20 Å (`vacuum=`), centres the slab and keeps the cell
+right-handed. The evaluator then uses the slab sum. Atoms must stay inside the
+cell along the open axis; one that leaves is reported with its index.
+
+## Cost and memory
+
+e3nn MACE is heavier per atom than compressed descriptor models. Measured on
+an NVIDIA GB10 with a one-layer, 64-channel MACELR (energy, forces, charges;
+another job sharing the GPU, so upper bounds):
+
+| atoms | float64 | float32 | peak memory (f64) |
+|---|---|---|---|
+| 192 | 64 ms/step | 33 ms/step | 0.4 GiB |
+| 1,536 | 408 ms/step | 164 ms/step | 3.0 GiB |
+
+Levers: float32 (`default_dtype="float32"` when loading), `response_mode="recompute"`,
+`edge_padding="masked"`, more GPUs (one-layer models).
+
+## Not provided
+
+LAMMPS (see [installation.md](installation.md)); molecules and clusters
+(`pbc` with two or three open axes) — use the ASE calculator; a short-range-only
+export of a MACELR model (its short-range part learned only the screened
+remainder of the Coulomb interaction).

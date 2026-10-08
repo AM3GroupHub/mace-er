@@ -160,6 +160,18 @@ The charge head is its own parameter group; scale its learning rate with
 `--lr_params_factors '{"charge_readouts_lr_factor": 0.1}'` (alongside MACE's
 own factors).
 
+## cuEquivariance
+
+With cuEquivariance installed ([installation.md](installation.md)),
+`--enable_cueq True` trains with its fused kernels. The model is built (and
+foundation weights loaded) as usual, converted, and trained; the saved
+`.model` files are e3nn models — cuEquivariance models do not survive
+pickling in cuequivariance-torch 0.12 — which the calculator and the MD
+engine convert back on loading (`enable_cueq=True`). Checkpoints keep the
+cuEquivariance layout: restart them with `--enable_cueq True` as well.
+Results are the same to round-off. `--only_cueq` and `--enable_oeq` are
+refused for MACELR.
+
 ## Restarts
 
 `--restart_latest` works as in MACE. A changed `alpha`, `charge_scale` or

@@ -114,8 +114,8 @@ def test_a_few_steps_shrink_the_shift():
         return float(s.pow(2).mean().sqrt())
 
     before = rms()
-    opt = torch.optim.Adam(model.charge_readouts.parameters(), lr=1e-2)
-    for _ in range(30):
+    opt = torch.optim.Adam(model.parameters(), lr=1e-2)  # the penalty reaches the shared layers too
+    for _ in range(100):
         opt.zero_grad()
         loss_fn(
             pred=model(data, training=True, compute_force=False), ref=data

@@ -11,6 +11,8 @@ Differences from :class:`mace.calculators.MACECalculator`:
 * ``long_range={...}`` swaps the runtime reciprocal settings of every MACELR
   model (``method``, mesh, ``slab_correction``, ``slab_open_axis_length`` ...);
   ``alpha`` and ``charge_scale`` are refused;
+* ``enable_cueq=True`` converts the models to cuEquivariance (exact to
+  round-off, faster);
 * ``compile_mode`` is refused before anything is compiled (MACELR cannot be
   TorchScripted or ``torch.compile``d for training);
 * stress is reported only for fully periodic atoms; a 2D-periodic system needs
@@ -68,8 +70,9 @@ class LongRangeCalculator(MACECalculator):
                 "TorchScripted and torch.compile cannot double-backward through the "
                 "electrostatics kernels. Leave compile_mode=None."
             )
-        if kwargs.get("enable_cueq") or kwargs.get("enable_oeq"):
-            raise ValueError("MACELR does not support cuEquivariance / OEQ conversion")
+        if kwargs.get("enable_oeq"):
+            raise ValueError("MACELR does not support OEQ conversion")
+        enable_cueq = bool(kwargs.pop("enable_cueq", False))
         kwargs.setdefault("model_type", "MACE")
         if kwargs.get("info_keys") is None:
             kwargs["info_keys"] = {"total_spin": "spin", "total_charge": "charge"}
@@ -81,6 +84,17 @@ class LongRangeCalculator(MACECalculator):
             compile_mode=None,
             **kwargs,
         )
+        from mace_lr.cueq import is_cueq, rebuild, to_cueq  # noqa: PLC0415
+
+        # Our converter, not MACECalculator's: it serialises the long-range
+        # block and keeps the models on their device. A pickled cuEquivariance
+        # model is rebuilt from its weights (it does not survive pickling).
+        self.models = [
+            to_cueq(m, device=self.device)
+            if enable_cueq
+            else (rebuild(m, device=self.device) if is_cueq(m) else m)
+            for m in self.models
+        ]
         for key in LR_RESULT_KEYS:
             if key not in self.implemented_properties:
                 self.implemented_properties.append(key)

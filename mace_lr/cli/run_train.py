@@ -9,8 +9,9 @@ patched ``_build_model`` builds a :class:`mace_lr.model.MACELR` because
 ``mean_abs_q`` and ``max_abs_q``.
 
 Notes: the ``_compiled.model`` file MACE tries to write is skipped (MACELR
-refuses TorchScript, and ``run_train`` swallows the exception); ``--enable_cueq``
-and ``--enable_oeq`` are refused; ``--restart_latest`` with a changed ``alpha``
+refuses TorchScript, and ``run_train`` swallows the exception); ``--enable_cueq
+True`` trains with cuEquivariance and saves e3nn models (convert on
+loading with ``enable_cueq=True``); ``--enable_oeq`` and ``--only_cueq`` are refused; ``--restart_latest`` with a changed ``alpha``
 or ``charge_scale`` in the YAML is refused when the checkpoint is loaded.
 """
 
@@ -88,6 +89,42 @@ def main(argv: list[str] | None = None) -> None:
     from mace.cli.run_train import run  # noqa: PLC0415  (after install_cli rebinding)
 
     run(args)
+    if getattr(args, "mace_lr_cueq", False):
+        write_e3nn_models(args)
+
+
+def write_e3nn_models(args) -> list[str]:
+    """After a cuEquivariance run, rewrite the saved ``.model`` files as e3nn.
+
+    cuEquivariance models do not survive pickling (cuequivariance-torch 0.12),
+    so the files are e3nn; load them with ``LongRangeCalculator(...,
+    enable_cueq=True)`` or ``build_evaluator(..., enable_cueq=True)`` to run
+    with the kernels. Covers the final and stage-two models in ``model_dir``
+    and the per-tag copies in ``checkpoints_dir``. Checkpoints (state dicts)
+    stay in the cuEquivariance layout and restart with ``--enable_cueq True``.
+    """
+    import glob  # noqa: PLC0415
+    import os  # noqa: PLC0415
+
+    import torch  # noqa: PLC0415
+
+    from mace_lr.cueq import is_cueq, to_e3nn  # noqa: PLC0415
+
+    written = []
+    paths = set()
+    for folder in {args.model_dir, args.checkpoints_dir}:
+        paths |= set(glob.glob(os.path.join(folder, f"{args.name}*.model")))
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    for path in sorted(paths):
+        if path.endswith("_compiled.model"):
+            continue
+        model = torch.load(path, map_location=device, weights_only=False).to(device)
+        if not is_cueq(model):
+            continue
+        torch.save(to_e3nn(model, device=device).to("cpu"), path)
+        written.append(path)
+        logging.info(f"{path}: saved as e3nn (trained with cuEquivariance)")
+    return written
 
 
 if __name__ == "__main__":

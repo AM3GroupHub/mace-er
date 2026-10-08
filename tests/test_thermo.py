@@ -42,7 +42,9 @@ def make_thermo(ev, positions, temperature=300.0):
     """Thermo has no setpoint: velocities are drawn by ASE, as a user draws them."""
     atoms = Atoms(numbers=np.ones(len(positions), dtype=int), positions=positions)
     atoms.set_masses(ev.masses())
-    MaxwellBoltzmannDistribution(atoms, temperature_K=temperature, rng=np.random.default_rng(0))
+    MaxwellBoltzmannDistribution(
+        atoms, temperature_K=temperature, rng=np.random.default_rng(0)
+    )
     Stationary(atoms)
     return Thermo(ev, positions, velocities=atoms.get_velocities())
 
@@ -297,7 +299,9 @@ class TestFixedAtoms:
         start moving and Thermo has to stop them."""
         atoms = Atoms(numbers=np.ones(len(positions), dtype=int), positions=positions)
         atoms.set_masses(ev.masses())
-        MaxwellBoltzmannDistribution(atoms, temperature_K=300.0, rng=np.random.default_rng(0))
+        MaxwellBoltzmannDistribution(
+            atoms, temperature_K=300.0, rng=np.random.default_rng(0)
+        )
         atoms.set_constraint(FixAtoms(indices=indices))
         return Thermo.from_atoms(ev, atoms)
 

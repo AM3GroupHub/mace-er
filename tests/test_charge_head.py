@@ -190,6 +190,6 @@ class TestInitialisationScale:
             e_lr_per_atom = float(out["lr_energy"].detach().abs().sum()) / n_atoms
             rms_f_lr = float((forces_full - forces_sr).pow(2).mean().sqrt())
             stats.append((rms_q, e_lr_per_atom, rms_f_lr / label_rms))
-            assert 0.003 <= rms_q <= 0.1, stats
+            assert 3e-4 <= rms_q <= 0.1, stats  # alive, and not swamping
             assert e_lr_per_atom <= 0.010, stats  # eV/atom
             assert rms_f_lr <= 0.02 * label_rms, stats

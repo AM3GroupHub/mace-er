@@ -1,4 +1,4 @@
-"""Charge-neutrality penalty: deepmd-lr's ``ener_lr`` for MACE's losses (roadmap B.2).
+"""Charge-neutrality penalty: deepmd-lr's ``ener_lr`` for MACE's losses.
 
 The projection onto the total charge adds one constant per graph to the raw
 charges, so a constant in the raw charges is invisible to the energy and a

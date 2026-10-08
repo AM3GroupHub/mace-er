@@ -1,0 +1,190 @@
+# Training
+
+Training is MACE's own `mace_run_train` behind a thin wrapper,
+`mace_lr_run_train`. Every MACE flag works unchanged; two are added:
+
+- `--model MACELR` — the long-range model (MACE's own models still work);
+- `--lr_arguments FILE` — the `long_range` block, a YAML or JSON file (or
+  inline JSON).
+
+```bash
+mace_lr_run_train --name water --model MACELR --lr_arguments long_range.yaml \
+  --train_file train.xyz --valid_file valid.xyz --test_file test.xyz \
+  --E0s average --r_max 6.0 --num_interactions 1 --num_channels 64 --max_L 1 \
+  --correlation 3 --max_ell 3 --pair_repulsion --distance_transform Agnesi \
+  --loss weighted --energy_weight 1 --forces_weight 100 \
+  --batch_size 4 --valid_batch_size 8 --lr 0.01 --ema --ema_decay 0.99 \
+  --clip_grad 10 --default_dtype float64 --seed 1 --device cuda
+```
+
+Data are MACE's extxyz files (`REF_energy`, `REF_forces`, optionally
+`REF_stress`/`REF_virials`); a frame's total charge is read from
+`atoms.info["total_charge"]` (default 0). No charge labels are needed.
+
+The run writes MACE's usual outputs: `checkpoints/` (restartable with
+`--restart_latest`), `<name>.model` (the pickled model), `results/` and
+`logs/`. No `*_compiled.model` is written: MACELR cannot be TorchScripted.
+
+## The `long_range` block
+
+deepmd-lr's block, so a file can be shared between the two packages:
+
+```yaml
+charge_net:
+  type: copy_readouts        # or: mlp
+  charge_scale: 0.1          # 0.1 from scratch; 0.01 when adding charges to a trained model
+  # neuron: [64, 64]         # mlp only
+  # activation_function: silu
+reciprocal:
+  alpha: 0.4                 # 1/A, or "auto" = round(2.4 / r_max, 2)
+  method: pme                # pme | ewald | reference
+  mesh_dimensions: [10, 10, 10]
+  spline_order: 6
+  # slab_correction: true    # for slabs, see systems.md
+  # slab_open_axis_length: 480.0
+heads_enabled: {pt_head: false}     # optional: switch the term off per head
+charge_head_map: {mace: dft}        # optional: a head borrows another head's charges
+charge_filter: [0.0035, 0.0015]     # optional: trained charge filter
+sr_shift: mean                      # optional: mean | zero (short-range shift)
+allow_unsafe_alpha: false           # optional
+```
+
+### `charge_net`: the charge head
+
+| `type` | what it is | when |
+|---|---|---|
+| `copy_readouts` (default) | one copy of every MACE energy readout (linear per layer, MLP on the last) | the natural choice for two or more interaction layers |
+| `mlp` | one non-linear readout on the last layer's scalars, hidden width `neuron[-1]` | **one-layer models**: there the copied readout is linear in the invariants |
+
+`charge_scale` multiplies the head's raw output; the charges then bypass
+MACE's scale/shift and E0. In multi-head training an `mlp` head's
+`neuron[-1]` must equal the energy readout's MLP width.
+
+### `reciprocal`: the sum
+
+| key | meaning |
+|---|---|
+| `alpha` | Ewald splitting parameter (1/Å). Fixed for the life of the model: it defines what the network learned (`erfc(α r)/r` below the cutoff). `auto` = `round(2.4 / r_max, 2)` |
+| `method` | `pme` (training, O(N log N)), `ewald` (exact explicit sum, the reference for checking a mesh), `reference` (pure torch, slow, exactly self-consistent) |
+| `mesh_dimensions` / `mesh_spacing` | PME mesh. Prefer fixed dimensions (smooth in the cell, required for NPT/stress) |
+| `spline_order` | 3–6 (6 recommended; ≥ 7 is refused, nvalchemiops silently drops the sum there) |
+| `k_cutoff` / `accuracy` | Ewald/reference truncation |
+| `slab_correction`, `slab_open_axis_length` | slabs, see [systems.md](systems.md) |
+
+Everything except `alpha` (and `charge_scale`) is a runtime choice and can be
+changed after training, in the calculator or the MD engine.
+
+## Choosing α and the mesh
+
+1. **α from the cutoff**: `erfc(α · r_max) ≲ 1e-3` with MACE's per-layer
+   `r_max` — 6 Å → 0.40, 5 Å → 0.48, 4 Å → 0.60. Above 1e-3 a warning is
+   issued, above 1e-2 the setting is refused (override with
+   `allow_unsafe_alpha: true`).
+2. **Mesh from α**: spacing `h ≤ 1/(2α)` (1.25 Å at α = 0.4). For training
+   cells of one size, fix `mesh_dimensions` to `ceil(L / h)`, e.g. 10³ for a
+   12.43 Å water box.
+3. **Validate the mesh** with the explicit sum on that very mesh (the PME
+   error is not monotonic in the mesh size):
+   `mace_lr_diagnose --check-mesh` ([evaluation.md](evaluation.md)).
+
+In simulation the calculator and the MD engine enlarge a fixed mesh for
+bigger cells automatically (never coarser than `1/(2α)`).
+
+## One interaction layer (strictly local models)
+
+`--num_interactions 1` gives a strictly local MACE whose receptive field is
+`r_max`; it is what the multi-GPU MD engine can partition, and what Born
+charges need. Recommended with it: `--pair_repulsion` (ZBL) and
+`--distance_transform Agnesi`, `charge_net: {type: mlp}`, and
+`--model ScaleShiftMACE` (not `MACE`) for the short-range comparison model.
+`--use_last_readout_only` with one layer is refused (it leaves no readout).
+
+## Several levels of theory (multi-head)
+
+MACE's `--heads` work unchanged. One set of latent charges per head; α is
+shared.
+
+- `heads_enabled: {name: false}` switches the long-range term off for a head
+  (MACE's replay head `pt_head` is off by default).
+- `charge_head_map: {mace: dft}` makes head `mace` compute its charges with
+  head `dft`'s charge model: two label sources, one charge model (deepmd-lr's
+  `charge_same_as`). Reducing the model to one head (`mace_select_head`)
+  keeps the owner's charges.
+
+## Fine-tuning
+
+`--foundation_model` works as in MACE. When the foundation is itself a MACELR
+and MACE transfers the readouts (`--foundation_filter_elements True`, the
+default), the charge head is transferred too, into every head of the new
+model; a different `charge_scale` is absorbed into its weights. `alpha` must
+match the foundation's. Adding charges to a short-range foundation starts a
+fresh charge head — use `charge_scale: 0.01` so it does not disturb the
+trained energies at the first step.
+
+## Charge filter
+
+```yaml
+charge_filter: [0.0035, 0.0015]    # c_t, delta in e
+```
+
+Charges with `|q| ≤ c_t − δ` are set **exactly** to zero, those above
+`c_t + δ` kept, with a smooth (C³) switch between, and the total charge is
+restored on the atoms that keep charge. A bulk material whose atoms each
+carry a small charge then carries none, so no spurious dipole builds up
+across a thick slab. The filter is part of the model: applied in training
+and in every simulation, saved in checkpoints (a restart with a different
+filter is refused). Simulations may override it (`charge_filter=False` in the
+calculator or the MD engine, `--charge_filter off` in `mace_lr_eval_configs`);
+training may not.
+
+## Neutrality penalty
+
+The projection onto the total charge adds one constant to every atom of a
+frame, `δ = (Q − Σ q_raw) / N`, so a constant in the raw charges is
+invisible to the energy and each material's raw offset is left free. Where
+two materials meet, different offsets turn into an interface dipole. The
+penalty pins them (deepmd-lr's `ener_lr`):
+
+```
+--charge_shift_weight 100           # weight × mean δ²
+--swa_charge_shift_weight 100       # in the SWA / stage-two loss (default: the same)
+--charge_shift_loss mse             # or mae: weight × mean |δ|
+```
+
+Off by default; inference is unchanged (the projection still enforces the
+total exactly).
+
+## Optimiser
+
+The charge head is its own parameter group; scale its learning rate with
+`--lr_params_factors '{"charge_readouts_lr_factor": 0.1}'` (alongside MACE's
+own factors).
+
+## Restarts
+
+`--restart_latest` works as in MACE. A changed `alpha`, `charge_scale` or
+`charge_filter` in the YAML is refused when the checkpoint is loaded — those
+define what the network learned. Mesh, method and slab settings may change.
+
+## What to watch
+
+The per-epoch results file (`results/<name>_run-<seed>_train.txt`, JSON
+lines) adds, next to MACE's errors:
+
+| key | meaning | look for |
+|---|---|---|
+| `lr_share_inter` | `|Σ E_lr| / |Σ E_inter|` | a stable fraction; a jump at the SWA switch is a warning sign |
+| `mean_abs_q`, `max_abs_q` | charge magnitudes | charges that grow without bound |
+| `frac_q_zero` | fraction of charges the filter switched off | with a filter |
+| `rmse_qn` | rms projection shift | decreasing, with the neutrality penalty |
+
+After training, `mace_lr_diagnose` ([evaluation.md](evaluation.md)) reports
+the energy shares, per-element charges and the mesh check. The global sign
+of the charges is unobservable (the energy is quadratic in them); the reports
+flip it so the most electronegative element is negative.
+
+## A short-range comparison model
+
+Train the same command with `--model ScaleShiftMACE` and no `--lr_arguments`
+(same seed and data) to measure what the long-range term buys. Both models
+load in `LongRangeCalculator` and the MD engine.

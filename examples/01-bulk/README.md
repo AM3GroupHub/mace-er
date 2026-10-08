@@ -16,9 +16,9 @@ mace_lr_headroom     --configs water_20frames.xyz --r_max 6.0 --charges "O:-0.8,
 
 `long_range.yaml` is deepmd-lr's block: α = 0.4 for `r_max` 6 Å, a fixed 10³
 mesh (1.24 Å ≤ 1/(2α)), spline order 6, `copy_readouts` head at
-`charge_scale` 0.1. The short-range twin for a like-for-like comparison is the
-same command with `--model ScaleShiftMACE` (and no `--lr_arguments`), see
-PLAN.md Phase 5.
+`charge_scale` 0.1. The short-range model for a like-for-like comparison is the same command
+with `--model ScaleShiftMACE` and no `--lr_arguments` (see
+[docs/training.md](../../docs/training.md)).
 
 What the run writes: `checkpoints/water_lr_run-1*.pt` (state dicts, restartable
 with `--restart_latest`; a changed `alpha` in the YAML is refused on load),

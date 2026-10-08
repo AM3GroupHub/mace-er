@@ -1,0 +1,56 @@
+# Installation
+
+mace-lr installs into an environment that already has `mace-torch==0.3.15`
+and a CUDA build of `torch` (developed with torch 2.11 + CUDA 13 on an NVIDIA
+GB10, aarch64). The install only adds packages; torch and MACE are left as
+they are.
+
+```bash
+conda activate mace
+pip install "nvalchemi-toolkit-ops==0.4.1" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest pytest-xdist
+pip install -e . --no-deps
+pip check
+```
+
+`--no-deps` is deliberate: the versions are recorded in `pyproject.toml`, but
+pip should not try to re-resolve a CUDA `torch` wheel it did not install.
+
+## Why these versions
+
+| package | version | why |
+|---|---|---|
+| `mace-torch` | 0.3.15 exactly | mace-lr hooks into named functions of this release; `import mace_lr` refuses other versions |
+| `nvalchemi-toolkit-ops` | ≥ 0.4.1, < 0.5 | 0.3.x has no electrostatics package, cannot double-backward (no force training) and silently drops the reciprocal sum at spline orders 5–6 |
+| `warp-lang` | 1.17.0 | needed by nvalchemi-toolkit-ops 0.4.1; runs on CUDA 13 drivers |
+| `torch-pme` | 0.5.0 | tests only: an independent Ewald/PME cross-check |
+
+## Check the environment
+
+```bash
+python scripts/env_smoke.py --device cuda
+python scripts/env_smoke.py --device cpu
+pytest tests/test_env.py -q
+```
+
+The smoke test checks the imports, compares PME with a pure-torch Ewald
+oracle (agreement to ~1e-7 relative at order 6), runs a force-loss double
+backward and times the first GPU call (warp compiles its kernels once, a few
+seconds with an empty cache).
+
+## Importing
+
+```python
+import mace_lr          # registers MACELR with MACE (import it before loading a .model)
+from mace_lr.model import MACELR
+```
+
+`import mace_lr` must come before `torch.load` of a MACELR `.model` file;
+`LongRangeCalculator`, the CLIs and the MD engine do it for you. Set
+`MACE_LR_NO_PATCH=1` to import the package without touching MACE.
+
+## Not supported
+
+- other `mace-torch` releases (0.3.16 support is planned);
+- LAMMPS: the warp kernels cannot be TorchScripted and MACE's ML-IAP path
+  passes no cell; use the GPU MD engine ([md.md](md.md));
+- `--enable_cueq` / `--enable_oeq` for MACELR models.

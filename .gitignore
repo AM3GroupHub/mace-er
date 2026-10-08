@@ -31,3 +31,6 @@ data/
 # experiment and benchmark directories stay local
 experiments/
 benchmarks/
+
+# planning documents stay local
+plans/

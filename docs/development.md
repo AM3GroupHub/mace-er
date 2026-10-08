@@ -1,0 +1,58 @@
+# Development
+
+## Tests
+
+```bash
+pytest -q                 # CPU and, when available, CUDA
+pytest -q --device cpu    # CPU only
+pytest -q --runslow       # also the slow physics tests (NVE drift, CLI runs)
+```
+
+float64 is the reference dtype of every test. Two tests are expected
+failures that pin known nvalchemiops 0.4.1 defects; they turn into failures
+when upstream fixes them. One test checks the wall-clock cost of the
+long-range term and fails on a GPU shared with another job.
+
+| area | tests |
+|---|---|
+| environment, the nvalchemiops engine | `test_env`, `test_pme_physics` |
+| the long-range term | `test_lr_term`, `test_isolated_term`, `test_argcheck`, `test_system_term` |
+| the model | `test_charge_head`, `test_joint_model`, `test_pbc_dispatch`, `test_one_layer`, `test_graph_forward` |
+| registration with MACE | `test_plugin_registration`, `test_state_dict_keys`, `test_finetune_charge_head`, `test_charge_head_map` |
+| training features | `test_charge_filter`, `test_neutrality_loss`, `test_mesh_follow`, `test_training_smoke` |
+| tools | `test_ase_calculator`, `test_cli_tools`, `test_wall_scan`, `test_md_conservation` |
+| the MD engine | `test_nlist`, `test_nvalchemi`, `test_born`, `test_md`, `test_thermo`, `test_sync` |
+
+## Package layout
+
+```
+mace_lr/
+  model/      MACELR, the shared short-range block, graph-level forward
+  fitting/    the charge head, projection, charge filter
+  lr/         the long-range term (training: term.py; MD: system.py), oracles
+  cli/        mace_lr_run_train, _eval_configs, _diagnose, _headroom, _wall_scan
+  nvalchemi/  the GPU MD engine (neighbour list, partitioning, evaluator, integrators)
+  ase.py      LongRangeCalculator
+  register.py how MACELR is hooked into mace-torch 0.3.15
+  loss.py     the neutrality penalty
+  argcheck.py the long_range block
+```
+
+## How the plugin hooks into MACE
+
+MACE has no plugin registry. `import mace_lr` replaces a few functions of
+mace-torch 0.3.15 in memory (model construction, config extraction,
+optimiser groups, `remove_pt_head`, foundation transfer); the training CLI
+additionally aliases `--model MACELR` to `MACELES` (the only name that passes
+MACE's model checks), wraps the loss for the neutrality penalty and extends
+MACE's metrics. Nothing is changed on disk, and stock models go through the
+original code. [`upstream/README.md`](../upstream/README.md) maps every hook
+to the upstream lines a pull request would change, and lists the upstream
+defects found on the way.
+
+## Conventions for contributions
+
+- Format and lint with `ruff format` and `ruff check` (`pyproject.toml`).
+- Code ported from deepmd-lr keeps its SPDX line and names the source commit.
+- New features come with tests that compare against an independent
+  reference (finite differences, the explicit Ewald sum, the batched model).

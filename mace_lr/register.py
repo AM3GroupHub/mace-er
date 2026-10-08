@@ -283,12 +283,37 @@ def install_core() -> None:
     model_script_utils.extract_config_mace_model = extract_config_mace_model
     model_script_utils._build_model = _build_model  # noqa: SLF001
     scripts_utils.get_params_options = get_params_options
+    _ORIGINALS["remove_pt_head"] = scripts_utils.remove_pt_head
+    scripts_utils.remove_pt_head = remove_pt_head
     _ORIGINALS["core_installed"] = True
+
+
+def remove_pt_head(model: torch.nn.Module, head_to_keep: str | None = None):
+    """``remove_pt_head`` that honours ``charge_head_map``.
+
+    MACE slices every ``readouts`` key to the kept head's columns, which for a
+    head that borrows another head's charge model is the wrong (unused) set.
+    The original runs once for the kept head and, when it is mapped, once for
+    its owner; the owner's sliced charge head replaces the kept one.
+    """
+    original = _ORIGINALS["remove_pt_head"]
+    reduced = original(model, head_to_keep)
+    settings = getattr(model, "lr_settings", None)
+    if settings is None or not getattr(settings, "charge_head_map", None):
+        return reduced
+    kept = reduced.heads[0]
+    owner = settings.charge_head_map.get(kept)
+    if owner is None or owner == kept:
+        return reduced
+    donor = original(model, owner)
+    reduced.charge_readouts.load_state_dict(donor.charge_readouts.state_dict())
+    return reduced
 
 
 #: Modules that bind ``extract_config_mace_model`` by ``from ... import`` (mace 0.3.15).
 CLI_BINDING_MODULES = (
     "mace.cli.run_train",
+    "mace.cli.select_head",
     "mace.cli.convert_e3nn_cueq",
     "mace.cli.convert_cueq_e3nn",
     "mace.cli.convert_e3nn_oeq",
@@ -315,6 +340,8 @@ def install_cli() -> None:
             module.extract_config_mace_model = extract_config_mace_model
         if hasattr(module, "get_params_options"):
             module.get_params_options = get_params_options
+        if hasattr(module, "remove_pt_head"):
+            module.remove_pt_head = remove_pt_head
     _ORIGINALS["MACELoss"] = train_module.MACELoss
     train_module.MACELoss = LongRangeMACELoss
 

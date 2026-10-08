@@ -65,6 +65,7 @@ RUNTIME_KEYS = (
     "isolated",
     "slab_open_axis_length",
     "max_isolated_atoms",
+    "mesh_follow_cell",
 )
 
 
@@ -105,6 +106,14 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
                 f"model was built with charge_filter={list(trained)}; a trained filter is "
                 "part of the model and cannot change on restart."
             )
+
+
+def _charge_heads(module: torch.nn.Module, node_heads: torch.Tensor) -> torch.Tensor:
+    """Head index the charge path sees: ``charge_head_map`` applied (absent on old pickles)."""
+    index = getattr(module, "lr_charge_head_index", None)
+    if index is None:
+        return node_heads
+    return index[node_heads]
 
 
 @compile_mode("unsupported")
@@ -150,6 +159,13 @@ class MACELR(ScaleShiftMACE):
         self.register_buffer(
             "lr_q_prefactor",
             torch.tensor(settings.charge_net.charge_scale, dtype=dtype),
+        )
+        self.register_buffer(
+            "lr_charge_head_index",
+            torch.tensor(
+                settings.charge_head_index(list(self.heads)), dtype=torch.long
+            ),
+            persistent=False,
         )
         self.register_buffer(
             "lr_head_enabled",
@@ -219,6 +235,7 @@ class MACELR(ScaleShiftMACE):
             for key in (
                 "mesh_spacing",
                 "mesh_dimensions",
+                "mesh_follow_cell",
                 "spline_order",
                 "k_cutoff",
                 "accuracy",
@@ -388,7 +405,11 @@ class MACELR(ScaleShiftMACE):
 
         # Latent charges: bypass scale_shift and E0, exact total-charge projection.
         q_raw = (
-            self.charge_readouts(node_feats_list, node_heads, num_atoms_arange)
+            self.charge_readouts(
+                node_feats_list,
+                _charge_heads(self, node_heads),
+                num_atoms_arange,
+            )
             * self.lr_q_prefactor
         )
         total_charge = data.get("total_charge")

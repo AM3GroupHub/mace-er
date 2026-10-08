@@ -148,6 +148,12 @@ Short form: `erfc(α · r_max) ≲ 1e-3` with MACE's per-layer `r_max`
 fixed `mesh_dimensions` preferred; spline order 6; validate the mesh with the
 explicit k-sum on that very mesh.
 
+A fixed mesh is sized for the training cell. In simulation,
+`LongRangeCalculator` grows each axis to `ceil(2αL)` for a larger first cell
+and then freezes it (`mesh_follow_cell="once"`, the default; `"always"`
+re-derives it every call, `"never"` keeps the trained mesh);
+`mace_lr_eval_configs --mesh_follow_cell` does the same per frame.
+
 ## `pme`, `ewald` or `reference`
 
 All three evaluate the same reciprocal sum minus the self term and background.
@@ -189,6 +195,12 @@ over 40–160 Å; without it, it drifts by 10 %. The residual scales as
 *(Phase 3/6.)* One latent charge set per head, α shared; `heads_enabled`
 masks the long-range term for heads whose data must not carry it
 (`pt_head` replay data by default).
+
+`charge_head_map: {mace: dft}` makes a head compute its charges with another
+head's charge model (deepmd-lr's `charge_same_as`): two label sources share
+one charge model while keeping their own energy readouts, E0 and scale.
+`remove_pt_head` / `mace_select_head` keep the owner's charges when reducing
+to the mapped head.
 
 ## The training schedule
 
@@ -349,7 +361,7 @@ gates and budgets in [`docs/roadmap-plan-2026-10.md`](docs/roadmap-plan-2026-10.
 | Roadmap phase | | |
 |---|---|---|
 | A | Strictly local MACE benchmark (water 589/65, 1 vs 2 layers, MACELR twins, compression scans) | **in progress** (2026-10-08, branch `phase-a-benchmark`) |
-| B | Parity features: charge filter, neutrality loss, `charge_head_map`, mesh-follows-cell, SiC recipe | **in progress** (branch `phase-b-parity`): filter, neutrality loss |
+| B | Parity features: charge filter, neutrality loss, `charge_head_map`, mesh-follows-cell, SiC recipe | **in progress** (branch `phase-b-parity`): filter, neutrality loss, head map, mesh-follows-cell |
 | C / C′ | MD engine port (`mace_lr.nvalchemi`) / cuEquivariance | |
 | D | symmetrix-xl spike (x86 only; short-range / fixed-charge models) | |
 | E | Production reruns: water IR first, then PMN FIRE-swap and SiC NEMD | |

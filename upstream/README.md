@@ -18,6 +18,8 @@ upstream defects found while planning. Paths are relative to the installed
 | `get_params_options` gains a `charge_readouts` group | `tools/scripts_utils.py:786-878` | one more parameter group (no catch-all exists today) |
 | `remove_pt_head` — not patched; MACELR obeys its substring rules | `tools/scripts_utils.py:388-461` (`397`, `405`, `415-458`) | nothing, provided the naming rule holds |
 | vendored `extract_config_mace_model` stores a real `MLP_irreps` for one-layer models (0.3.15 stores the int `1`, which crashes `remove_pt_head`) | `tools/scripts_utils.py:258-262, 283-287` | `o3.Irreps("1x0e")` for `num_interactions == 1` (0.3.16 does this) |
+| `remove_pt_head` wrapper (also rebound in `cli/run_train.py`, `cli/select_head.py`): a head mapped by `charge_head_map` takes its owner's sliced charge head | `tools/scripts_utils.py:369-461` | nothing upstream; MACELR-specific |
+| `get_loss_fn` / `get_swa` wrapped (bound in `cli/run_train.py`) to add the neutrality penalty | `tools/scripts_utils.py:629-780` | a loss-wrapper hook |
 | class-name asserts for cuEquivariance/OEQ conversion | `cli/run_train.py:777, 781` | extend the allow-lists (MACELR refuses `--enable_cueq/--enable_oeq` for now) |
 | `eval_configs` reads `total_charge`/`charges` keys | `cli/eval_configs.py:141` (BEC gate), `160` (default empty `KeySpecification()`) | use `KeySpecification.from_defaults()` and expose the key flags |
 | `MACECalculator` copies `charges`, `energy_short_range`, `energy_long_range` | `calculators/mace.py:357-368` (`tensor_shapes` property list) | add the keys |

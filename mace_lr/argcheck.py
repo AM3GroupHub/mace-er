@@ -7,6 +7,8 @@ The block is deepmd-lr's, pasteable between the two projects::
     heads_enabled: {pt_head: false}     # optional
     sr_shift: mean                      # optional: mean | zero
     allow_unsafe_alpha: false           # optional
+    charge_filter: [0.0035, 0.0015]     # optional: (c_t, delta), exact zeros below c_t - delta
+    charge_head_map: {mace: dft}        # optional: head -> head whose charge head it uses
 
 ``reciprocal`` is validated by building the term once (cross-method keys,
 spline order, slab/pbc pairing ... are refused there, in one place).
@@ -43,6 +45,7 @@ _TOP_LEVEL_KEYS = (
     "sr_shift",
     "allow_unsafe_alpha",
     "charge_filter",
+    "charge_head_map",
 )
 
 
@@ -141,6 +144,10 @@ class LongRangeSettings:
     #: ``long_range.charge_filter``), or None. Part of the model: applied in
     #: training and in every simulation unless overridden at runtime.
     charge_filter: tuple[float, float] | None = None
+    #: ``{head: owner}``: ``head`` computes its charges with ``owner``'s charge
+    #: head (deepmd-lr ``charge_same_as``): one charge model shared by two
+    #: label sources. Entries naming heads the model lacks are dropped.
+    charge_head_map: dict[str, str] = field(default_factory=dict)
 
     @property
     def alpha(self) -> float:
@@ -195,6 +202,23 @@ class LongRangeSettings:
         for name, flag in heads_enabled.items():
             if not isinstance(name, str) or not isinstance(flag, bool):
                 raise ValueError("heads_enabled must map head names (str) to booleans")
+        charge_head_map = dict(block.get("charge_head_map") or {})
+        for name, owner in charge_head_map.items():
+            if not isinstance(name, str) or not isinstance(owner, str):
+                raise ValueError(
+                    "charge_head_map must map head names (str) to head names (str)"
+                )
+        chained = sorted(
+            o
+            for n, o in charge_head_map.items()
+            if o in charge_head_map and charge_head_map[o] != o and o != n
+        )
+        if chained:
+            raise ValueError(
+                f"charge_head_map: owners {chained} are themselves mapped to another head; "
+                "map every head directly to the head that owns the charge model"
+            )
+        charge_head_map = {n: o for n, o in charge_head_map.items() if n != o}
         settings = cls(
             charge_net=charge_net,
             reciprocal=resolved,
@@ -202,6 +226,7 @@ class LongRangeSettings:
             sr_shift=sr_shift,
             allow_unsafe_alpha=allow_unsafe,
             charge_filter=check_charge_filter(block.get("charge_filter")),
+            charge_head_map=charge_head_map,
         )
         if heads is not None:
             settings.validate_heads(heads)
@@ -218,6 +243,20 @@ class LongRangeSettings:
         because MACE's ``remove_pt_head`` reshapes every ``readouts``-named
         weight with that width.
         """
+        stale = {
+            n: o
+            for n, o in self.charge_head_map.items()
+            if n not in heads or o not in heads
+        }
+        if stale:
+            warnings.warn(
+                f"charge_head_map entries name heads this model does not have: {stale} "
+                f"(model heads: {list(heads)}); dropped.",
+                stacklevel=2,
+            )
+            self.charge_head_map = {
+                n: o for n, o in self.charge_head_map.items() if n not in stale
+            }
         unknown = sorted(set(self.heads_enabled) - set(heads))
         if unknown:
             warnings.warn(
@@ -259,4 +298,10 @@ class LongRangeSettings:
             data["allow_unsafe_alpha"] = True
         if self.charge_filter is not None:
             data["charge_filter"] = list(self.charge_filter)
+        if self.charge_head_map:
+            data["charge_head_map"] = dict(self.charge_head_map)
         return data
+
+    def charge_head_index(self, heads: list[str]) -> list[int]:
+        """Per head, the index of the head whose charge head it uses."""
+        return [heads.index(self.charge_head_map.get(h, h)) for h in heads]

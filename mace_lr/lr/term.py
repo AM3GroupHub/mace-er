@@ -147,6 +147,11 @@ def default_mesh_spacing(alpha: float) -> float:
     return min(1.0, 1.0 / (2.0 * alpha))
 
 
+def follow_cell_mesh(alpha: float, length: float) -> int:
+    """Smallest mesh with spacing <= 1/(2 alpha) along an axis of ``length`` A (>= 2)."""
+    return max(int(math.ceil(2.0 * alpha * length - 1e-9)), 2)
+
+
 def classify_pbc(pbc: torch.Tensor) -> dict[str, torch.Tensor]:
     """Boolean (B,) masks ``periodic`` (3 axes), ``slab`` (2), ``wire`` (1), ``isolated`` (0)."""
     if pbc.ndim != 2 or pbc.shape[1] != 3:
@@ -226,6 +231,7 @@ class LongRangeEnergy(torch.nn.Module):
         isolated: str = "erf",
         slab_open_axis_length: float | None = None,
         max_isolated_atoms: int = DEFAULT_MAX_ISOLATED_ATOMS,
+        mesh_follow_cell: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -257,6 +263,8 @@ class LongRangeEnergy(torch.nn.Module):
         ]
         if spline_order != DEFAULT_SPLINE_ORDER:
             supplied_pme.append("spline_order")
+        if mesh_follow_cell:
+            supplied_pme.append("mesh_follow_cell")
         supplied_ewald = [
             name for name, value in (("k_cutoff", k_cutoff),) if value is not None
         ]
@@ -358,6 +366,7 @@ class LongRangeEnergy(torch.nn.Module):
             None if slab_open_axis_length is None else float(slab_open_axis_length)
         )
         self.max_isolated_atoms = int(max_isolated_atoms)
+        self.mesh_follow_cell = bool(mesh_follow_cell)
 
     # ------------------------------------------------------------------ config
     def extra_repr(self) -> str:
@@ -391,6 +400,8 @@ class LongRangeEnergy(torch.nn.Module):
                 else list(self.mesh_dimensions),
                 spline_order=self.spline_order,
             )
+            if self.mesh_follow_cell:
+                data["mesh_follow_cell"] = True
         else:
             data.update(k_cutoff=self.k_cutoff)
         if self.slab_open_axis_length is not None:
@@ -405,7 +416,12 @@ class LongRangeEnergy(torch.nn.Module):
 
     # --------------------------------------------------------------- helpers
     def mesh_for_cell(self, cell: torch.Tensor) -> tuple[int, int, int]:
-        """PME mesh for one (3, 3) cell: fixed dimensions, or ceil(|a_i| / h)."""
+        """PME mesh for one (3, 3) cell: fixed dimensions, or ceil(|a_i| / h).
+
+        With ``mesh_follow_cell`` a fixed axis grows to ``ceil(2 alpha L)``
+        when the cell outgrows it (deepmd-lr's rule: never coarser than
+        ``h = 1/(2 alpha)``); it never shrinks below the configured size.
+        """
         lengths = cell.detach().norm(dim=-1).tolist()
         dims = (
             self.mesh_dimensions
@@ -413,7 +429,11 @@ class LongRangeEnergy(torch.nn.Module):
             else (None, None, None)
         )
         return tuple(
-            int(m)
+            (
+                max(int(m), follow_cell_mesh(self.alpha, length))
+                if self.mesh_follow_cell
+                else int(m)
+            )
             if m is not None
             else max(int(math.ceil(length / self.mesh_spacing)), 2)
             for m, length in zip(dims, lengths, strict=True)
@@ -814,6 +834,7 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
                 ("slab_correction", slab_correction, False),
                 ("pbc", pbc, None),
                 ("slab_open_axis_length", slab_open_axis_length, None),
+                ("mesh_follow_cell", kwargs.pop("mesh_follow_cell", False), False),
             )
             if value != unset
         ]

@@ -15,6 +15,11 @@ Differences from :class:`mace.calculators.MACECalculator`:
   TorchScripted or ``torch.compile``d for training);
 * stress is reported only for fully periodic atoms; a 2D-periodic system needs
   a model (or ``long_range``) with ``slab_correction: true``;
+* ``mesh_follow_cell=`` (PME): ``"once"`` (default) sizes the mesh from the
+  first fully periodic cell -- per axis ``max(trained, ceil(2 alpha L))``, so
+  a supercell is never meshed coarser than ``1/(2 alpha)`` -- and then freezes
+  it, which keeps NPT smooth; ``"always"`` re-derives it every call;
+  ``"never"`` keeps the model's settings;
 * ``charge_filter=`` overrides the model's trained charge filter
   (``None``: the model's own, ``False``: off, ``(c_t, delta)``: that filter);
 * a plain ``ScaleShiftMACE`` (the short-range twin) is accepted and simply
@@ -32,6 +37,8 @@ from mace.calculators import MACECalculator
 
 import mace_lr  # noqa: F401  (registers the patches so pickled MACELR files load)
 from mace_lr.model import MACELR
+
+MESH_FOLLOW_MODES = ("once", "always", "never")
 
 LR_RESULT_KEYS = (
     "charges",
@@ -51,6 +58,7 @@ class LongRangeCalculator(MACECalculator):
         default_dtype: str = "",
         long_range: dict[str, Any] | None = None,
         charge_filter: Any = None,
+        mesh_follow_cell: str = "once",
         compile_mode=None,
         **kwargs: Any,
     ) -> None:
@@ -80,6 +88,15 @@ class LongRangeCalculator(MACECalculator):
         if long_range:
             for model in self.long_range_models:
                 model.set_long_range(**long_range)
+        if mesh_follow_cell not in MESH_FOLLOW_MODES:
+            raise ValueError(
+                f"mesh_follow_cell must be one of {MESH_FOLLOW_MODES}, got {mesh_follow_cell!r}"
+            )
+        self.mesh_follow_cell = mesh_follow_cell
+        self._mesh_frozen = False
+        if mesh_follow_cell == "always":
+            for model in self._pme_models():
+                model.set_long_range(mesh_follow_cell=True)
         if charge_filter is not None:
             if not self.long_range_models:
                 raise ValueError(
@@ -90,6 +107,29 @@ class LongRangeCalculator(MACECalculator):
         self._last_ret_tensors: dict[str, torch.Tensor] = {}
 
     # ------------------------------------------------------------- helpers
+    def _pme_models(self) -> list:
+        return [
+            m
+            for m in self.long_range_models
+            if m.lr_settings.reciprocal.get("method") == "pme"
+        ]
+
+    def _freeze_mesh(self, atoms) -> None:
+        """``mesh_follow_cell="once"``: size the mesh from this cell and keep it."""
+        if self._mesh_frozen or self.mesh_follow_cell != "once":
+            return
+        if not bool(np.all(atoms.pbc)):
+            return  # slabs and molecules keep the model's settings
+        cell = torch.tensor(np.asarray(atoms.cell.array), dtype=torch.float64)
+        for model in self._pme_models():
+            term = model.long_range_energy
+            follow = term.mesh_follow_cell
+            term.mesh_follow_cell = True
+            mesh = term.mesh_for_cell(cell)
+            term.mesh_follow_cell = follow
+            model.set_long_range(mesh_dimensions=list(mesh), mesh_follow_cell=False)
+        self._mesh_frozen = True
+
     @property
     def is_long_range(self) -> bool:
         return len(self.long_range_models) > 0
@@ -149,6 +189,7 @@ class LongRangeCalculator(MACECalculator):
             atoms = self.atoms
         self._resolve_total_charge_key(atoms)
         self._check_pbc(atoms)
+        self._freeze_mesh(atoms)
         super().calculate(atoms, properties, system_changes)
         ret = self._last_ret_tensors
         for key in ("charges", "charges_raw", "node_lr_energy"):

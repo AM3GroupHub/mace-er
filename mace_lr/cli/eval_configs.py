@@ -53,6 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="atoms.arrays key holding reference charges (read, unused)",
     )
     parser.add_argument(
+        "--mesh_follow_cell",
+        action="store_true",
+        default=False,
+        help="PME: grow each fixed mesh axis to ceil(2 alpha L) for cells larger than trained",
+    )
+    parser.add_argument(
         "--charge_filter",
         type=str,
         default=None,
@@ -85,7 +91,12 @@ def run(args: argparse.Namespace) -> list:
         if not isinstance(model, MACELR):
             raise ValueError("--long_range only applies to a MACELR model")
         model.set_long_range(**read_lr_arguments(args.long_range))
-    if args.charge_filter:
+    if getattr(args, "mesh_follow_cell", False):
+        if not isinstance(model, MACELR):
+            raise ValueError("--mesh_follow_cell only applies to a MACELR model")
+        if model.lr_settings.reciprocal.get("method") == "pme":
+            model.set_long_range(mesh_follow_cell=True)
+    if getattr(args, "charge_filter", None):
         if not isinstance(model, MACELR):
             raise ValueError("--charge_filter only applies to a MACELR model")
         model.set_charge_filter(parse_charge_filter(args.charge_filter))

@@ -285,7 +285,66 @@ def install_core() -> None:
     scripts_utils.get_params_options = get_params_options
     _ORIGINALS["remove_pt_head"] = scripts_utils.remove_pt_head
     scripts_utils.remove_pt_head = remove_pt_head
+    _ORIGINALS["load_foundations_elements"] = (
+        model_script_utils.load_foundations_elements
+    )
+    model_script_utils.load_foundations_elements = load_foundations_elements
     _ORIGINALS["core_installed"] = True
+
+
+def load_foundations_elements(
+    model, model_foundations, table, load_readout=False, **kwargs
+):
+    """MACE's foundation transfer, plus the charge head when both models are MACELR.
+
+    The energy readouts are transferred by MACE when ``load_readout`` is set
+    (``--foundation_filter_elements``); the charge head follows the same rule
+    and the same recipe (repeat per head, ``linear_2`` scaled by sqrt(heads)),
+    by running MACE's transfer once more with the charge readouts standing in
+    for the energy readouts. A different ``charge_scale`` is absorbed into the
+    last linear layer so the charges are unchanged. Mismatched charge heads
+    (type or width) are left freshly initialised, with a warning.
+    """
+    original = _ORIGINALS["load_foundations_elements"]
+    model = original(
+        model, model_foundations, table, load_readout=load_readout, **kwargs
+    )
+    if not load_readout:
+        return model
+    if not (
+        hasattr(model, "charge_readouts")
+        and hasattr(model_foundations, "charge_readouts")
+    ):
+        return model
+    ours, theirs = model.charge_readouts, model_foundations.charge_readouts
+    same = ours.head_type == theirs.head_type and len(ours) == len(theirs)
+    if same and ours.head_type == "mlp":
+        same = ours[0].hidden_irreps.count((0, 1)) // len(model.heads) == theirs[
+            0
+        ].hidden_irreps.count((0, 1))
+    if not same:
+        logging.warning(
+            "Foundation charge head does not match this model's (type or width); "
+            "the charge head starts from a fresh initialisation."
+        )
+        return model
+    saved = (model.readouts, model_foundations.readouts)
+    try:
+        model.readouts = ours
+        model_foundations.readouts = theirs
+        original(model, model_foundations, table, load_readout=True, **kwargs)
+    finally:
+        model.readouts, model_foundations.readouts = saved
+    ratio = float(model_foundations.lr_q_prefactor) / float(model.lr_q_prefactor)
+    if ratio != 1.0:
+        with torch.no_grad():
+            for block in ours:
+                last = block.linear_2 if hasattr(block, "linear_2") else block.linear
+                last.weight.mul_(ratio)
+                if getattr(last, "bias", None) is not None:
+                    last.bias.mul_(ratio)
+    logging.info("Transferred the foundation charge head (charge_readouts).")
+    return model
 
 
 def remove_pt_head(model: torch.nn.Module, head_to_keep: str | None = None):

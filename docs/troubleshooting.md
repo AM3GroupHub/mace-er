@@ -35,6 +35,11 @@ wrong. The message names the fix; this page says why.
   nvalchemiops' PME energy drops stencil weights below 1e-8 while its
   gradient does not (see [conventions.md](conventions.md)). Use `method:
   ewald` for tight checks.
+- **`the number of inputs must match the number of inputs of the polynomial`**:
+  a cuEquivariance model was pickled and reloaded; cuequivariance-torch 0.12
+  does not survive that. mace-lr saves e3nn files and rebuilds such models on
+  load (`load_model`, `LongRangeCalculator`); elsewhere, use
+  `mace_lr.cueq.rebuild(model)`.
 - **NaN energies**: a zero or degenerate cell (nvalchemiops returns NaN
   without an error), or two atoms at the same position.
 

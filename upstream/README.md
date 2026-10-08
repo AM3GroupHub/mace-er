@@ -20,12 +20,21 @@ upstream defects found along the way. Paths are relative to the installed
 | vendored `extract_config_mace_model` stores a real `MLP_irreps` for one-layer models (0.3.15 stores the int `1`, which crashes `remove_pt_head`) | `tools/scripts_utils.py:258-262, 283-287` | `o3.Irreps("1x0e")` for `num_interactions == 1` (0.3.16 does this) |
 | `remove_pt_head` wrapper (also rebound in `cli/run_train.py`, `cli/select_head.py`): a head mapped by `charge_head_map` takes its owner's sliced charge head | `tools/scripts_utils.py:369-461` | nothing upstream; MACELR-specific |
 | `get_loss_fn` / `get_swa` wrapped (bound in `cli/run_train.py`) to add the neutrality penalty | `tools/scripts_utils.py:629-780` | a loss-wrapper hook |
-| class-name asserts for cuEquivariance/OEQ conversion | `cli/run_train.py:777, 781` | extend the allow-lists (MACELR refuses `--enable_cueq/--enable_oeq` for now) |
+| `--enable_cueq True` for MACELR: the wrapper clears the flag and a `configure_model` wrapper (bound in `cli/run_train.py`) converts after the model is built; saved models rewritten as e3nn | `cli/run_train.py:775-778` (class-name `assert`), `1041-1043` | add the class to the allow-list |
+| `EquivariantProductBasisBlock.forward`: cuEquivariance path uses `argmax` instead of `torch.nonzero` (no host sync) | `modules/blocks.py:444` | `node_attrs.argmax(dim=1)` |
 | `eval_configs` reads `total_charge`/`charges` keys | `cli/eval_configs.py:141` (BEC gate), `160` (default empty `KeySpecification()`) | use `KeySpecification.from_defaults()` and expose the key flags |
 | `MACECalculator` copies `charges`, `energy_short_range`, `energy_long_range` | `calculators/mace.py:357-368` (`tensor_shapes` property list) | add the keys |
 | `MACELoss` logs `lr_share_inter`, `mean|q|`, `max|q|` | `tools/train.py:566` (instantiation), `589` (class) | optional extra metrics |
 
 ## Upstream defects to report
+
+cuEquivariance (mace-torch 0.3.15, cuequivariance-torch 0.12.0):
+`convert_cueq_e3nn.run` leaves the rebuilt model on the CPU whatever
+`device` says; and a cuEquivariance MACE does not survive
+`torch.save`/`torch.load` (its fused convolution then fails with "the number
+of inputs must match the number of inputs of the polynomial"), which also
+breaks the `.model` files `--only_cueq` writes. mace-lr moves the model,
+saves e3nn files and rebuilds on load (`mace_lr.cueq.rebuild`).
 
 Minor, ACEsuit/mace: with `--loss stress` on a dataset without stress labels the
 end-of-training plot fails with `KeyError: 'rmse_stress'` ("Plotting failed"),

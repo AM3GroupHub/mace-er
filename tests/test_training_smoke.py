@@ -5,7 +5,7 @@ alias is exercised, the model is a MACELR, checkpoints and the pickled model
 are written, the validation loss goes down from the initial evaluation, the
 long-range metrics are logged, --restart_latest resumes, a changed alpha on
 restart is refused, EMA/SWA pass the stage-two switch with a smooth mean|q|,
---enable_cueq is refused, and two heads train with the term on one of them.
+--enable_oeq / --only_cueq are refused, and two heads train with the term on one of them.
 """
 
 from __future__ import annotations
@@ -171,12 +171,19 @@ def test_ema_swa_stage_two_and_smooth_charges(tmp_path):
 
 
 @pytest.mark.gpu
-def test_enable_cueq_is_refused(tmp_path):
-    result = _run(
-        tmp_path / "work", "--max_num_epochs", "1", "--enable_cueq", "True", name="cueq"
-    )
-    assert result.returncode != 0
-    assert "enable_cueq" in result.stdout + result.stderr
+def test_enable_oeq_and_only_cueq_are_refused(tmp_path):
+    """--enable_cueq True trains (tests/test_cueq.py); these two are refused."""
+    for flags in (
+        ["--enable_oeq", "True"],
+        ["--enable_cueq", "True", "--only_cueq", "True"],
+    ):
+        result = _run(
+            tmp_path / "work", "--max_num_epochs", "1", *flags, name="refused"
+        )
+        assert result.returncode != 0
+        assert ("enable_oeq" in result.stdout + result.stderr) or (
+            "only_cueq" in result.stdout + result.stderr
+        )
 
 
 @pytest.mark.gpu

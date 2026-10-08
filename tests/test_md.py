@@ -1345,7 +1345,10 @@ def _cell_only(model, strain):
     atoms = make_atoms(model)
     h_ref = atoms.cell.array.copy()
     atoms.set_cell(h_ref @ strain, scale_atoms=True)
-    ev = _CellOnly(make_ev(model, atoms, compute_virial=True), 5.0 * units.GPa, h_ref)
+    # 50 GPa: stiff enough that the springs, not the untrained model, set the
+    # equilibrium, whichever random draw the model is (MACE's CG basis depends
+    # on whether cuEquivariance is installed).
+    ev = _CellOnly(make_ev(model, atoms, compute_virial=True), 50.0 * units.GPa, h_ref)
     return atoms, ev
 
 

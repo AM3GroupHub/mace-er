@@ -22,6 +22,8 @@ What you get:
 - bulk cells, **slabs** (Yeh–Berkowitz) and **molecules** in one batch,
   charged systems, several heads (levels of theory);
 - an ASE calculator, evaluation and diagnostic tools;
+- optional NVIDIA cuEquivariance kernels (`--enable_cueq True`,
+  `enable_cueq=True`), about 2× faster MD from a thousand atoms;
 - **`mace_lr.nvalchemi`**, a GPU molecular-dynamics engine (NVE, Langevin,
   Nosé–Hoover, NPT, FIRE relaxation, Born charges and fields, multi-GPU
   partitioning for one-layer models).

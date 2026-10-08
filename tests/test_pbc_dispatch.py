@@ -17,6 +17,9 @@ from tests.model_utils import (
 )
 
 SLAB_LR = {
+    # charge_scale 1: charges large enough that the slab correction (quadratic
+    # in them) is far above round-off whatever the random draw.
+    "charge_net": {"charge_scale": 1.0},
     "reciprocal": {
         "alpha": 0.5,
         "method": "reference",
@@ -114,6 +117,7 @@ def test_slab_forces_and_charges_are_finite_and_slab_energy_depends_on_correctio
 ):
     with_yb = make_model(lr_arguments=SLAB_LR, heads=HEADS, device=device)
     plain_lr = {
+        "charge_net": {"charge_scale": 1.0},
         "reciprocal": {"alpha": 0.5, "method": "reference"},
         "heads_enabled": {"other": False},
     }

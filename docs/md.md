@@ -43,6 +43,7 @@ it. Useful keywords:
 | `compute_born`, `efield`, `eps_inf` | Born charges and an external field (below) |
 | `edge_padding` | `"compact"` (default) or `"masked"`: one host read per step fewer, slightly more memory |
 | `response_mode` | `"retain"` (default) or `"recompute"`: one more forward per step, much less memory |
+| `enable_cueq` | run the model with cuEquivariance kernels ([below](#cuequivariance)) |
 | `skin`, `repartition_every`, `memory_headroom` | halo control for several partitions (defaults are measured, see below) |
 
 `ev(positions)` returns `(energy, forces)`; `ev.results` holds `charge`,
@@ -158,8 +159,31 @@ another job sharing the GPU, so upper bounds):
 | 192 | 64 ms/step | 33 ms/step | 0.4 GiB |
 | 1,536 | 408 ms/step | 164 ms/step | 3.0 GiB |
 
-Levers: float32 (`default_dtype="float32"` when loading), `response_mode="recompute"`,
+Levers: cuEquivariance (`enable_cueq=True`, below), float32
+(`default_dtype="float32"` when loading), `response_mode="recompute"`,
 `edge_padding="masked"`, more GPUs (one-layer models).
+
+## cuEquivariance
+
+```python
+ev = build_evaluator("water.model", atoms, enable_cueq=True)
+```
+
+converts the model to NVIDIA's cuEquivariance kernels after loading (needs the
+optional packages, [installation.md](installation.md)). Results equal the
+e3nn model to round-off, with the same per-step host reads. Measured in the
+engine on a GB10 (one-layer, 64-channel MACELR, one device; GPU shared with
+another job):
+
+| atoms | e3nn f64 | cuEq f64 | e3nn f32 | cuEq f32 | memory f64, e3nn → cuEq |
+|---|---|---|---|---|---|
+| 192 | 62 ms | 41 ms | 31 ms | 35 ms | 0.39 → 0.30 GiB |
+| 1,536 | 415 ms | 221 ms | 116 ms | 72 ms | 3.0 → 2.2 GiB |
+| 6,144 | 1,481 ms | 723 ms | 579 ms | 250 ms | 11.9 → 8.9 GiB |
+
+Small systems in float32 are launch-bound and gain nothing; from about a
+thousand atoms the kernels halve the step. Two-layer models gain more (up to
+5.6× for a model evaluation).
 
 ## Not provided
 

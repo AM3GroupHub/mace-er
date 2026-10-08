@@ -71,9 +71,15 @@ RUNTIME_KEYS = (
 
 
 def _buffer_mismatch(buffer: torch.Tensor, expected: float) -> bool:
-    """Compare a 0-d buffer with its setting at the buffer's own precision (float32 checkpoints)."""
+    """Compare a buffer with its setting at float32 precision.
+
+    float32 precision whatever the buffer's dtype: a model built or trained in
+    float32 and later cast to float64 carries the float32-rounded value
+    (alpha 0.4 -> 0.40000000596), and a rebuild must accept it. A real change
+    of alpha or charge_scale is many orders of magnitude larger.
+    """
     value = float(buffer.item())
-    tol = max(1e-12, 10.0 * torch.finfo(buffer.dtype).eps) * max(1.0, abs(expected))
+    tol = 10.0 * torch.finfo(torch.float32).eps * max(1.0, abs(expected))
     return abs(value - expected) > tol
 
 

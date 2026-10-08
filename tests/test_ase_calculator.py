@@ -122,12 +122,13 @@ def test_slab_needs_the_correction(device):
     assert "stress" not in with_yb.results  # not fully periodic
 
 
-def test_compile_and_cueq_are_refused(device):
+def test_compile_and_oeq_are_refused(device):
+    """cuEquivariance is supported (tests/test_cueq.py); compile and OEQ are not."""
     model = make_model(lr_arguments=PME_LR, device=device)
     with pytest.raises(ValueError, match="compile_mode"):
         LongRangeCalculator(models=[model], device=device, compile_mode="default")
-    with pytest.raises(ValueError, match="cuEquivariance"):
-        LongRangeCalculator(models=[model], device=device, enable_cueq=True)
+    with pytest.raises(ValueError, match="OEQ"):
+        LongRangeCalculator(models=[model], device=device, enable_oeq=True)
 
 
 def test_plain_scale_shift_mace_is_accepted(device):

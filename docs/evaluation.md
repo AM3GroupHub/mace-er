@@ -20,6 +20,7 @@ It is MACE's `MACECalculator` (all its arguments work: `head=`,
 | `long_range={...}` | runtime reciprocal settings for this calculator: `method`, mesh, `slab_correction`, `slab_open_axis_length` … (`alpha` cannot change) |
 | `mesh_follow_cell="once"` (default) | size the PME mesh from the first periodic cell — never coarser than `1/(2α)`, so a supercell gets a finer mesh than the training cell — then keep it (smooth under NPT). `"always"` re-derives it each call, `"never"` keeps the trained mesh |
 | `charge_filter=` | override a trained charge filter: `False` off, `(c_t, delta)` another one |
+| `enable_cueq=True` | run with cuEquivariance kernels (exact to round-off, faster; needs cuEquivariance) |
 
 Stress is reported only for fully periodic atoms. A plain `ScaleShiftMACE`
 (the short-range comparison model) is accepted too and simply has no charges.

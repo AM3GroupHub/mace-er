@@ -142,7 +142,9 @@ def serial(
             # MACE inflates the open-axis cell row for its neighbour list; the
             # training term takes the real length through this setting.
             open_axis = [k for k in range(3) if not pbc[k]][0]
-            runtime["slab_open_axis_length"] = float(cell.reshape(3, 3)[open_axis].norm())
+            runtime["slab_open_axis_length"] = float(
+                cell.reshape(3, 3)[open_axis].norm()
+            )
         if term.method == "pme":
             runtime["mesh_dimensions"] = list(term.mesh_dimensions)
         m.set_long_range(**runtime)

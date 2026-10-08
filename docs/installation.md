@@ -24,6 +24,20 @@ pip should not try to re-resolve a CUDA `torch` wheel it did not install.
 | `warp-lang` | 1.17.0 | needed by nvalchemi-toolkit-ops 0.4.1; runs on CUDA 13 drivers |
 | `torch-pme` | 0.5.0 | tests only: an independent Ewald/PME cross-check |
 
+## Optional: cuEquivariance
+
+NVIDIA's cuEquivariance kernels make MACE (and MACELR) 1.2–5.6× faster on a
+GB10, more for larger systems and two interaction layers. Wheels exist for
+aarch64 and CUDA 13; they run on the GB10 (sm_121).
+
+```bash
+pip install "cuequivariance==0.12.0" "cuequivariance-torch==0.12.0" "cuequivariance-ops-torch-cu13==0.12.0"
+```
+
+(`-cu12` instead of `-cu13` for CUDA 12.) The ops are NVIDIA-proprietary
+binaries; everything works without them. See [training.md](training.md#cuequivariance)
+and [md.md](md.md#cuequivariance).
+
 ## Check the environment
 
 ```bash
@@ -53,4 +67,5 @@ from mace_lr.model import MACELR
 - other `mace-torch` releases (0.3.16 support is planned);
 - LAMMPS: the warp kernels cannot be TorchScripted and MACE's ML-IAP path
   passes no cell; use the GPU MD engine ([md.md](md.md));
-- `--enable_cueq` / `--enable_oeq` for MACELR models.
+- `--enable_oeq` and `--only_cueq` for MACELR models (`--enable_cueq True`
+  works).

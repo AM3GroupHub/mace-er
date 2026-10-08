@@ -302,7 +302,49 @@ def install_core() -> None:
         model_script_utils.load_foundations_elements
     )
     model_script_utils.load_foundations_elements = load_foundations_elements
+    _install_sync_free_product()
     _ORIGINALS["core_installed"] = True
+
+
+def _install_sync_free_product() -> None:
+    """The product block's cuEquivariance path without a host synchronisation.
+
+    mace-torch 0.3.15 turns the one-hot ``node_attrs`` into element indices
+    with ``torch.nonzero``, whose output size is data-dependent and so reads
+    the device every call -- one synchronisation per interaction layer and
+    step in MD. ``argmax`` over a one-hot row gives the same index without
+    one (and 0 for the agnostic product's all-ones column). The e3nn path is
+    unchanged.
+    """
+    from mace.modules.blocks import EquivariantProductBasisBlock  # noqa: PLC0415
+
+    if getattr(EquivariantProductBasisBlock.forward, "_mace_lr", False):
+        return
+    original = EquivariantProductBasisBlock.forward
+
+    def forward(self, node_feats, sc, node_attrs):
+        config = getattr(self, "cueq_config", None)
+        if config is None or not (
+            config.enabled and (config.optimize_all or config.optimize_symmetric)
+        ):
+            return original(self, node_feats, sc, node_attrs)
+        if getattr(self, "use_agnostic_product", False):
+            node_attrs = torch.ones(
+                (node_feats.shape[0], 1),
+                dtype=node_feats.dtype,
+                device=node_feats.device,
+            )
+        if config.layout_str == "mul_ir":
+            node_feats = torch.transpose(node_feats, 1, 2)
+        index_attrs = node_attrs.argmax(dim=1).int()
+        node_feats = self.symmetric_contractions(node_feats.flatten(1), index_attrs)
+        if self.use_sc and sc is not None:
+            return self.linear(node_feats) + sc
+        return self.linear(node_feats)
+
+    forward._mace_lr = True  # noqa: SLF001
+    _ORIGINALS["EquivariantProductBasisBlock.forward"] = original
+    EquivariantProductBasisBlock.forward = forward
 
 
 def load_foundations_elements(
@@ -423,7 +465,26 @@ def install_cli() -> None:
     _ORIGINALS["get_swa"] = run_train_module.get_swa
     run_train_module.get_loss_fn = _get_loss_fn
     run_train_module.get_swa = _get_swa
+    _ORIGINALS["configure_model"] = run_train_module.configure_model
+    run_train_module.configure_model = _configure_model
     _ORIGINALS["cli_installed"] = True
+
+
+def _configure_model(args, *rest, **kwargs):
+    """MACE's ``configure_model``, then cuEquivariance for a MACELR (``--enable_cueq``).
+
+    mace-torch 0.3.15 converts only class names on a literal allow-list, after
+    an ``assert``; for a MACELR the wrapper CLI clears ``enable_cueq`` and sets
+    ``mace_lr_cueq``, and the conversion happens here -- after the model is
+    built and any foundation weights are loaded in e3nn layout.
+    """
+    model, output_args = _ORIGINALS["configure_model"](args, *rest, **kwargs)
+    if getattr(args, "mace_lr_cueq", False):
+        from mace_lr.cueq import to_cueq  # noqa: PLC0415
+
+        logging.info("Converting MACELR to cuEquivariance for training")
+        model = to_cueq(model, device=args.device)
+    return model, output_args
 
 
 def _get_loss_fn(args, *rest, **kwargs):
@@ -520,10 +581,18 @@ def alias_model_args(args: argparse.Namespace) -> argparse.Namespace:
         args.les_arguments = None
         if getattr(args, "lr_arguments", None) is None:
             args.lr_arguments = {}
-        if getattr(args, "enable_cueq", False) or getattr(args, "enable_oeq", False):
+        if getattr(args, "enable_oeq", False):
+            raise ValueError("MACELR does not support --enable_oeq")
+        if getattr(args, "only_cueq", False):
             raise ValueError(
-                "MACELR does not support --enable_cueq / --enable_oeq (class-name allow-lists in mace 0.3.15)"
+                "use --enable_cueq True for MACELR (it trains with cuEquivariance and "
+                "saves both an e3nn and a _cueq model); --only_cueq is not supported"
             )
+        if getattr(args, "enable_cueq", False):
+            # MACE's own conversion asserts a class-name list; ours runs in the
+            # configure_model wrapper instead (see register._configure_model).
+            args.enable_cueq = False
+            args.mace_lr_cueq = True
         # MACE configures logging inside run(); print so the notice is not swallowed.
         print(
             "mace_lr_run_train: model requested MACELR (routed through the MACELES branch)",

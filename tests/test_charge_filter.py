@@ -1,4 +1,4 @@
-"""The trained charge filter (roadmap B.1; deepmd-lr ``long_range.charge_filter``).
+"""The trained charge filter (deepmd-lr ``long_range.charge_filter``).
 
 Pinned, as in deepmd-lr's ``test_charge_filter.py``: small charges exactly
 zero, each graph's total kept (neutral and charged), a graph with nothing

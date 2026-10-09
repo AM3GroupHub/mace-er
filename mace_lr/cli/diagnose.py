@@ -22,11 +22,11 @@ import time
 import ase.data
 import ase.io
 import torch
-from mace import data
-from mace.tools import torch_geometric, torch_tools, utils
+from mace.tools import torch_tools
 
 import mace_lr  # noqa: F401
 from mace_lr.fitting.charge import unflip_sign_for_reporting
+from mace_lr.io import data_loader, load_model
 from mace_lr.model import MACELR
 
 MESH_CHECK_TOL = 1e-4
@@ -59,28 +59,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _loader(model, atoms_list, head, total_charge_key, batch_size, device):
-    heads = getattr(model, "heads", None)
-    keyspec = data.KeySpecification.from_defaults()
-    data.update_keyspec_from_kwargs(keyspec, {"total_charge_key": total_charge_key})
-    configs = [
-        data.config_from_atoms(a, key_specification=keyspec, head_name=head)
-        for a in atoms_list
-    ]
-    z_table = utils.AtomicNumberTable([int(z) for z in model.atomic_numbers])
-    return torch_geometric.dataloader.DataLoader(
-        dataset=[
-            data.AtomicData.from_config(
-                c, z_table=z_table, cutoff=float(model.r_max), heads=heads
-            )
-            for c in configs
-        ],
-        batch_size=batch_size,
-        shuffle=False,
-        drop_last=False,
-    )
-
-
 def _evaluate(model, loader, device):
     totals, lr, inter, charges, numbers, n_atoms = [], [], [], [], [], []
     t0 = time.perf_counter()
@@ -111,17 +89,16 @@ def _evaluate(model, loader, device):
 def run(args: argparse.Namespace) -> dict:
     torch_tools.set_default_dtype(args.default_dtype)
     device = torch_tools.init_device(args.device)
-    model = torch.load(f=args.model, map_location=args.device, weights_only=False).to(
-        args.device
-    )
+    model = load_model(args.model, device=args.device)
     if not isinstance(model, MACELR):
         raise ValueError(f"{args.model} is a {type(model).__name__}, not a MACELR")
-    for p in model.parameters():
-        p.requires_grad = False
     atoms_list = ase.io.read(args.configs, index=f":{args.max_frames}")
-    head = args.head or "Default"
-    loader = _loader(
-        model, atoms_list, head, args.total_charge_key, args.batch_size, device
+    loader = data_loader(
+        model,
+        atoms_list,
+        head=args.head,
+        total_charge_key=args.total_charge_key,
+        batch_size=args.batch_size,
     )
     total, lr, inter, charges, numbers, n_atoms, elapsed = _evaluate(
         model, loader, device

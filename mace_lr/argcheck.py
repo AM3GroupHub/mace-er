@@ -235,7 +235,7 @@ class LongRangeSettings:
     def validate_heads(
         self, heads: list[str], energy_mlp_width: int | None = None
     ) -> None:
-        """Model-dependent checks (Phase 2 wires these in).
+        """Model-dependent checks.
 
         Unknown head names in ``heads_enabled`` are tolerated with a warning (a
         removed ``pt_head`` is the common case). In multi-head mode an ``mlp``

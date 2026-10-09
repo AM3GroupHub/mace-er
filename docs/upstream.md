@@ -1,8 +1,8 @@
-# Upstream map
+# Upstream map: how mace-lr hooks into mace-torch
 
 `mace_lr/register.py` patches mace-torch **0.3.15** by name and
 relies on line-verified behaviour. This file maps each patch to the upstream
-lines an ACEsuit/mace pull request would change instead, and records the two
+lines an ACEsuit/mace pull request would change instead, and records the
 upstream defects found along the way. Paths are relative to the installed
 `mace/` package. Nothing here has been filed upstream yet.
 

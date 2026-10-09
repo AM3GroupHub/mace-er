@@ -67,17 +67,15 @@ def oracle(coord, atype, cell, pbc=PBC):
     return edge_set(*dense_edges(coord, cell, pbc))
 
 
-def searched(coord, cell, pbc=PBC, float64_vectors=True, **kwargs):
+def searched(coord, cell, pbc=PBC, **kwargs):
     """A list over ``coord`` ``(1, N, 3)``, searched twice (the first call
-    sizes the buffers and is allowed to synchronise). Float64 vectors from
-    the kernel by default, the path the long-range and float64 models take."""
+    sizes the buffers and is allowed to synchronise)."""
     lst = GpuNeighborList(
         coord.shape[1],
         RCUT,
         DEVICE,
         cell=cell,
         pbc=pbc,
-        float64_vectors=float64_vectors,
         **kwargs,
     )
     lst.search(coord[0])
@@ -86,32 +84,27 @@ def searched(coord, cell, pbc=PBC, float64_vectors=True, **kwargs):
 
 
 def assert_matches(lst, coord, want):
-    """Differentiable float64 vectors equal to the oracle's; the kernel's
-    float32 vectors within float32 rounding of them."""
+    """Differentiable vectors equal to the oracle's, and the detached
+    kernel vectors equal to them."""
     g = lst.graph(node_coord=coord[0], pad_length=2 * RCUT)
     assert edge_set(g.edge_index, g.edge_mask, g.edge_vec) == want
     g32 = lst.graph(pad_length=2 * RCUT)
     m = g32.edge_mask
-    assert float((g32.edge_vec[m].double() - g.edge_vec[m]).abs().max()) < 2e-6
+    assert float((g32.edge_vec[m] - g.edge_vec[m]).abs().max()) == 0.0
 
 
-def assert_valid_csr(lst):
-    """Both CSR views address the real edges correctly: every destination
-    row holds edges into its node, every source row edges out of its node,
-    ``source_order`` is a permutation, and the mask ends where the rows do."""
+def assert_valid_rows(lst):
+    """The destination rows address the real edges: every row holds edges into
+    its node, the row pointers end at the edge count, and the mask ends where
+    the rows do."""
     g = lst.graph(pad_length=2 * RCUT)
     n = int(lst.n_real)
     rp = g.destination_row_ptr.cpu().numpy()
-    sp = g.source_row_ptr.cpu().numpy()
-    ei = g.edge_index.cpu().numpy()
-    so = g.source_order.cpu().numpy()
-    assert rp[-1] == n and sp[-1] == n
+    ei = lst.edge_index.cpu().numpy()
+    assert rp[-1] == n
     for i in range(lst.n_node):
         assert (ei[1, rp[i] : rp[i + 1]] == i).all(), f"destination row {i}"
-        assert (ei[0, so[sp[i] : sp[i + 1]]] == i).all(), f"source row {i}"
-    assert len(set(so.tolist())) == len(so), "source_order is not a permutation"
     assert bool(g.edge_mask[:n].all()) and not bool(g.edge_mask[n:].any())
-    assert torch.equal(g.destination_order, torch.arange(lst.capacity, device=DEVICE))
 
 
 class TestMatchesTheOracle:
@@ -120,7 +113,7 @@ class TestMatchesTheOracle:
         coord, atype, cell = frame(n_mol=n_mol, box=box)
         lst = searched(coord, cell)
         assert_matches(lst, coord, oracle(coord, atype, cell))
-        assert_valid_csr(lst)
+        assert_valid_rows(lst)
 
     def test_a_small_box_counts_every_image(self):
         """Box 10 with rcut 6: the same pair can be in range through two
@@ -143,7 +136,7 @@ class TestMatchesTheOracle:
         cell[0, 2, 1] = -2.0
         lst = searched(coord, cell)
         assert_matches(lst, coord, oracle(coord, atype, cell))
-        assert_valid_csr(lst)
+        assert_valid_rows(lst)
 
     def test_slab(self):
         """One open axis: no images along it. The oracle sees the same
@@ -157,7 +150,7 @@ class TestMatchesTheOracle:
         ).unsqueeze(0)
         lst = searched(c, cell, pbc=(True, True, False))
         assert_matches(lst, c, oracle(c, atype, cell, pbc=(True, True, False)))
-        assert_valid_csr(lst)
+        assert_valid_rows(lst)
 
     def test_unwrapped_positions(self):
         """Atoms moved by lattice vectors, up to three cells: the kernel
@@ -194,7 +187,7 @@ class TestMatchesTheOracle:
             lst = searched(nodes, None, targets=targets)
             assert lst.rows == part.n_owned
             assert_matches(lst, nodes, want)
-            assert_valid_csr(lst)
+            assert_valid_rows(lst)
 
     def test_a_drifting_halo_set_is_still_searched_completely(self):
         """A non-periodic box is fixed at the first search. Nodes that drift
@@ -284,7 +277,7 @@ class TestBuffers:
             lst.grow()
             lst.search(coord[0])
         assert_matches(lst, coord, oracle(coord, atype, cell))
-        assert_valid_csr(lst)
+        assert_valid_rows(lst)
 
     def test_a_poisoned_tail_is_never_read(self):
         """Consumers walk the CSR rows and never see the slots past the real
@@ -292,8 +285,8 @@ class TestBuffers:
         the tail's vectors and garbage in its shifts must change nothing."""
         coord, atype, cell = frame(n_mol=16, box=14.0)
         lst = searched(coord, cell)
-        n = int(lst.n_real) + 2  # past the two guard slots the kernel zeroes
-        lst.edge_vec32[n:] = float("nan")
+        n = int(lst.n_real)
+        lst.edge_vec64[n:] = float("nan")
         lst.edge_shift[n:] = 7
         assert_matches(lst, coord, oracle(coord, atype, cell))
         lst.search(coord[0])
@@ -398,33 +391,13 @@ class TestGraphViews:
         want = 2.0 * plain[m].T @ plain[m]
         torch.testing.assert_close(g_eps, 0.5 * (want + want.T), rtol=0, atol=1e-8)
 
-    def test_recomputed_vectors_equal_the_kernels(self):
-        """Without float64 vectors the list recomputes them from the compact
-        edge list in torch; with them it hands out the kernel's through an
-        autograd function. Same vectors, same gradient."""
-        coord, _, cell = frame(n_mol=16, box=14.0)
-        kernel = searched(coord, cell)
-        torch_path = searched(coord, cell, float64_vectors=False)
-        leaf_a = coord[0].clone().requires_grad_(True)
-        leaf_b = coord[0].clone().requires_grad_(True)
-        va, vb = kernel.edge_vec(leaf_a), torch_path.edge_vec(leaf_b)
-        ma, mb = kernel.edge_mask, torch_path.edge_mask
-        assert edge_set(kernel.edge_index, ma, va) == edge_set(
-            torch_path.edge_index, mb, vb
-        )
-        (ga,) = torch.autograd.grad((va[ma] ** 2).sum(), leaf_a)
-        (gb,) = torch.autograd.grad((vb[mb] ** 2).sum(), leaf_b)
-        torch.testing.assert_close(ga, gb, rtol=0, atol=1e-9)
-        assert kernel.edge_vec64.shape[0] == kernel.capacity
-        assert torch_path.edge_vec64.shape[0] == 1
-
     def test_requested_dtype(self):
         coord, _, cell = frame(n_mol=16, box=14.0)
         lst = searched(coord, cell)
-        assert lst.graph(pad_length=2 * RCUT).edge_vec.dtype == torch.float32
+        assert lst.graph(pad_length=2 * RCUT).edge_vec.dtype == torch.float64
         assert (
-            lst.graph(dtype=torch.float64, pad_length=2 * RCUT).edge_vec.dtype
-            == torch.float64
+            lst.graph(dtype=torch.float32, pad_length=2 * RCUT).edge_vec.dtype
+            == torch.float32
         )
         assert (
             lst.graph(

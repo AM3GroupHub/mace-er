@@ -1,4 +1,4 @@
-"""T3.3: the ASE calculator returns exactly what the model computes, plus the extras."""
+"""The ASE calculator returns exactly what the model computes, plus the extras."""
 
 from __future__ import annotations
 

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Ported from deepmd-lr (dev-md @ 3967793), deepmd_lr/nvalchemi/nlist.py.
 """A neighbour list that lives on the device: nvalchemiops' cell list, compacted
-into an edge graph by two small Warp kernels, with no host round trip.
+into an edge graph by a small Warp kernel, with no host round trip.
 
-mace-lr port: the graph container is the local :class:`EdgeGraph` (DeePMD's
-``NeighborGraph`` fields), and :meth:`GpuNeighborList.graph` never hands a
-model DeePMD's two zero-length guard edges -- MACE's radial basis and ZBL
-divide by r. ``compact=True`` slices to the real edges (one host read);
+mace-lr port: the graph container is the local :class:`EdgeGraph`; the
+source-ordered CSR view, the float32 vector copy and the zero-length guard
+edges that DeePMD-kit's compressed kernels needed are gone (MACE's radial
+basis and ZBL divide by r, and MACE consumes a plain edge list). ``compact=True`` slices to the real edges (one host read);
 ``compact=False`` keeps the fixed capacity and, given ``pad_length``,
 replaces every slot past the real edges by an inert edge (node 0 to itself,
 vector ``(pad_length, 0, 0)`` with ``pad_length > r_max``), exactly zero in
@@ -35,12 +35,9 @@ This module keeps the kernel and replaces the surroundings:
   The brief that led here asked for both variants to be measured; the Verlet
   variant is added only if the per-step query turns out to matter.
 - **The graph comes straight from the matrix.** Row ``i`` of the neighbour
-  matrix already holds centre ``i``'s neighbours, so the destination CSR is a
-  prefix sum of the row counts, and one Warp kernel compacts the rows into
-  DeePMD-kit's ``edge_index``. The source CSR -- the one reorder a dual-CSR
-  graph cannot avoid -- is built the way LAMMPS-Kokkos builds it
-  (``CompactCanonicalGraphKokkos::build``): a per-node count, a prefix sum,
-  and an atomic cursor that scatters each edge into its source row. No sort.
+  matrix already holds centre ``i``'s neighbours, so the destination row
+  pointers are a prefix sum of the row counts, and one Warp kernel compacts
+  the rows into ``edge_index`` and float64 pair vectors. No sort.
 - **Nothing reads the host.** Edge counts stay device scalars; the edge axis
   has a fixed capacity and ``edge_mask`` marks where the real edges end. Only
   the first search sizes the buffers, and that one does synchronise.
@@ -54,10 +51,9 @@ nvalchemiops accepts unwrapped positions and folds the images into ``S``
 itself, so an MD trajectory never has to be wrapped for this list.
 
 The graph is a full directed list (both directions of every pair), as the
-descriptor expects. Row order within a destination row follows the query
-kernel, which uses atomics and is therefore not bit-stable from one call to
-the next; order within a source row follows the cursor, likewise. Both move
-results by summation-order rounding only, exactly as today's path does at
+model expects. Row order within a destination row follows the query kernel,
+which uses atomics and is therefore not bit-stable from one call to the next;
+that moves results by summation-order rounding only, exactly as today's path does at
 every rebuild.
 """
 
@@ -87,22 +83,19 @@ __all__ = [
 
 @dataclass
 class EdgeGraph:
-    """One node set's edges (the fields of DeePMD-kit's ``NeighborGraph``).
+    """One node set's edges, sorted by destination.
 
     ``edge_index = [src, dst]``, ``edge_vec = x_src - x_dst + shift``
-    (DeePMD's convention), ``edge_mask`` marks the real edges, and the CSR
-    views order edges by destination and by source.
+    (DeePMD-kit's convention; the MACE adapter negates it), ``edge_mask``
+    marks the real edges, ``destination_row_ptr`` the start of each
+    destination's edges.
     """
 
     n_node: torch.Tensor
     edge_index: torch.Tensor
     edge_vec: torch.Tensor
     edge_mask: torch.Tensor
-    destination_order: torch.Tensor | None = None
     destination_row_ptr: torch.Tensor | None = None
-    source_order: torch.Tensor | None = None
-    source_row_ptr: torch.Tensor | None = None
-    destination_sorted: bool = True
 
 
 #: Index into :attr:`GpuNeighborList.status`: a row had more neighbours than
@@ -181,10 +174,7 @@ def _fill_edges(
     src: wp.array(dtype=wp.int64),
     dst: wp.array(dtype=wp.int64),
     edge_shift: wp.array(dtype=wp.vec3i),
-    edge_vec: wp.array(dtype=wp.vec3f),
     edge_vec64: wp.array(dtype=wp.vec3d),
-    want64: wp.int32,
-    src_count: wp.array(dtype=wp.int32),
     status: wp.array(dtype=wp.int64),
 ):
     """One thread per matrix slot: copy the slot into its edge.
@@ -192,8 +182,7 @@ def _fill_edges(
     Row ``r`` is centre ``centre[r]`` and its first ``counts[r]`` slots are
     valid, so slot ``k`` is edge ``row_ptr[i] + k`` -- the query's order
     within the row is kept and no scan is needed. Each edge records its
-    source, destination, image shift and the float32 pair vector, and bumps
-    its source node's count for the source CSR built afterwards. Writes past
+    source, destination, image shift and the float64 pair vector. Writes past
     the capacity are skipped and reported; the prefix that fits is intact.
     """
     r, k = wp.tid()
@@ -212,48 +201,7 @@ def _fill_edges(
     src[e] = wp.int64(j)
     dst[e] = wp.int64(i)
     edge_shift[e] = s
-    edge_vec[e] = wp.vec3f(wp.float32(v[0]), wp.float32(v[1]), wp.float32(v[2]))
-    if want64 != 0:
-        edge_vec64[e] = v
-    wp.atomic_add(src_count, j, 1)
-
-
-@wp.kernel(enable_backward=False)
-def _source_order(
-    src: wp.array(dtype=wp.int64),
-    dst: wp.array(dtype=wp.int64),
-    edge_shift: wp.array(dtype=wp.vec3i),
-    edge_vec: wp.array(dtype=wp.vec3f),
-    edge_vec64: wp.array(dtype=wp.vec3d),
-    want64: wp.int32,
-    n_real: wp.array(dtype=wp.int64),
-    cursor: wp.array(dtype=wp.int32),
-    source_order: wp.array(dtype=wp.int64),
-):
-    """One thread per edge slot: place real edges in their source rows.
-
-    ``cursor`` starts as a copy of the source row pointers; an atomic add
-    hands each edge the next free position in its source's row. Slots past
-    the real edges map to themselves, so ``source_order`` stays a permutation
-    of the whole capacity, and the first two of them are zeroed into the
-    guard edges DeePMD-kit's builders append.
-    """
-    e = wp.tid()
-    n = n_real[0]
-    e64 = wp.int64(e)
-    if e64 < n:
-        j = int(src[e])
-        slot = wp.atomic_add(cursor, j, 1)
-        source_order[slot] = e64
-    else:
-        source_order[e] = e64
-        if e64 < n + wp.int64(2):
-            src[e] = wp.int64(0)
-            dst[e] = wp.int64(0)
-            edge_shift[e] = wp.vec3i(0, 0, 0)
-            edge_vec[e] = wp.vec3f(0.0, 0.0, 0.0)
-            if want64 != 0:
-                edge_vec64[e] = wp.vec3d(0.0, 0.0, 0.0)
+    edge_vec64[e] = v
 
 
 def _round_up(value: float, multiple: int = 16, floor: int = 16) -> int:
@@ -364,19 +312,12 @@ class GpuNeighborList:
     index_dtype
         ``edge_index`` dtype; int64, which every consumer accepts. The CUDA
         kernels also take int32, a later optimisation.
-    float64_vectors
-        Also keep the pair vectors in float64, which :meth:`edge_vec` then
-        hands out as a differentiable function of the node coordinates with
-        no recomputation. Needed for a model that differentiates through
-        ``edge_vec`` or runs in float64; a compressed short-range model takes
-        the float32 vectors and leaves this off.
-
     Notes
     -----
     :meth:`search` is the per-step entry: it runs the cell-list build, the
-    query and the two kernels and touches the host only the first time, to
-    size the buffers. :meth:`graph` then assembles a ``NeighborGraph`` over the
-    persistent buffers. Both are meant to be called once per evaluation; the
+    query and the fill kernel and touches the host only the first time, to
+    size the buffers. :meth:`graph` then assembles an :class:`EdgeGraph` over
+    the persistent buffers. Both are meant to be called once per evaluation; the
     buffers are overwritten by the next :meth:`search`.
     """
 
@@ -391,7 +332,6 @@ class GpuNeighborList:
         targets: torch.Tensor | None = None,
         density: float | None = None,
         index_dtype: torch.dtype = torch.int64,
-        float64_vectors: bool = False,
     ) -> None:
         wp.init()
         self.device = torch.device(device)
@@ -429,10 +369,6 @@ class GpuNeighborList:
         self.rows = int(self._targets.shape[0])
         self._targets_long = self._targets.to(torch.int64)
         self._density = density
-        #: Keep the kernel's pair vectors in float64 as well, for a graph that
-        #: must be differentiable (the charge response, the virial strain) or
-        #: a model that runs in float64. Costs ``24 * capacity`` bytes.
-        self.float64_vectors = bool(float64_vectors)
         #: Device status word, see the ``STATUS_*`` constants. Zeroed by every
         #: :meth:`search`; read it on the host at the end of a step, together
         #: with whatever else the step must download.
@@ -520,13 +456,10 @@ class GpuNeighborList:
         cap, dev = self.capacity, self.device
         self.edge_index = torch.zeros((2, cap), dtype=torch.int64, device=dev)
         self.edge_shift = torch.zeros((cap, 3), dtype=torch.int32, device=dev)
-        self.edge_vec32 = torch.zeros((cap, 3), dtype=torch.float32, device=dev)
-        self.edge_vec64 = torch.zeros(
-            (cap if self.float64_vectors else 1, 3), dtype=torch.float64, device=dev
-        )
+        self.edge_vec64 = torch.zeros((cap, 3), dtype=torch.float64, device=dev)
         self.edge_mask = torch.zeros(cap, dtype=torch.bool, device=dev)
-        self.source_order = torch.zeros(cap, dtype=torch.int64, device=dev)
-        self.destination_order = torch.arange(cap, dtype=torch.int64, device=dev)
+        #: Slot numbers, compared with the edge count to build the mask.
+        self._slots = torch.arange(cap, dtype=torch.int64, device=dev)
         self._wp_src = wp.from_torch(
             self.edge_index[0], dtype=wp.int64, requires_grad=False
         )
@@ -536,34 +469,16 @@ class GpuNeighborList:
         self._wp_eshift = wp.from_torch(
             self.edge_shift, dtype=wp.vec3i, requires_grad=False
         )
-        self._wp_evec = wp.from_torch(
-            self.edge_vec32, dtype=wp.vec3f, requires_grad=False
-        )
         self._wp_evec64 = wp.from_torch(
             self.edge_vec64, dtype=wp.vec3d, requires_grad=False
-        )
-        self._wp_sorder = wp.from_torch(
-            self.source_order, dtype=wp.int64, requires_grad=False
         )
 
     def _allocate_nodes(self) -> None:
         n, dev = self.n_node, self.device
         self.destination_row_ptr = torch.zeros(n + 1, dtype=torch.int64, device=dev)
-        self.source_row_ptr = torch.zeros(n + 1, dtype=torch.int64, device=dev)
         self._node_counts = torch.zeros(n, dtype=torch.int32, device=dev)
-        self._src_count = torch.zeros(n, dtype=torch.int32, device=dev)
-        self._cursor = torch.zeros(n, dtype=torch.int32, device=dev)
         self._wp_row_ptr = wp.from_torch(
             self.destination_row_ptr, dtype=wp.int64, requires_grad=False
-        )
-        self._wp_n_real = wp.from_torch(
-            self.destination_row_ptr[n:], dtype=wp.int64, requires_grad=False
-        )
-        self._wp_src_count = wp.from_torch(
-            self._src_count, dtype=wp.int32, requires_grad=False
-        )
-        self._wp_cursor = wp.from_torch(
-            self._cursor, dtype=wp.int32, requires_grad=False
         )
         self._wp_centre = wp.from_torch(
             self._targets, dtype=wp.int32, requires_grad=False
@@ -651,7 +566,7 @@ class GpuNeighborList:
         too small, in which case the step has to be redone after :meth:`grow`.
 
         ``events``, a dict, receives a CUDA event recorded after each stage
-        (``start``, ``query``, ``rows``, ``fill``, ``source``, ``mask``) for a
+        (``start``, ``query``, ``rows``, ``fill``, ``mask``) for a
         profiler to read once it has synchronised; the step itself stays
         asynchronous.
         """
@@ -688,7 +603,6 @@ class GpuNeighborList:
             counts = self._node_counts
         torch.cumsum(counts, 0, dtype=torch.int64, out=self.destination_row_ptr[1:])
         mark("rows")
-        self._src_count.zero_()
         with _torch_stream_scope(self.device):
             wp.launch(
                 _fill_edges,
@@ -709,39 +623,13 @@ class GpuNeighborList:
                     self._wp_src,
                     self._wp_dst,
                     self._wp_eshift,
-                    self._wp_evec,
                     self._wp_evec64,
-                    int(self.float64_vectors),
-                    self._wp_src_count,
                     self._wp_status,
                 ],
                 device=str(self.device),
             )
-            mark("fill")
-            torch.cumsum(
-                self._src_count, 0, dtype=torch.int64, out=self.source_row_ptr[1:]
-            )
-            self._cursor.copy_(self.source_row_ptr[:-1])
-            wp.launch(
-                _source_order,
-                dim=self.capacity,
-                inputs=[
-                    self._wp_src,
-                    self._wp_dst,
-                    self._wp_eshift,
-                    self._wp_evec,
-                    self._wp_evec64,
-                    int(self.float64_vectors),
-                    self._wp_n_real,
-                    self._wp_cursor,
-                    self._wp_sorder,
-                ],
-                device=str(self.device),
-            )
-        mark("source")
-        torch.lt(
-            self.destination_order, self.destination_row_ptr[-1], out=self.edge_mask
-        )
+        mark("fill")
+        torch.lt(self._slots, self.destination_row_ptr[-1], out=self.edge_mask)
         mark("mask")
 
     # ------------------------------------------------------------------ graph
@@ -765,23 +653,11 @@ class GpuNeighborList:
         ``I + sym(eps)`` applied to the finished vectors, which is how the
         virial reaches them (an edge vector is ``x_j + S H - x_i``, every
         term of which deforms alike). The result spans the whole capacity,
-        like :attr:`edge_mask`.
-
-        With ``float64_vectors`` the vectors are the kernel's own, handed out
-        through an autograd function whose backward scatters the cotangent
-        onto the two ends. Without them they are recomputed from the compact
-        edge list, in the coordinates' dtype.
+        like :attr:`edge_mask`. The vectors are the fill kernel's own float64
+        values, handed out through an autograd function whose backward
+        scatters the cotangent onto the two ends.
         """
-        x = node_coord.reshape(-1, 3)
-        if self.float64_vectors:
-            vec = _EdgeVectors.apply(x, self)
-        else:
-            src, dst = self.edge_index[0], self.edge_index[1]
-            vec = x.index_select(0, src) - x.index_select(0, dst)
-            if self.periodic:
-                vec = vec + _times_3x3(self.edge_shift.to(x.dtype), self._cell[0])
-        # The cast comes first: a compressed model's strain is then a float32
-        # product, which is both what its kernel sees and the cheap GEMM.
+        vec = _EdgeVectors.apply(node_coord.reshape(-1, 3), self)
         if dtype is not None and vec.dtype != dtype:
             vec = vec.to(dtype)
         if strain is not None:
@@ -800,8 +676,8 @@ class GpuNeighborList:
     ) -> EdgeGraph:
         """This step's graph, without zero-length guard edges.
 
-        With ``node_coord`` the vectors are recomputed differentiably
-        (:meth:`edge_vec`); without it they are the kernel's float32 values.
+        With ``node_coord`` the vectors are differentiable (:meth:`edge_vec`);
+        without it they are the kernel's float64 values, detached.
 
         ``compact`` narrows every edge axis to the real edges, which costs one
         host synchronisation. Otherwise the edge axis keeps its fixed capacity,
@@ -814,18 +690,16 @@ class GpuNeighborList:
             vec = self.edge_vec(node_coord, strain, dtype)
         else:
             vec = (
-                self.edge_vec32
-                if dtype in (None, torch.float32)
-                else self.edge_vec32.to(dtype)
+                self.edge_vec64
+                if dtype in (None, torch.float64)
+                else self.edge_vec64.to(dtype)
             )
         edge_index, mask = self.edge_index, self.edge_mask
-        d_order, s_order = self.destination_order, self.source_order
         if compact:
             # `n_real` passes a count already read since the last search (a
             # second graph over the same search), saving the host read.
             n = int(self.n_real) if n_real is None else int(n_real)
             edge_index, vec, mask = edge_index[:, :n], vec[:n], mask[:n]
-            d_order, s_order = d_order[:n], s_order[:n]
         else:
             if pad_length is None:
                 raise ValueError(
@@ -841,11 +715,7 @@ class GpuNeighborList:
             edge_index=edge_index,
             edge_vec=vec,
             edge_mask=mask,
-            destination_order=d_order,
             destination_row_ptr=self.destination_row_ptr,
-            source_order=s_order,
-            source_row_ptr=self.source_row_ptr,
-            destination_sorted=True,
         )
 
     # ------------------------------------------------------------- cell change

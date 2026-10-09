@@ -18,7 +18,7 @@ every stock model. Two tiers:
   ``from ... import``, plus ``mace.tools.train.MACELoss`` (extra metrics).
   :func:`extend_arg_parser` adds ``MACELR`` to ``--model`` and ``--lr_arguments``.
 
-``upstream/README.md`` maps every patch to the lines an ACEsuit/mace PR would
+``docs/upstream.md`` maps every patch to the lines an ACEsuit/mace PR would
 change instead.
 """
 
@@ -31,13 +31,10 @@ import os
 import sys
 from typing import Any
 
-import mace
 import mace.tools.model_script_utils as model_script_utils
 import mace.tools.scripts_utils as scripts_utils
 import torch
 from e3nn import o3
-
-import mace_lr
 
 SUPPORTED_MODEL_ALIASES = ("MACELES", "FoundationMACELES")
 _ORIGINALS: dict[str, Any] = {}
@@ -600,7 +597,3 @@ def alias_model_args(args: argparse.Namespace) -> argparse.Namespace:
         )
         logging.info("Model requested: MACELR (routed through the MACELES branch)")
     return args
-
-
-def mace_version_ok() -> bool:
-    return mace.__version__ in mace_lr.SUPPORTED_MACE_VERSIONS

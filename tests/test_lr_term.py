@@ -1,4 +1,4 @@
-"""Phase 1: the long-range (reciprocal-space) term in MACE's batch layout.
+"""The long-range (reciprocal-space) term in MACE's batch layout.
 
 `tests/test_pme_physics.py` validates the nvalchemiops engine itself. This
 file validates *our wrapper*: that it computes the reciprocal half of the Ewald
@@ -6,7 +6,7 @@ decomposition (self term and background subtracted) in eV, dispatches per graph
 on `pbc`, refuses the boundary conditions Ewald is invalid under, and carries
 first and second derivatives to positions, charges and cell.
 
-Gate numbers (T1.x) refer to PLAN.md, Phase 1. Tight gradient gates use
+Tight gradient gates use
 ``method="reference"`` and ``"ewald"``, whose energy and gradient are exactly
 consistent; PME gets looser gates because nvalchemiops culls B-spline stencil
 weights below 1e-8 in the energy but not in the gradient path
@@ -31,8 +31,9 @@ from mace_lr.lr import (
     build_long_range_energy,
     classify_pbc,
 )
-from mace_lr.lr.reference import realspace_erfc_energy, reciprocal_reference
+from mace_lr.lr.reference import realspace_erfc_energy
 from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from tests.oracles.ewald_numpy import reciprocal_reference
 
 DT = torch.float64
 MADELUNG_NACL = 1.7475645946331821
@@ -96,7 +97,7 @@ def total(term, pos, q, cell, **kw):
     return term(pos, q, cell, **kw).sum()
 
 
-# ==================================================================== T1.1/T1.2
+# ====================================================================
 class TestMatchesTheEwaldFormula:
     """The specification: reproduce recip - self - background, in eV."""
 
@@ -113,7 +114,7 @@ class TestMatchesTheEwaldFormula:
         assert abs(ours - reference) <= tol * abs(reference)
 
     def test_the_self_term_is_subtracted_not_added(self, device):
-        """T1.2: the sign of the self term, pinned explicitly (a silent error otherwise)."""
+        """The sign of the self term, pinned explicitly (a silent error otherwise)."""
         pos, q, cell = random_neutral(device=device)
         alpha = 0.4
         ours = float(total(LongRangeEnergy(alpha=alpha, **TIGHT), pos, q, cell))
@@ -147,7 +148,7 @@ class TestMatchesTheEwaldFormula:
         assert abs(ours - full_coulomb) > 0.1 * abs(full_coulomb)
 
 
-# ==================================================================== T1.3
+# ====================================================================
 class TestMadelungSplit:
     """real (erfc) + reciprocal (recip - self) = the full Coulomb energy of rocksalt.
 
@@ -170,7 +171,7 @@ class TestMadelungSplit:
         assert abs(madelung - MADELUNG_NACL) <= tol * MADELUNG_NACL
 
 
-# ==================================================================== T1.4
+# ====================================================================
 class TestNonNeutralCells:
     """Q != 0: the neutralising background must be in, and match the formula."""
 
@@ -199,10 +200,10 @@ class TestNonNeutralCells:
             )
 
 
-# ==================================================================== T1.5/T1.6
+# ====================================================================
 class TestMeshAndSpline:
     def test_pme_equals_ewald_at_a_fine_mesh(self, device):
-        """T1.5a: h <= 0.4 A on 10-12.4 A cells."""
+        """A mesh spacing h <= 0.4 A on 10-12.4 A cells."""
         for box in (10.0, 12.429):
             pos, q, cell = random_neutral(n=16, box=box, device=device)
             pme = float(total(LongRangeEnergy(alpha=0.4, **PME), pos, q, cell))
@@ -210,7 +211,7 @@ class TestMeshAndSpline:
             assert abs(pme - ewald) <= 1e-5 * abs(ewald)
 
     def test_default_spacing_passes_the_mesh_check(self, device):
-        """T1.5b: the default mesh_spacing = min(1.0, 1/(2 alpha)) passes rel <= 1e-4."""
+        """The default mesh_spacing = min(1.0, 1/(2 alpha)) passes rel <= 1e-4."""
         for alpha, box in ((0.4, 12.429), (0.5, 10.0)):
             pos, q, cell = random_neutral(n=16, box=box, device=device)
             term = LongRangeEnergy(alpha=alpha)
@@ -220,7 +221,7 @@ class TestMeshAndSpline:
             assert abs(pme - ewald) <= 1e-4 * abs(ewald)
 
     def test_a_coarse_mesh_is_flagged(self, device):
-        """T1.5c: h = 2 / alpha fails the 1e-4 check."""
+        """A mesh spacing h = 2 / alpha fails the 1e-4 check."""
         alpha = 0.5
         pos, q, cell = random_neutral(n=16, box=12.0, device=device)
         coarse = float(
@@ -231,7 +232,7 @@ class TestMeshAndSpline:
 
     @pytest.mark.parametrize("order,tol", [(3, 5e-5), (4, 1e-5), (5, 2e-7), (6, 2e-7)])
     def test_supported_spline_orders_track_ewald(self, device, order, tol):
-        """T1.6: orders 3-6 converge as expected at 32^3, alpha 0.5, L 10."""
+        """Spline orders 3-6 converge as expected at 32^3, alpha 0.5, L 10."""
         pos, q, cell = random_neutral(n=16, box=10.0, device=device)
         pme = float(
             total(
@@ -259,7 +260,7 @@ class TestMeshAndSpline:
         assert LongRangeEnergy().spline_order <= MAX_SPLINE_ORDER
 
 
-# ==================================================================== T1.7/T1.8
+# ====================================================================
 def _per_atom(term, cell_grad):
     def fn(pos, q, cell):
         return term(pos, q, cell if cell_grad else cell.detach())
@@ -272,14 +273,14 @@ class TestGradients:
         "kwargs,second_atol", [(REFERENCE, 1e-5), (PME, 1e-3)], ids=["reference", "pme"]
     )
     def test_gradcheck_per_atom_energy(self, device, nondet_tol, kwargs, second_atol):
-        """T1.7: first derivatives w.r.t. positions, charges and a triclinic cell, and
+        """First derivatives w.r.t. positions, charges and a triclinic cell, and
         second derivatives w.r.t. positions and charges, on the per-atom output.
 
         PME's mixed second derivatives contracted with arbitrary per-atom cotangents
         are accurate only to ~1e-4 absolute in nvalchemiops 0.4.1 (the charge-gradient
         double backward), so PME gets atol 1e-3 and a fixed seed for the random
         cotangents; the training directions -- d/dq of the force and of the strain
-        gradient -- are verified exact by finite differences in T1.8 and T1.9.
+        gradient -- are verified exact by finite differences in the training-path and stress tests below.
         """
         pos, q, cell = triclinic(device=device)
         term = LongRangeEnergy(alpha=0.5, **kwargs)
@@ -323,7 +324,7 @@ class TestGradients:
         """nvalchemiops 0.4.1: with a cell that requires grad, d/d(cell) of the PME
         *charge gradient* dE/dq is ~3e-5 relative off its finite difference. The
         training directions -- d/dq of the position gradient (forces) and of the strain
-        gradient (stress) -- are exact to 1e-10 (TestStress, T1.8). Pinned in a band so
+        gradient (stress) -- are exact to 1e-10 (TestStress and the training-path test). Pinned in a band so
         an upstream fix is noticed and this note can be dropped."""
         pos, q0, cell0 = triclinic(device=device)
         term = LongRangeEnergy(alpha=0.5, **PME)
@@ -355,7 +356,7 @@ class TestGradients:
         assert 1e-8 <= rel <= 1e-3, rel
 
     def test_gradcheck_ewald_per_system(self, device, nondet_tol):
-        """T1.7: Ewald on the per-system sum (k-vectors regenerated inside)."""
+        """Ewald on the per-system sum (k-vectors regenerated inside)."""
         pos, q, cell = triclinic(device=device)
         term = LongRangeEnergy(alpha=0.5, **TIGHT)
         inputs = (
@@ -414,7 +415,7 @@ class TestGradients:
     def test_force_loss_double_backward_matches_finite_differences(
         self, device, kwargs, tol_vs_ref
     ):
-        """T1.8: the training path energy -> force -> loss -> d/dtheta, checked by FD in theta.
+        """The training path energy -> force -> loss -> d/dtheta, checked by FD in theta.
 
         Every method is self-consistent to 1e-6 (the analytic d/dtheta matches FD of
         its own force loss). Against the exact reference, PME at 32^3 agrees to 1e-5;
@@ -464,7 +465,7 @@ class TestGradients:
             ).abs().max() <= tol_vs_ref * ref_analytic.abs().max()
 
     def test_detached_charges_change_the_force(self, device):
-        """T1.8 negative control: the charge-response term is really in the force."""
+        """Negative control: the charge-response term is really in the force."""
         pos, _, cell = random_neutral(n=16, box=10.0, device=device)
         W = torch.tensor([0.3, -0.2, 0.15], dtype=DT, device=device)
         term = LongRangeEnergy(alpha=0.5, **REFERENCE)
@@ -476,7 +477,7 @@ class TestGradients:
         assert (attached - detached).abs().max() > 0.1
 
 
-# ==================================================================== T1.9
+# ====================================================================
 def _strain(term, pos, q, cell, batch=None, pbc=None):
     """Return the analytic virial -dE/dD and the FD one, D a symmetric displacement."""
     num_graphs = cell.reshape(-1, 3, 3).shape[0]
@@ -515,14 +516,14 @@ class TestStress:
         ids=["reference", "ewald", "pme"],
     )
     def test_virial_matches_finite_difference_strain(self, device, kwargs, atol):
-        """T1.9: all nine signed components of -dE/dD against central differences."""
+        """All nine signed components of -dE/dD against central differences."""
         pos, q, cell = triclinic(n=8, device=device)
         analytic, numeric = _strain(LongRangeEnergy(alpha=0.5, **kwargs), pos, q, cell)
         assert analytic.abs().max() > 1e-3, "virial ~0; the test would be vacuous"
         assert (analytic - numeric).abs().max() <= atol
 
     def test_pme_virial_residual_is_bounded_and_present(self, device):
-        """T1.9 consistency pin: the PME energy/gradient culling shows up in the strain
+        """Consistency pin: the PME energy/gradient culling shows up in the strain
         derivative at the 1e-8..1e-4 eV level. Fails if nvalchemiops fixes it, so
         the gates can then be tightened deliberately."""
         pos, q, cell = triclinic(n=8, device=device)
@@ -548,7 +549,7 @@ class TestStress:
         ids=["reference", "ewald", "pme"],
     )
     def test_stress_loss_double_backward_to_charges(self, device, kwargs, tol):
-        """T1.9: d(sum virial^2)/dq matches finite differences in q -- the stress-training
+        """The stress-loss gradient d(sum virial^2)/dq matches finite differences in q -- the stress-training
         direction, exact for PME too (measured 3e-10) although the cell requires grad."""
         pos, q0, cell = triclinic(n=8, device=device)
         term = LongRangeEnergy(alpha=0.5, **kwargs)
@@ -571,7 +572,7 @@ class TestStress:
         assert (analytic - numeric).abs().max() <= tol * analytic.abs().max()
 
 
-# ==================================================================== T1.10
+# ====================================================================
 class TestBatching:
     @pytest.mark.parametrize(
         "kwargs,tol",
@@ -579,7 +580,7 @@ class TestBatching:
         ids=["pme", "ewald", "reference"],
     )
     def test_batched_equals_single(self, device, kwargs, tol):
-        """T1.10: three graphs with different cells; PME/reference exact, Ewald to 1e-7 rel
+        """Three graphs with different cells; PME/reference exact, Ewald to 1e-7 rel
         (nvalchemiops shares the Miller bounds over the batch)."""
         systems = [
             random_neutral(n=n, box=b, seed=s, device=device)
@@ -658,7 +659,7 @@ class TestBatching:
         assert torch.allclose(totals, totals[0].expand(3), atol=1e-9)
 
 
-# ==================================================================== T1.11
+# ====================================================================
 class TestInvariances:
     @pytest.mark.parametrize(
         "kwargs", [PME, TIGHT, REFERENCE], ids=["pme", "ewald", "reference"]
@@ -703,7 +704,7 @@ class TestInvariances:
         assert abs(float(base - shifted)) <= tol * abs(float(base))
 
 
-# ==================================================================== T1.13
+# ====================================================================
 class TestMeshChoice:
     """A spacing-derived mesh is a step function of the cell (deepmd-lr's TestMeshChoice)."""
 
@@ -730,7 +731,7 @@ class TestMeshChoice:
         assert abs(fine - coarse) < 1e-3 * abs(coarse)
 
 
-# ==================================================================== T1.14
+# ====================================================================
 class TestTorchPME:
     """An external implementation: torch-pme's full Coulomb energy minus our
     real-space erfc sum equals our reciprocal term, with our prefactor."""
@@ -742,7 +743,7 @@ class TestTorchPME:
     )
     def test_full_minus_real_equals_ours(self, device, kwargs, tol):
         pytest.importorskip("torchpme")
-        from mace_lr.lr.reference.torchpme_ref import torchpme_full_coulomb
+        from tests.oracles.torchpme_ref import torchpme_full_coulomb
 
         alpha, r_cutoff = 0.5, 12.0
         pos, q, cell = random_neutral(n=16, box=12.0, device=device)
@@ -763,7 +764,7 @@ class TestTorchPME:
         )
 
 
-# ==================================================================== T1.15
+# ====================================================================
 class TestDevicesAndDtypes:
     @pytest.mark.gpu
     @pytest.mark.parametrize(
@@ -788,7 +789,7 @@ class TestDevicesAndDtypes:
         assert abs(float(e32.sum()) - float(e64.sum())) <= 1e-4 * abs(float(e64.sum()))
 
 
-# ==================================================================== T1.16
+# ====================================================================
 def dipolar_slab(box_z, n=64, box_xy=14.0, device="cpu", extra_charge=0.0):
     """Two oppositely charged sheets at z = 3 and 7 A: a strong dipole across z."""
     rng = np.random.default_rng(0)
@@ -815,7 +816,7 @@ class TestSlabCorrection:
         assert abs(far - near) > 0.05 * abs(near)
 
     def test_corrected_slab_energy_is_vacuum_independent(self, device):
-        """T1.16: PME + Yeh-Berkowitz over L_open 40/80/160 A (14 A in-plane)."""
+        """PME + Yeh-Berkowitz over L_open 40/80/160 A (14 A in-plane)."""
         energies = [
             self._energy(L, device, slab_correction=True) for L in (40.0, 80.0, 160.0)
         ]
@@ -970,11 +971,11 @@ class TestSlabCorrection:
             term(pos, q, cell, pbc=torch.ones((1, 3), dtype=torch.bool, device=device))
 
 
-# ==================================================================== T1.17
+# ====================================================================
 class TestTiming:
     @pytest.mark.gpu
     def test_training_step_cost_of_the_term(self):
-        """T1.17: 10 x 192 atoms, 10^3 mesh, E + F(create_graph) + force-loss backward < 40 ms (f64, GB10)."""
+        """10 x 192 atoms, 10^3 mesh, E + F(create_graph) + force-loss backward < 40 ms (f64, GB10)."""
         device = "cuda"
         systems = [
             random_neutral(n=192, box=12.429, seed=s, device=device) for s in range(10)

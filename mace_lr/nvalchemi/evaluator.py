@@ -618,9 +618,8 @@ class DistributedEvaluator:
         The rule sizes the halo from the cell, the cutoff and the partition
         count, because those are what decide how much ghost work a skin buys
         and how often the rebuild runs. What it cannot see is how many bytes a
-        node costs: that is a property of the model -- an uncompressed
-        descriptor holds several times what a compressed one does -- and of
-        the step, so no geometric rule can predict it. Memory therefore enters
+        node costs: that is a property of the model -- e3nn MACE holds several
+        times what it holds with cuEquivariance kernels -- and of the step, so no geometric rule can predict it. Memory therefore enters
         as a cap set by measurement: the first-step probe
         (:meth:`_fit_skin_to_memory`), lowered again whenever a device runs out.
         """
@@ -829,14 +828,14 @@ class DistributedEvaluator:
         """Choose the halo the device can actually hold, from one measurement.
 
         The geometry rule knows how many *nodes* a skin costs but not what a
-        node costs in bytes, and that coefficient spans a factor of thirty:
-        measured here, 755 kB per node for an uncompressed long-range model
-        against 24.3 kB compressed. So it is measured rather than assumed. The
-        probe step runs at the floor skin, the smallest halo there is; its
-        peak allocation divided by its node count is the coefficient, and the
-        footprint is linear in the node count to 0.3 % (uncompressed) and
-        1.2 % (compressed) across sizes and skins, which is what makes the
-        extrapolation to another skin sound.
+        node costs in bytes, and that coefficient depends on the model, its
+        dtype and kernels (deepmd-lr measured a factor of thirty between its
+        uncompressed and compressed models). So it is measured rather than
+        assumed. The probe step runs at the floor skin, the smallest halo there
+        is; its peak allocation divided by its node count is the coefficient,
+        and the footprint is linear in the node count to better than a
+        percent across sizes and skins, which is what makes the extrapolation
+        to another skin sound.
 
         Density is what turns a skin into a node count, and it enters through
         the node count this step actually *counted* rather than through
@@ -888,10 +887,9 @@ class DistributedEvaluator:
 
         The halo is the one part of the footprint this object chooses, and the
         geometry rule chooses it blind to bytes: it grants the same 25 % of
-        extra nodes whether each node costs a compressed descriptor's memory
-        or an uncompressed one's several times that. At 98,304 atoms on eight
-        devices that was the difference between running and an out-of-memory,
-        while the old fixed 1 A skin fitted.
+        extra nodes whatever each node costs. In deepmd-lr, at 98,304 atoms on
+        eight devices, that was the difference between running and an
+        out-of-memory, while the old fixed 1 A skin fitted.
 
         The first-step probe predicts the footprint from a measured cost per
         node; this is the net under it, and it needs no prediction at all:

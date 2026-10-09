@@ -1,4 +1,4 @@
-"""T3.4: energy conservation in NVE with the joint model (GPU, slow).
+"""Energy conservation in NVE with the joint model (GPU, slow).
 
 A conservative force field's total-energy drift shrinks with the timestep
 (Verlet: fluctuations ~ dt^2, no secular drift); a term whose forces are not

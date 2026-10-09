@@ -1,4 +1,4 @@
-"""Registration without a plugin API (PLAN.md 3.6; gates T2.8, T2.9, T2.13)."""
+"""Registration without a plugin API."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ class TestInstallation:
         assert register._ORIGINALS["_build_model"] is originals["_build_model"]
 
     def test_install_cli_rebinds_run_train_and_macel_loss(self):
-        """T2.13: the names run_train imported with `from ... import` point at our wrappers."""
+        """The names run_train imported with `from ... import` point at our wrappers."""
         register.install_cli()
         register.install_cli()
         assert run_train.extract_config_mace_model is register.extract_config_mace_model
@@ -82,7 +82,7 @@ class TestInstallation:
         assert conv.extract_config_mace_model is register.extract_config_mace_model
 
     def test_install_core_is_light(self):
-        """T2.13: import mace_lr must not drag in mace.cli.run_train (the convert CLIs,
+        """import mace_lr must not drag in mace.cli.run_train (the convert CLIs,
         visualise_train, torch_ema ...). matplotlib is NOT checked: `import mace.tools`
         itself imports it (via finetuning_utils) before anything of ours runs."""
         code = (
@@ -145,7 +145,6 @@ class TestInstallation:
 
 class TestOptimizerGroups:
     def test_charge_readouts_group_is_last_and_coverage_is_exact(self, device):
-        """T2.8."""
         model = make_model(device=device)
         options = scripts_utils.get_params_options(_train_args(), model)
         names = [g["name"] for g in options["params"]]
@@ -186,7 +185,7 @@ class TestOptimizerGroups:
 
 class TestSerialisation:
     def test_extract_config_round_trip(self, device):
-        """T2.9: torch.save/load, extract_config_mace_model + load_state_dict, extract_model."""
+        """Round trips: torch.save/load, extract_config_mace_model + load_state_dict, extract_model."""
         model = make_model(device=device)
         data = to_batch([water_box(4, 6.0, 0), rocksalt(reps=1, a=3.0)], device=device)
         out = model(data, compute_force=True, compute_stress=True)
@@ -227,7 +226,7 @@ class TestSerialisation:
         ids=["copy_readouts", "mlp"],
     )
     def test_remove_pt_head_round_trip(self, device, charge_net):
-        """T2.9: a two-head MACELR reduces to a single-head MACELR with identical outputs."""
+        """A two-head MACELR reduces to a single-head MACELR with identical outputs."""
         heads = ("pt_head", "Default")
         lr = {
             "charge_net": charge_net,

@@ -1,4 +1,4 @@
-"""``mace_lr_wall_scan`` (roadmap A.5): pair compression scans and their verdicts."""
+"""``mace_lr_wall_scan``: pair compression scans and their verdicts."""
 
 from __future__ import annotations
 

@@ -15,11 +15,10 @@ import argparse
 
 import ase.io
 import numpy as np
-import torch
-from mace import data
-from mace.tools import torch_geometric, torch_tools, utils
+from mace.tools import torch_tools
 
 import mace_lr  # noqa: F401
+from mace_lr.io import data_loader, load_model
 from mace_lr.model import MACELR
 from mace_lr.register import read_lr_arguments
 
@@ -83,10 +82,7 @@ def parse_charge_filter(spec: str):
 def run(args: argparse.Namespace) -> list:
     torch_tools.set_default_dtype(args.default_dtype)
     device = torch_tools.init_device(args.device)
-    model = torch.load(f=args.model, map_location=args.device, weights_only=False)
-    model = model.to(args.device)
-    for param in model.parameters():
-        param.requires_grad = False
+    model = load_model(args.model, device=args.device)
     if args.long_range:
         if not isinstance(model, MACELR):
             raise ValueError("--long_range only applies to a MACELR model")
@@ -102,34 +98,13 @@ def run(args: argparse.Namespace) -> list:
         model.set_charge_filter(parse_charge_filter(args.charge_filter))
 
     atoms_list = ase.io.read(args.configs, index=":")
-    heads = getattr(model, "heads", None)
-    if args.head is not None:
-        assert heads is not None and args.head in heads, (
-            f"head {args.head!r} not in {heads}"
-        )
-        head_name = args.head
-    else:
-        head_name = "Default"
-    keyspec = data.KeySpecification.from_defaults()
-    data.update_keyspec_from_kwargs(
-        keyspec,
-        {"total_charge_key": args.total_charge_key, "charges_key": args.charges_key},
-    )
-    configs = [
-        data.config_from_atoms(a, key_specification=keyspec, head_name=head_name)
-        for a in atoms_list
-    ]
-    z_table = utils.AtomicNumberTable([int(z) for z in model.atomic_numbers])
-    loader = torch_geometric.dataloader.DataLoader(
-        dataset=[
-            data.AtomicData.from_config(
-                c, z_table=z_table, cutoff=float(model.r_max), heads=heads
-            )
-            for c in configs
-        ],
+    loader = data_loader(
+        model,
+        atoms_list,
+        head=args.head,
+        total_charge_key=args.total_charge_key,
+        charges_key=args.charges_key,
         batch_size=args.batch_size,
-        shuffle=False,
-        drop_last=False,
     )
 
     energies, forces_all, stresses = [], [], []

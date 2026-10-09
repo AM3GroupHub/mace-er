@@ -1,4 +1,4 @@
-"""T2.5: one MACE batch mixing a molecule (FFF), a bulk cell (TTT), a slab (TTF)
+"""One MACE batch mixing a molecule (FFF), a bulk cell (TTT), a slab (TTF)
 and a graph whose head has the long-range term disabled."""
 
 from __future__ import annotations

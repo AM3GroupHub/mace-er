@@ -1,4 +1,4 @@
-"""One interaction layer (roadmap Phase A.1): what a strictly local MACELR needs.
+"""One interaction layer: what a strictly local MACELR needs.
 
 mace-torch 0.3.15 stores ``MLP_irreps = 1`` (an int) in the config of every
 one-layer model, so ``remove_pt_head`` crashes on every one-layer multi-head
@@ -138,7 +138,7 @@ class TestUseLastReadoutOnly:
 
 class TestOneLayerModel:
     def test_one_layer_copy_head_is_linear_in_the_invariants(self):
-        """With one layer the copied readout is a LinearReadoutBlock (the roadmap's reason to also train an mlp head)."""
+        """With one layer the copied readout is a LinearReadoutBlock (the reason one-layer models offer an mlp charge head)."""
         from mace.modules.blocks import LinearReadoutBlock, NonLinearReadoutBlock
 
         copy = make_model(num_interactions=1)

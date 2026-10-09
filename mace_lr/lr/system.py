@@ -44,6 +44,14 @@ from nvalchemiops.torch.interactions.electrostatics.slab import (
 )
 
 from mace_lr.lr.cell import inverse_3x3
+from mace_lr.lr.term import (
+    DEFAULT_ACCURACY,
+    DEFAULT_ALPHA,
+    DEFAULT_SPLINE_ORDER,
+    check_reciprocal_settings,
+    default_mesh_spacing,
+    follow_cell_mesh,
+)
 from mace_lr.units import COULOMB_CONSTANT_EV_A
 
 __all__ = ["SystemLongRangeEnergy", "system_mesh", "system_reciprocal", "METHODS"]
@@ -59,49 +67,9 @@ def _check_inputs(coord: torch.Tensor, charge: torch.Tensor) -> None:
         )
 
 
-#: Ewald's default truncation: ``exp(-k^2 / 4 alpha^2)`` falls to this at
-#: ``k_cutoff``.
-DEFAULT_ACCURACY = 1e-6
-
-
-def _check_inputs(coord: torch.Tensor, charge: torch.Tensor) -> None:
-    """Refuse coordinates and charges whose shapes do not describe frames."""
-    if coord.ndim != 3 or coord.shape[-1] != 3:
-        raise ValueError(f"coord must have shape (nf, nloc, 3), got {coord.shape}")
-    if charge.shape != coord.shape[:2]:
-        raise ValueError(
-            f"charge must have shape (nf, nloc) = {coord.shape[:2]}, got {charge.shape}"
-        )
-
-
-#: Highest B-spline interpolation order nvalchemiops computes correctly.
-#:
-#: At order >= 7 ``pme_reciprocal_space`` silently drops the entire
-#: reciprocal-space sum and returns minus the self-energy term alone, raising
-#: nothing. The result stays plausible and still varies with alpha, so it
-#: reads as a convergence problem rather than a bug -- in testing it produced
-#: a 7% error in the NaCl Madelung constant that was invariant to mesh size.
-#: Validated by ``mace-lr tests/test_pme_physics.py``; a hard ceiling, not a tunable.
-MAX_SPLINE_ORDER = 6
-
-#: Default B-spline order: the highest that is correct.
-DEFAULT_SPLINE_ORDER = 6
-
-#: Default Ewald splitting parameter, in inverse angstrom. Chosen so that
-#: erfc(alpha * 6 A) = 7e-4 for a 6 A descriptor cutoff -- i.e. the part left
-#: to the network dies inside its own reach. A modelling choice, not a fitted
-#: parameter, and it must match between training and MD (see
-#: docs/conventions.md).
-DEFAULT_ALPHA = 0.4
-
-#: Supported ways of evaluating the reciprocal sum.
+#: The engine's ways of evaluating the reciprocal sum (training's pure-torch
+#: ``reference`` maps to ``ewald``, see :func:`normalise_settings`).
 METHODS = ("pme", "ewald")
-
-#: Parameters that only mean something for one method. Passing one to the
-#: other method raises, rather than being silently ignored -- a setting that
-#: looks applied but is not is the worst kind of configuration bug.
-_PME_ONLY = ("mesh_spacing", "mesh_dimensions", "spline_order")
-_EWALD_ONLY = ("k_cutoff", "accuracy")
 
 
 class SystemLongRangeEnergy(torch.nn.Module):
@@ -147,81 +115,26 @@ class SystemLongRangeEnergy(torch.nn.Module):
         # configs that then ran with different physics than they asked for.
         if kwargs:
             raise TypeError(
-                f"unexpected long-range parameters: {sorted(kwargs)}. "
-                f"Supported: alpha, method, {', '.join(_PME_ONLY)}, "
-                f"{', '.join(_EWALD_ONLY)}. Note `rcut` was removed: this "
-                "term computes only the reciprocal-space half of the Ewald "
-                "sum, which needs no real-space cutoff."
+                f"unexpected long-range parameters: {sorted(kwargs)}. Supported: "
+                "alpha, method, mesh_spacing, mesh_dimensions, spline_order, "
+                "k_cutoff, accuracy, slab_correction, pbc. Note there is no `rcut`: "
+                "this term computes only the reciprocal-space half of the Ewald sum."
             )
-        if method not in METHODS:
-            raise ValueError(f"method must be one of {METHODS}, got {method!r}")
-        if alpha is None or alpha <= 0:
-            raise ValueError(f"alpha must be positive, got {alpha}")
-
-        # Reject cross-method parameters. Both evaluate the same sum, but
-        # their knobs are not interchangeable, and a mesh setting silently
-        # ignored under `ewald` would be indistinguishable from one applied.
-        supplied_pme = [
-            name
-            for name, value in (
-                ("mesh_spacing", mesh_spacing),
-                ("mesh_dimensions", mesh_dimensions),
-            )
-            if value is not None
-        ]
-        if spline_order != DEFAULT_SPLINE_ORDER:
-            supplied_pme.append("spline_order")
-        supplied_ewald = [
-            name for name, value in (("k_cutoff", k_cutoff),) if value is not None
-        ]
-        if accuracy != DEFAULT_ACCURACY:
-            supplied_ewald.append("accuracy")
-
-        if method == "ewald" and supplied_pme:
-            raise ValueError(
-                f"{supplied_pme} only apply to method='pme'; with "
-                "method='ewald' the k-vectors are summed explicitly and "
-                "there is no mesh. Use k_cutoff (or accuracy) instead."
-            )
-        if method == "pme" and supplied_ewald:
-            raise ValueError(
-                f"{supplied_ewald} only apply to method='ewald'; with "
-                "method='pme' the reciprocal sum is evaluated on a mesh. "
-                "Use mesh_dimensions (or mesh_spacing) instead."
-            )
-
-        if method == "pme":
-            if spline_order > MAX_SPLINE_ORDER:
-                raise ValueError(
-                    f"spline_order={spline_order} exceeds the maximum order "
-                    f"nvalchemiops computes correctly ({MAX_SPLINE_ORDER}). At "
-                    "order >= 7 the reciprocal-space sum is silently dropped "
-                    "and only the self-energy is returned, with no error."
-                )
-            if spline_order < 3:
-                raise ValueError(f"spline_order must be at least 3, got {spline_order}")
-            if mesh_dimensions is not None:
-                mesh_dimensions = tuple(int(m) for m in mesh_dimensions)
-                if len(mesh_dimensions) != 3 or any(m < 2 for m in mesh_dimensions):
-                    raise ValueError(
-                        "mesh_dimensions must be three integers >= 2, got "
-                        f"{mesh_dimensions}"
-                    )
-            if mesh_dimensions is None and mesh_spacing is None:
-                mesh_spacing = 1.0
-            if mesh_spacing is not None and mesh_spacing <= 0:
-                raise ValueError(f"mesh_spacing must be positive, got {mesh_spacing}")
-        else:
-            if not 0 < accuracy < 1:
-                raise ValueError(f"accuracy must be in (0, 1), got {accuracy}")
-            if k_cutoff is None:
-                # Standard Ewald reciprocal cutoff: the Gaussian
-                # exp(-k^2 / 4 alpha^2) has fallen to `accuracy` by here.
-                # Measured: alpha=0.4 with accuracy=1e-6 gives k_cutoff=3.0,
-                # which reaches 1e-10 against the reference.
-                k_cutoff = 2.0 * alpha * math.sqrt(-math.log(accuracy))
-            if k_cutoff <= 0:
-                raise ValueError(f"k_cutoff must be positive, got {k_cutoff}")
+        resolved = check_reciprocal_settings(
+            method,
+            alpha,
+            mesh_spacing=mesh_spacing,
+            mesh_dimensions=mesh_dimensions,
+            spline_order=spline_order,
+            k_cutoff=k_cutoff,
+            accuracy=accuracy,
+            methods=METHODS,
+        )
+        alpha = resolved["alpha"]
+        mesh_spacing = resolved["mesh_spacing"]
+        mesh_dimensions = resolved["mesh_dimensions"]
+        spline_order = resolved["spline_order"]
+        k_cutoff = resolved["k_cutoff"]
 
         if pbc is None:
             pbc = (True, True, True)
@@ -353,13 +266,16 @@ class SystemLongRangeEnergy(torch.nn.Module):
         return k_vectors, k_squared.clamp(min=1e-12)
 
     def _mesh(self, cell: torch.Tensor) -> tuple[int, int, int]:
-        """PME mesh dimensions for this cell."""
-        if self.mesh_dimensions is not None:
-            return self.mesh_dimensions
+        """PME mesh dimensions for this cell (fixed dimensions read nothing back)."""
+        dims = self.mesh_dimensions or (None, None, None)
+        if all(m is not None for m in dims):
+            return tuple(dims)
         lengths = torch.linalg.norm(cell.detach(), dim=-1).max(dim=0).values
         return tuple(
-            max(int(math.ceil(float(length) / self.mesh_spacing)), 2)
-            for length in lengths
+            int(m)
+            if m is not None
+            else max(int(math.ceil(float(length) / self.mesh_spacing)), 2)
+            for m, length in zip(dims, lengths, strict=True)
         )
 
     def forward(
@@ -497,14 +413,14 @@ def system_mesh(settings: dict[str, Any], cell: Any) -> tuple[int, int, int]:
         cell = cell.detach().cpu().numpy()
     lengths = np.linalg.norm(np.asarray(cell, dtype=np.float64).reshape(3, 3), axis=1)
     alpha = float(settings.get("alpha", DEFAULT_ALPHA))
-    spacing = settings.get("mesh_spacing") or 1.0  # the term's own default
+    spacing = settings.get("mesh_spacing") or default_mesh_spacing(alpha)
     dims = settings.get("mesh_dimensions") or [None, None, None]
     asked = [
         int(n) if n is not None else math.ceil(length / spacing - 1e-9)
         for n, length in zip(dims, lengths, strict=True)
     ]
     return tuple(
-        max(n, math.ceil(2.0 * alpha * length - 1e-9), 2)
+        max(n, follow_cell_mesh(alpha, length))
         for n, length in zip(asked, lengths, strict=True)
     )
 

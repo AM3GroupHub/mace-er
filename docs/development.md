@@ -28,16 +28,20 @@ long-range term and fails on a GPU shared with another job.
 
 ```
 mace_lr/
-  model/      MACELR, the shared short-range block, graph-level forward
+  model/      MACELR, the shared short-range block, the graph-level forward
   fitting/    the charge head, projection, charge filter
-  lr/         the long-range term (training: term.py; MD: system.py), oracles
+  lr/         the long-range term: term.py (training, per-graph dispatch),
+              system.py (MD, one system, no host reads), reference/ (pure torch)
   cli/        mace_lr_run_train, _eval_configs, _diagnose, _headroom, _wall_scan
   nvalchemi/  the GPU MD engine (neighbour list, partitioning, evaluator, integrators)
   ase.py      LongRangeCalculator
+  io.py       load_model, data_loader (shared by the tools and the engine)
   cueq.py     cuEquivariance conversion
   register.py how MACELR is hooked into mace-torch 0.3.15
   loss.py     the neutrality penalty
   argcheck.py the long_range block
+tests/
+  oracles/    independent references only the tests use (NumPy Ewald, torch-pme)
 ```
 
 ## How the plugin hooks into MACE
@@ -48,7 +52,7 @@ optimiser groups, `remove_pt_head`, foundation transfer); the training CLI
 additionally aliases `--model MACELR` to `MACELES` (the only name that passes
 MACE's model checks), wraps the loss for the neutrality penalty and extends
 MACE's metrics. Nothing is changed on disk, and stock models go through the
-original code. [`upstream/README.md`](../upstream/README.md) maps every hook
+original code. [`upstream.md`](upstream.md) maps every hook
 to the upstream lines a pull request would change, and lists the upstream
 defects found on the way.
 

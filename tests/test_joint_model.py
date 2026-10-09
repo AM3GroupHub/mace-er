@@ -1,4 +1,4 @@
-"""MACELR: the joint short-range + long-range model (PLAN.md T2.1-T2.4, T2.6, T2.7, T2.10-T2.12).
+"""MACELR: the joint short-range + long-range model.
 
 Tight gates use ``method: reference`` (pure torch, exactly consistent
 energy/gradient); PME gates are looser (nvalchemiops culls B-spline weights in
@@ -41,7 +41,7 @@ def _graph_sums(x, batch, num_graphs):
 
 class TestDecomposition:
     def test_energy_is_short_plus_long_range_and_node_energy_folds_lr(self, device):
-        """T2.1 + the project decision to fold E_lr into node_energy."""
+        """The energy split adds up, with E_lr folded into node_energy (a project decision)."""
         model = make_model(device=device)
         data = to_batch([water_box(4, 6.0, 0), water_box(3, 6.5, 1)], device=device)
         out = model(data, compute_force=False)
@@ -66,7 +66,7 @@ class TestDecomposition:
     def test_disabled_lr_reproduces_scale_shift_mace_bitwise(
         self, device, use_last_readout_only
     ):
-        """T2.1: with the term off for every head, MACELR == ScaleShiftMACE with the same weights."""
+        """With the term off for every head, MACELR == ScaleShiftMACE with the same weights."""
         lr = {
             "reciprocal": {"alpha": 0.5, "method": "reference"},
             "heads_enabled": {"Default": False},
@@ -98,7 +98,7 @@ class TestDerivatives:
         ids=["reference", "pme"],
     )
     def test_forces_match_finite_differences(self, device, lr, atol_max, atol_rms):
-        """T2.2 forces."""
+        """Forces equal minus the finite-difference gradient of the energy."""
         model = make_model(lr_arguments=lr, device=device)
         data = to_batch([water_box(4, 6.0, 0), rocksalt(reps=1, a=3.0)], device=device)
         out = model(data, compute_force=True)
@@ -113,7 +113,7 @@ class TestDerivatives:
         "lr,atol", [(REFERENCE_LR, 1e-7), (PME_LR, 1e-5)], ids=["reference", "pme"]
     )
     def test_virials_and_stress_match_finite_difference_strain(self, device, lr, atol):
-        """T2.2 stress: nine signed components per graph, including the long-range virial."""
+        """Stress: nine signed components per graph, including the long-range virial."""
         model = make_model(lr_arguments=lr, device=device)
         data = to_batch([water_box(4, 6.0, 0), rocksalt(reps=1, a=3.0)], device=device)
         out = model(data, compute_force=True, compute_virials=True, compute_stress=True)
@@ -125,7 +125,7 @@ class TestDerivatives:
         ) <= atol / float(volume.min())
 
     def test_long_range_virial_is_not_zero_and_matches_fd(self, device):
-        """T2.2 regression: the electrostatic term must see the strained positions AND cell.
+        """Regression: the electrostatic term must see the strained positions AND cell.
 
         Upstream MACELES feeds GraphContext's unstrained tensors and gets exactly 0 here."""
         model = make_model(device=device)
@@ -161,7 +161,7 @@ class TestDerivatives:
         ids=["reference", "pme"],
     )
     def test_force_loss_double_backward_to_charge_head(self, device, lr, rel, abs_):
-        """T2.7: d(sum |F - F_ref|^2)/d theta_charge against finite differences in theta."""
+        """The force-loss gradient d(sum |F - F_ref|^2)/d theta_charge against finite differences in theta."""
         model = make_model(lr_arguments=lr, device=device)
         data = to_batch([water_box(4, 6.0, 0), water_box(3, 6.5, 1)], device=device)
         torch.manual_seed(1)
@@ -193,7 +193,7 @@ class TestDerivatives:
                 )
 
     def test_zero_prefactor_freezes_the_head(self, device):
-        """T2.7 negative control: with charge_scale forced to 0 (test-only) the head gets no gradient."""
+        """Negative control: with charge_scale forced to 0 (test-only) the head gets no gradient."""
         model = make_model(device=device)
         with torch.no_grad():
             model.lr_q_prefactor.zero_()
@@ -209,7 +209,6 @@ class TestDerivatives:
 
 class TestCharges:
     def test_total_charge_is_respected_exactly(self, device):
-        """T2.3."""
         model = make_model(device=device)
         frames = [
             water_box(4, 6.0, 0, total_charge=0.0),
@@ -238,7 +237,7 @@ class TestCharges:
         ids=["reference", "pme"],
     )
     def test_invariances(self, device, lr, trans_tol):
-        """T2.4: rotation, permutation, periodic image shift exact; generic translation
+        """Rotation, permutation, periodic image shift exact; generic translation
         exact for the reference method, at the mesh discretisation level for PME."""
         model = make_model(lr_arguments=lr, device=device)
         atoms = water_box(4, 6.0, 0)
@@ -299,7 +298,6 @@ class TestCharges:
 
     @pytest.mark.parametrize("lr", [REFERENCE_LR, PME_LR], ids=["reference", "pme"])
     def test_batched_equals_single(self, device, lr):
-        """T2.6."""
         model = make_model(lr_arguments=lr, device=device)
         frames = [water_box(4, 6.0, 0), water_box(3, 6.5, 1), rocksalt(reps=1, a=3.0)]
         batched = model(to_batch(frames, device=device), compute_force=True)
@@ -329,7 +327,7 @@ class TestCharges:
 
 class TestHeads:
     def test_lr_only_for_one_head(self, device):
-        """T2.11: E_lr is exactly zero for the disabled head and its graphs give the charge head no gradient."""
+        """E_lr is exactly zero for the disabled head and its graphs give the charge head no gradient."""
         lr = {
             "reciprocal": {"alpha": 0.5, "method": "reference"},
             "heads_enabled": {"pt_head": False, "Default": True},
@@ -363,13 +361,12 @@ class TestHeads:
 
 class TestConfigurationAndSerialisation:
     def test_jit_compile_is_refused_cleanly(self, device):
-        """T2.10."""
         model = make_model(device=device)
         with pytest.raises(NotImplementedError):
             jit.compile(model)
 
     def test_pickle_loads_in_a_fresh_interpreter(self, device, tmp_path):
-        """T2.10: the pickle alone triggers `import mace_lr` (and install_core)."""
+        """The pickle alone triggers `import mace_lr` (and install_core)."""
         model = make_model(device=device)
         data = to_batch([water_box(3, 6.0, 0)], device=device)
         energy = float(model(data, compute_force=False)["energy"].sum())
@@ -396,7 +393,6 @@ class TestConfigurationAndSerialisation:
         assert abs(float(result.stdout.strip().splitlines()[-1]) - energy) <= 1e-10
 
     def test_set_long_range_swaps_runtime_settings_but_not_alpha(self, device):
-        """T2.12."""
         model = make_model(device=device)
         data = to_batch([water_box(4, 6.0, 0)], device=device)
         e_ref = float(model(data, compute_force=False)["energy"].sum())
@@ -423,7 +419,7 @@ class TestConfigurationAndSerialisation:
             )
 
     def test_state_dict_with_another_alpha_is_refused_on_load(self, device):
-        """T2.12 restart negative test: a changed alpha cannot slip in through --restart_latest."""
+        """Restart negative test: a changed alpha cannot slip in through --restart_latest."""
         model = make_model(device=device)
         other = make_model(
             lr_arguments={"reciprocal": {"alpha": 0.6, "method": "reference"}},

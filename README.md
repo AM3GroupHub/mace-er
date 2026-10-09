@@ -90,6 +90,7 @@ A complete small example (20 water frames, about a minute on one GPU) is in
 | [Conventions](docs/conventions.md) | the energy split, units, the Coulomb constant, stress sign, numerical caveats |
 | [Troubleshooting](docs/troubleshooting.md) | errors and refusals you may meet, and why |
 | [Development](docs/development.md) | tests, package layout, how the plugin hooks into MACE |
+| [Upstream map](docs/upstream.md) | every hook into mace-torch 0.3.15 and the upstream defects found on the way |
 
 ## Licence
 

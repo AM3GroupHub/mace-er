@@ -10,15 +10,15 @@ points at the environment, not at the package. Run it in the target env::
 
 Checks
 ------
-T0.1  ``nvalchemiops.torch.interactions.electrostatics.{ewald,pme,k_vectors,slab}`` import.
-T0.2  On a fixed 16-charge / 10 A cube / alpha 0.5 system (float64):
+1. ``nvalchemiops.torch.interactions.electrostatics.{ewald,pme,k_vectors,slab}`` import.
+2. On a fixed 16-charge / 10 A cube / alpha 0.5 system (float64):
         a. PME (32^3, spline order 6)  vs a pure-torch k-sum oracle:  rel <= 1e-7
         b. explicit Ewald (nvalchemiops) vs the same oracle:          rel <= 1e-9
         c. spline order 6 keeps the reciprocal sum (the order >= 7 and 0.3.x
            failure mode returns -E_self alone)
         d. ``energy_reduction="system"`` is accepted and equals the per-atom sum
         e. a force loss double-backwards to the charges (finite; PME and Ewald agree)
-T0.3  The first GPU call (warp module load + kernel compile) takes < 60 s.
+3. The first GPU call (warp module load + kernel compile) takes < 60 s.
 
 Units: nvalchemiops works in e^2/A (Coulomb constant k_e = 1). eV values are
 obtained with k_e = ase.units.Hartree * ase.units.Bohr (CODATA 2014 in ASE's
@@ -29,8 +29,8 @@ Recipe (fixed so numbers are comparable across machines and sessions):
     positions = torch.rand(16, 3, generator=gen, dtype=float64) * 10.0
     charges   = torch.randn(16, generator=gen, dtype=float64); charges -= charges.mean()
     cell      = 10 * I3;  alpha = 0.5
-The oracle is recomputed in place; the literal below is what the planning
-session measured for this recipe and is logged for reference only.
+The oracle is recomputed in place; the literal below was measured once for
+this recipe and is logged for reference only.
 """
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ def main() -> int:
     parser.add_argument(
         "--cold-cache",
         action="store_true",
-        help="use an empty warp kernel cache so T0.3 measures a real first compile",
+        help="use an empty warp kernel cache so the first-call check measures a real compile",
     )
     args = parser.parse_args()
 
@@ -168,7 +168,7 @@ def main() -> int:
         report["gpu_capability"] = torch.cuda.get_device_capability(device)
         print(f"gpu: {report['gpu']} capability {report['gpu_capability']}")
 
-    # ---- T0.1 --------------------------------------------------------------
+    # ---- --------------------------------------------------------------
     try:
         from nvalchemiops.torch.interactions.electrostatics import slab  # noqa: F401
         from nvalchemiops.torch.interactions.electrostatics.ewald import (
@@ -181,10 +181,10 @@ def main() -> int:
             pme_reciprocal_space,
         )
     except Exception as exc:  # noqa: BLE001
-        check("T0.1 electrostatics modules import", False, repr(exc))
+        check("electrostatics modules import", False, repr(exc))
         return _finish(report, args, failures)
     check(
-        "T0.1 electrostatics modules import",
+        "electrostatics modules import",
         True,
         f"nvalchemi-toolkit-ops {report['versions']['nvalchemi-toolkit-ops']}",
     )
@@ -273,7 +273,7 @@ def main() -> int:
             energy_reduction="atom",
         )
 
-    # ---- T0.3 first call -----------------------------------------------------
+    # ---- first call -----------------------------------------------------
     _sync(device)
     t0 = time.perf_counter()
     e_pme_atom = pme_per_atom(positions, charges)
@@ -281,9 +281,7 @@ def main() -> int:
     first_call = time.perf_counter() - t0
     report["first_pme_call_s"] = first_call
     if device.type == "cuda":
-        check(
-            "T0.3 first GPU PME call < 60 s", first_call < 60.0, f"{first_call:.2f} s"
-        )
+        check("first GPU PME call < 60 s", first_call < 60.0, f"{first_call:.2f} s")
     else:
         print(f"[info] first CPU PME call (warp CPU compile): {first_call:.2f} s")
     _sync(device)
@@ -293,18 +291,18 @@ def main() -> int:
     report["second_pme_call_s"] = time.perf_counter() - t0
     print(f"second PME call: {report['second_pme_call_s'] * 1e3:.2f} ms")
 
-    # ---- T0.2a PME vs oracle -------------------------------------------------
+    # ---- PME vs oracle -------------------------------------------------
     e_pme = e_pme_atom.sum().item()
     rel_pme = abs(e_pme - oracle["total"]) / abs(oracle["total"])
     report["pme_total"] = e_pme
     report["pme_rel_err"] = rel_pme
     check(
-        f"T0.2a PME {MESH[0]}^3 order {SPLINE_ORDER} vs oracle rel <= 1e-7",
+        f"PME {MESH[0]}^3 order {SPLINE_ORDER} vs oracle rel <= 1e-7",
         rel_pme <= 1e-7,
         f"E_pme {e_pme:+.12f} e^2/A, rel err {rel_pme:.2e}",
     )
 
-    # ---- T0.2b Ewald vs oracle -----------------------------------------------
+    # ---- Ewald vs oracle -----------------------------------------------
     _sync(device)
     t0 = time.perf_counter()
     e_ewald_atom = ewald_per_atom(positions, charges)
@@ -315,13 +313,13 @@ def main() -> int:
     report["ewald_total"] = e_ewald
     report["ewald_rel_err"] = rel_ewald
     check(
-        "T0.2b explicit Ewald vs oracle rel <= 1e-9",
+        "explicit Ewald vs oracle rel <= 1e-9",
         rel_ewald <= 1e-9,
         f"E_ewald {e_ewald:+.12f} e^2/A, rel err {rel_ewald:.2e}, k_cut {k_cutoff:.3f}, "
         f"first call {report['first_ewald_call_s']:.2f} s",
     )
 
-    # ---- T0.2c spline order 6 keeps the k-sum ---------------------------------
+    # ---- spline order 6 keeps the k-sum ---------------------------------
     # nvalchemiops returns recip - self - background; adding the self and
     # background terms back must reproduce the (positive) oracle k-sum. The
     # order >= 7 / 0.3.x failure mode returns -E_self alone (recon ~ 0).
@@ -329,13 +327,13 @@ def main() -> int:
     rel_recon = abs(recon - oracle["recip"]) / abs(oracle["recip"])
     report["pme_recip_reconstructed"] = recon
     check(
-        "T0.2c spline order 6 keeps the reciprocal sum",
+        "spline order 6 keeps the reciprocal sum",
         recon > 0 and rel_recon <= 1e-5,
         f"E_pme + self + bg = {recon:+.9f} vs oracle recip {oracle['recip']:+.9f} "
         f"(rel {rel_recon:.1e}); -E_self alone would be {-oracle['self']:+.6f}",
     )
 
-    # ---- T0.2d energy_reduction="system" --------------------------------------
+    # ---- energy_reduction="system" --------------------------------------
     try:
         e_sys = pme_per_atom(positions, charges, reduction="system")
         ok = tuple(e_sys.shape) == (1,) and abs(e_sys.item() - e_pme) <= 1e-10 * max(
@@ -344,9 +342,9 @@ def main() -> int:
         detail = f"shape {tuple(e_sys.shape)}, |E_sys - sum(E_atom)| = {abs(e_sys.item() - e_pme):.1e}"
     except Exception as exc:  # noqa: BLE001
         ok, detail = False, repr(exc)
-    check("T0.2d energy_reduction='system' accepted", ok, detail)
+    check("energy_reduction='system' accepted", ok, detail)
 
-    # ---- T0.2e double backward through a force loss ---------------------------
+    # ---- double backward through a force loss ---------------------------
     grads = {}
     finite = True
     detail_parts = []
@@ -377,7 +375,7 @@ def main() -> int:
     else:
         agree = False
     check(
-        "T0.2e force-loss double backward (finite, pme ~ ewald)",
+        "force-loss double backward (finite, pme ~ ewald)",
         finite and agree,
         "; ".join(detail_parts),
     )

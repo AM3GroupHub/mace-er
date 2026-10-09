@@ -56,7 +56,6 @@ from mace_lr.fitting.charge import (
     project_to_total_charge,
 )
 from mace_lr.nvalchemi.born import edge_born_response, screening_factor
-from mace_lr.nvalchemi.born_csr import edge_born_response_csr
 from mace_lr.nvalchemi.model_api import EngineModel, as_engine_model
 from mace_lr.nvalchemi.nlist import GpuNeighborList
 from mace_lr.nvalchemi.partition import Partition, partition_system
@@ -165,7 +164,6 @@ def partition_graph(
                 device,
                 cell=v["cell"],
                 pbc=part.periodic,
-                float64_vectors=True,
             )
         else:
             nlist = GpuNeighborList(
@@ -176,7 +174,6 @@ def partition_graph(
                 targets=torch.arange(
                     part.n_owned, dtype=torch.int32, device=torch.device(device)
                 ),
-                float64_vectors=True,
             )
         part.store_neighbor_list(device, nlist)
     if search:
@@ -190,9 +187,6 @@ def partition_graph(
             n_real=None if search else getattr(nlist, "_compact_n", None),
         )  # fmt: skip
         nlist._compact_n = graph.edge_index.shape[1]
-        graph.destination_order = graph.source_order = None
-        graph.destination_row_ptr = graph.source_row_ptr = None
-        graph.destination_sorted = False
     else:
         graph = nlist.graph(leaf, strain, dtype=dtype, pad_length=pad_length)
     return graph, node_type.reshape(-1), node_coord
@@ -430,28 +424,13 @@ def evaluate_partitioned(
                     )
                     _e, raw = _forward_one(local, part, graph, node_type)
                 (g,) = torch.autograd.grad(raw.sum(), graph.edge_vec, retain_graph=True)
-                vec = graph.edge_vec.detach()
-                if (
-                    graph.source_order is not None
-                    and g.dtype == torch.float32
-                    and vec.dtype == torch.float32
-                ):
-                    node = edge_born_response_csr(
-                        g,
-                        vec,
-                        graph.destination_row_ptr,
-                        graph.source_order,
-                        graph.source_row_ptr,
-                        part.n_node,
-                    )
-                else:
-                    node = edge_born_response(
-                        g.to(torch.float64),
-                        vec.to(torch.float64),
-                        graph.edge_index,
-                        graph.edge_mask,
-                        part.n_node,
-                    )
+                node = edge_born_response(
+                    g.to(torch.float64),
+                    graph.edge_vec.detach().to(torch.float64),
+                    graph.edge_index,
+                    graph.edge_mask,
+                    part.n_node,
+                )
             node = node.reshape(part.n_node, 3, 3).detach().to(home, dtype)
             if part.is_whole_system:
                 born += node

@@ -341,6 +341,10 @@ def _fingerprint(evaluator: Any, masses: np.ndarray, fixed: Any = ()) -> dict:
         # differently. Recorded for a slab only, so checkpoints from before
         # slabs ran here still restore.
         fingerprint["pbc"] = pbc
+    if getattr(evaluator, "charge_sign_setting", "auto") != "auto":
+        # A fixed sign changes the field force; recorded only when set, so
+        # older checkpoints still restore.
+        fingerprint["charge_sign"] = float(evaluator.charge_sign_setting)
     if len(fixed):
         # Likewise only when there are any.
         fingerprint["fixed_sha1"] = hashlib.sha1(
@@ -388,6 +392,10 @@ class MolecularDynamics:
     max_temperature
         Raise :class:`MDInstabilityError` when a logged temperature exceeds it
         (K). None disables the check.
+    user_metadata
+        A JSON-serialisable dict the driver script owns (stage, field, seed
+        ...). Stored in every checkpoint and restored with it; readable
+        without an evaluator through :meth:`peek_checkpoint`.
     """
 
     #: Log columns this class adds after Etot, e.g. ``("Econs[eV]", ...)``.
@@ -409,9 +417,15 @@ class MolecularDynamics:
         checkpoint: Any = None,
         checkpoint_interval: int | None = None,
         max_temperature: float | None = None,
+        user_metadata: Mapping[str, Any] | None = None,
         _restoring: bool = False,
     ) -> None:
         _check_evaluator(evaluator)
+        self.user_metadata = dict(user_metadata or {})
+        try:
+            json.dumps(self.user_metadata)
+        except (TypeError, ValueError) as exc:
+            raise TypeError(f"user_metadata must be JSON-serialisable: {exc}") from exc
         _check_atoms(evaluator, atoms)
         self.atoms = atoms
         self.thermo = Thermo.from_atoms(evaluator, atoms)
@@ -822,6 +836,7 @@ class MolecularDynamics:
                 else self._traj.fh.tell()
             ),
             "saved": datetime.datetime.now().isoformat(timespec="seconds"),
+            "user_metadata": self.user_metadata,
         }
         arrays = {
             "positions": self.thermo.positions.numpy(),
@@ -833,6 +848,18 @@ class MolecularDynamics:
         np.savez(tmp, meta=np.array(json.dumps(meta)), **arrays)
         os.replace(tmp, path)
         return path
+
+    @staticmethod
+    def peek_checkpoint(path: Any) -> dict:
+        """What a checkpoint says about itself, without an evaluator: ``class``,
+        ``nsteps``, ``time`` (ASE units), ``timestep``, ``saved``, ``version``
+        and ``user_metadata``. For a driver script deciding what to run next."""
+        with np.load(path, allow_pickle=False) as z:
+            meta = json.loads(str(z["meta"]))
+        keys = ("class", "nsteps", "time", "timestep", "saved", "version")
+        out = {k: meta.get(k) for k in keys}
+        out["user_metadata"] = dict(meta.get("user_metadata") or {})
+        return out
 
     @classmethod
     def from_checkpoint(
@@ -846,7 +873,8 @@ class MolecularDynamics:
         refused before anything changes. The state is written into ``atoms``,
         the evaluator's cell set, and the log and trajectory are trimmed back
         to the checkpoint after a hard kill. Only output settings may be
-        overridden; ``extra_columns`` has to be passed again.
+        overridden (``user_metadata`` replaces the stored dict);
+        ``extra_columns`` has to be passed again.
         """
         _check_evaluator(evaluator)
         with np.load(path, allow_pickle=False) as z:
@@ -871,6 +899,7 @@ class MolecularDynamics:
             "checkpoint",
             "checkpoint_interval",
             "max_temperature",
+            "user_metadata",
         }
         if set(io_overrides) - allowed:
             raise TypeError(
@@ -897,6 +926,7 @@ class MolecularDynamics:
         if not np.array_equal(np.asarray(evaluator.cell), arrays["cell"]):
             evaluator.set_cell(arrays["cell"])
         io = {k: v for k, v in meta["io"].items() if v is not None and k in allowed}
+        io["user_metadata"] = meta.get("user_metadata") or {}
         io.update(io_overrides)
         for key, size_key in (("logfile", "log_bytes"), ("trajectory", "traj_bytes")):
             target, size = io.get(key), meta.get(size_key)

@@ -174,6 +174,7 @@ def test_field_force_and_screening(model):
         devices=[DEVICE],
         compute_born=True,
         eps_inf=4.0,
+        charge_sign=1.0,  # the driver's raw branch
         memory_headroom=None,
     )
     screened(c)
@@ -210,3 +211,105 @@ def test_born_needs_charges():
             build(long_range=False), coord[0].cpu().numpy(), atype[0].cpu().numpy(),
             cell[0].cpu().numpy(), compute_born=True,
         )  # fmt: skip
+
+
+def _flipped(model):
+    """The twin on the other sign branch: the charge head's last linear negated."""
+    import copy
+
+    twin = copy.deepcopy(model)
+    with torch.no_grad():
+        for block in twin.charge_readouts:
+            last = block.linear_2 if hasattr(block, "linear_2") else block.linear
+            for p in last.parameters():
+                p.neg_()
+    return twin
+
+
+def test_charge_sign_convention_fixes_the_field_force(model):
+    """Both sign branches report the same charges, Born tensors and field force."""
+    coord, atype, cell = cluster()
+    twin = _flipped(model)
+    field = [0.0, 0.0, 0.01]
+
+    def ev_of(m, **kw):
+        return DistributedEvaluator(
+            m, atype, cell, devices=[DEVICE], memory_headroom=None, efield=field, **kw
+        )
+
+    a, b = ev_of(model), ev_of(twin)
+    assert a.charge_sign is None  # decided at the first evaluation
+    ea, fa = a(coord)
+    fa = fa.detach().cpu().numpy().copy()
+    eb, fb = b(coord)
+    assert a.charge_sign in (1.0, -1.0) and b.charge_sign == -a.charge_sign
+    assert ea == pytest.approx(eb, abs=1e-9)
+    np.testing.assert_allclose(
+        fa, fb.detach().cpu().numpy(), atol=1e-9
+    )  # includes the field force
+    for key in ("charge", "dE_dq", "born_charge", "field_force"):
+        np.testing.assert_allclose(
+            a.results[key], b.results[key], atol=1e-9, err_msg=key
+        )
+    # the convention: oxygen (the more electronegative element) negative on average
+    oxygen = atype == list(a.model.get_type_map()).index("O")
+    assert a.results["charge"][oxygen].mean() <= 0.0
+    # a fixed sign reports that branch as it is
+    for sign in (1.0, -1.0):
+        fixed = ev_of(twin, charge_sign=sign)
+        assert fixed.charge_sign == sign
+        fixed(coord)
+        np.testing.assert_allclose(
+            fixed.results["charge"],
+            sign * b.charge_sign * b.results["charge"],
+            atol=1e-12,
+        )
+    for bad in (2, 0, "yes", True):
+        with pytest.raises(ValueError, match="charge_sign"):
+            ev_of(model, charge_sign=bad)
+    # a net charge pins the branch: nothing is flipped, the charges sum to Q
+    charged = ev_of(twin, total_charge=1.0)
+    charged(coord)
+    assert charged.charge_sign == 1.0
+    assert charged.results["charge"].sum() == pytest.approx(1.0, abs=1e-10)
+
+
+def _atoms_of(model, coord, atype, cell):
+    from ase import Atoms
+
+    type_map = list(model.get_type_map()) if hasattr(model, "get_type_map") else None
+    symbols = [type_map[t] for t in atype] if type_map else None
+    if symbols is None:
+        import ase.data
+
+        symbols = [
+            ase.data.chemical_symbols[int(model.atomic_numbers[t])] for t in atype
+        ]
+    return Atoms(symbols, positions=coord, cell=cell, pbc=True)
+
+
+def test_engine_born_matches_the_explicit_jacobian(model):
+    """An independent reference: autograd Jacobian of the raw charges, any depth."""
+    from mace_lr.model.born import born_charges_reference
+
+    coord, atype, cell = cluster()
+    engine = born_of(model, coord, atype, cell, total_charge=1.0)["born_charge"]
+    atoms = _atoms_of(model, coord, atype, cell)
+    atoms.info["total_charge"] = 1.0
+    reference = born_charges_reference(model, atoms)
+    np.testing.assert_allclose(engine, reference, atol=1e-8)
+
+
+def test_explicit_jacobian_born_for_two_layers():
+    """The reference runs where the engine refuses, and keeps the sum rule."""
+    from mace_lr.model.born import born_charges_reference
+
+    two = build(layers=2)
+    coord, atype, cell = cluster()  # 30 A box: 2 x r_max = 12 A < 15 A
+    atoms = _atoms_of(two, coord, atype, cell)
+    born = born_charges_reference(two, atoms)
+    assert born.shape == (len(atoms), 3, 3)
+    np.testing.assert_allclose(born.sum(0), np.zeros((3, 3)), atol=1e-10)
+    small = _atoms_of(two, coord, atype, np.eye(3) * 20.0)  # 2 x 12 A > 20 A
+    with pytest.raises(ValueError, match="supercell"):
+        born_charges_reference(two, small)

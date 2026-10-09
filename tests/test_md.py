@@ -696,6 +696,40 @@ class TestRunSemantics:
 
 
 class TestCheckpoints:
+    def test_user_metadata_travels_with_the_checkpoint(self, model, tmp_path):
+        from mace_lr.nvalchemi import MolecularDynamics
+
+        atoms = make_atoms(model)
+        meta = {"stage": "equil", "field": [0.0, 0.0, 0.05], "seed": 7}
+        md = VelocityVerlet(make_ev(model, atoms), atoms.copy(), DT, user_metadata=meta)
+        md.run(2)
+        path = md.save_checkpoint(tmp_path / "meta.npz")
+        md.close()
+        peek = MolecularDynamics.peek_checkpoint(path)
+        assert peek["class"] == "VelocityVerlet" and peek["nsteps"] == 2
+        assert peek["user_metadata"] == meta
+        assert peek["time"] == pytest.approx(2 * DT) and peek["timestep"] == DT
+        again = VelocityVerlet.from_checkpoint(
+            make_ev(model, atoms), atoms.copy(), path
+        )
+        assert again.user_metadata == meta
+        again.user_metadata["stage"] = "prod"  # the driver's edits ride along
+        path2 = again.save_checkpoint(tmp_path / "meta2.npz")
+        again.close()
+        assert MolecularDynamics.peek_checkpoint(path2)["user_metadata"] == {
+            **meta,
+            "stage": "prod",
+        }
+        replaced = VelocityVerlet.from_checkpoint(
+            make_ev(model, atoms), atoms.copy(), path, user_metadata={"stage": "x"}
+        )
+        assert replaced.user_metadata == {"stage": "x"}
+        replaced.close()
+        with pytest.raises(TypeError, match="JSON"):
+            VelocityVerlet(
+                make_ev(model, atoms), atoms.copy(), DT, user_metadata={"a": {1, 2}}
+            )
+
     @pytest.mark.parametrize(
         "key,suffix", [("logfile", ".log"), ("trajectory", ".extxyz")]
     )

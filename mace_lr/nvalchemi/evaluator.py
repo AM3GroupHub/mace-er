@@ -42,10 +42,11 @@ from typing import (
     Any,
 )
 
+import ase.data
 import numpy as np
 import torch
 
-from mace_lr.fitting.charge import check_charge_filter
+from mace_lr.fitting.charge import PAULING_ELECTRONEGATIVITY, check_charge_filter
 from mace_lr.lr.cell import inverse_3x3
 from mace_lr.nvalchemi.born import (
     field_force,
@@ -287,6 +288,22 @@ class DistributedEvaluator:
         ``q~ = sqrt(eps_inf) q``. The field force, built from ``Z``, scales with
         it; energies and field-free forces do not change.
 
+    charge_sign
+        The energy is bilinear in the latent charges, so a trained head sits
+        on one of two exactly degenerate sign branches, and on the flipped one
+        the Born tensors -- and with them the force an external field exerts
+        -- point the wrong way. ``"auto"`` (default) picks, at the first
+        evaluation, the sign on which the most electronegative element
+        present carries a negative mean charge (the rule
+        :func:`~mace_lr.fitting.charge.unflip_sign_for_reporting` and
+        ``mace_lr_diagnose`` use), decided on the device without a host read,
+        and keeps it for the run; ``+1``/``-1`` fix it. The reported
+        ``charge``, ``dE_dq`` and ``born_charge`` -- and hence the field force
+        -- carry the sign; energies and field-free forces never change. One
+        element alone has no convention, and a non-zero ``total_charge`` pins
+        the branch (the projection onto it breaks the ``q -> -q`` symmetry):
+        the sign is then +1.
+
     charge_filter
         ``(c_t, delta)`` in e; ``False`` for none; None (the default) for the
         model's own ``long_range.charge_filter``, if it was trained with one.
@@ -329,9 +346,26 @@ class DistributedEvaluator:
         edge_padding: str = "compact",
         response_mode: str = "retain",
         report_terms: bool = False,
+        charge_sign: float | str = "auto",
     ) -> None:
         if not devices:
             raise ValueError("DistributedEvaluator needs at least one device")
+        if isinstance(charge_sign, str):
+            if charge_sign != "auto":
+                raise ValueError(
+                    f"charge_sign must be 'auto', 1 or -1, got {charge_sign!r}"
+                )
+        elif isinstance(charge_sign, bool) or float(charge_sign) not in (1.0, -1.0):
+            raise ValueError(
+                f"charge_sign must be 'auto', 1 or -1, got {charge_sign!r}"
+            )
+        #: ``"auto"`` or the fixed sign (see the class docstring).
+        self.charge_sign_setting: float | str = (
+            charge_sign if charge_sign == "auto" else float(charge_sign)
+        )
+        self._charge_sign_t: Any = (
+            None if charge_sign == "auto" else self.charge_sign_setting
+        )
         if isinstance(skin, str):
             if skin != "auto":
                 raise ValueError(f"skin must be a number or 'auto', got {skin!r}")
@@ -462,6 +496,28 @@ class DistributedEvaluator:
             raise ValueError(
                 f"atype must index the model's type map {model.get_type_map()}, got "
                 f"values {sorted(set(self.atype.tolist()))}"
+            )
+        # Atoms of the most electronegative element present: the "auto" sign
+        # is read off their mean charge at the first evaluation (device only).
+        self._sign_atoms: torch.Tensor | None = None
+        present = sorted(set(self.atype.tolist()))
+        # A net charge pins the branch: the projection onto Q breaks the q -> -q
+        # symmetry, so "auto" flips nothing there.
+        if (
+            self.charge_sign_setting == "auto"
+            and getattr(model, "has_long_range", False)
+            and len(present) >= 2
+            and self.total_charge == 0.0
+        ):
+            type_map = model.get_type_map()
+            target = max(
+                present,
+                key=lambda t: PAULING_ELECTRONEGATIVITY.get(
+                    ase.data.atomic_numbers[type_map[t]], 0.0
+                ),
+            )
+            self._sign_atoms = torch.as_tensor(
+                np.flatnonzero(self.atype == target), device=self.home
             )
         model.check_supported(len(self.devices), born=self.compute_born)
         self._total_charge_dev = torch.full(
@@ -1023,6 +1079,7 @@ class DistributedEvaluator:
         # after the buffer has grown; this happens on the first steps of a
         # run, if at all, and the growth is kept.
         for _ in range(MAX_LIST_GROWTHS):
+            self._apply_charge_sign(out)
             energy, flags, virial = self._readback(out, tracked)
             if not (flags[STATUS_MATRIX_OVERFLOW] or flags[STATUS_EDGE_OVERFLOW]):
                 break
@@ -1112,6 +1169,33 @@ class DistributedEvaluator:
                 torch.int64
             ).reshape(1)
         return flags
+
+    @property
+    def charge_sign(self) -> float | None:
+        """The sign the reported charges carry: ``+1`` or ``-1`` once known;
+        ``None`` before the first evaluation under ``"auto"``, and for a
+        model without charges."""
+        sign = self._charge_sign_t
+        return None if sign is None else float(sign)
+
+    def _apply_charge_sign(self, out: dict) -> None:
+        """Put ``charge``, ``dE_dq`` and ``born_charge`` on the conventional branch."""
+        if out.get("charge") is None:
+            return
+        sign = self._charge_sign_t
+        if sign is None:
+            if self._sign_atoms is None:
+                sign = 1.0
+            else:
+                charge = out["charge"]
+                mean = charge.index_select(0, self._sign_atoms).mean()
+                sign = torch.where(mean > 0, -1.0, 1.0).to(charge.dtype)
+            self._charge_sign_t = sign
+        if isinstance(sign, float) and sign == 1.0:
+            return
+        for key in ("charge", "dE_dq", "born_charge"):
+            if out.get(key) is not None:
+                out[key] = out[key] * sign
 
     def _readback(self, out: dict, tracked: torch.Tensor):
         """Energy (float), status flags (list of int) and the virial (numpy or

@@ -101,6 +101,24 @@ bounded, and that nothing is NaN. Exit status 1 on any failure. Run it on
 every model meant for MD: the charge head is the first thing to misbehave on
 geometries it never saw.
 
+## `scripts/eval_bec.py`: Born charges against DFT
+
+```bash
+python scripts/eval_bec.py --model water.model --configs H2O_BEC.xyz \
+  --fit_configs H2O_RPBE-D3_valid_BEC.xyz --eps_inf 3.108 --json bec.json
+```
+
+Evaluates the engine's Born tensors (`compute_born`, on the conventional
+sign branch) and compares them with the `BEC` column of the xyz (DFT, `(N, 9)`
+row-major) as `Z~ = √ε∞ Z`, deepmd-lr's protocol: `--fit_configs` (the
+validation set) fits `√ε∞` by least squares and the test set is evaluated at
+that value; `--eps_inf` values are reported too. Prints MAE / RMSE over all
+components, diagonal and off-diagonal, the isotropic charge per element and
+the acoustic sum rule. A one-layer model is needed by the engine; for any
+depth, `mace_lr.model.born.born_charges_reference(model, atoms)` takes the
+explicit autograd Jacobian instead (slow, and the cell must be larger than
+twice the receptive field).
+
 ## Python access
 
 ```python

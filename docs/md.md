@@ -44,6 +44,7 @@ it. Useful keywords:
 | `edge_padding` | `"compact"` (default) or `"masked"`: one host read per step fewer, slightly more memory |
 | `response_mode` | `"retain"` (default) or `"recompute"`: one more forward per step, much less memory |
 | `enable_cueq` | run the model with cuEquivariance kernels ([below](#cuequivariance)) |
+| `charge_sign` | `"auto"` (default) reports charges and Born tensors on the chemically conventional sign branch; `+1`/`-1` fix it ([below](#born-charges-and-an-external-field)) |
 | `skin`, `repartition_every`, `memory_headroom` | halo control for several partitions (defaults are measured, see below) |
 
 The selected head respects the model's `heads_enabled` settings; a disabled
@@ -73,8 +74,12 @@ All take `(evaluator, atoms, timestep, ...)` and the common options
 `logfile`, `loginterval`, `extra_columns`, `trajectory`, `traj_interval`,
 `trajectory_properties`, `checkpoint`, `checkpoint_interval` and
 `max_temperature` (stops a run that heats past it with
-`MDInstabilityError`). They provide `run(steps)`, `irun(steps)`,
-`attach(callback, interval)` for observers, and `stop()`.
+`MDInstabilityError`) and `user_metadata` (a JSON dict of your own that
+travels with the checkpoints). They provide `run(steps)`, `irun(steps)`,
+`attach(callback, interval)` for observers, and `stop()` (end the run at the
+end of the current step, writing the checkpoint: an observer that watches
+the wall clock is how a cluster job segments a long run, see deepmd-lr's
+`ir_1ns.py`).
 
 - `atoms` is kept in sync with the device at log, trajectory and observer
   intervals and at the end of a run. Positions are **unwrapped** (never
@@ -99,8 +104,16 @@ appended to without trimming its existing contents.
 
 A checkpoint stores positions, velocities, the cell and the thermostat or
 barostat state, and refuses to restore onto a different system or physics
-(atoms, masses, cutoff, total charge, head, field, `eps_inf`, boundary,
-virial). The log and trajectory are trimmed back to it after a hard kill.
+(atoms, masses, cutoff, total charge, head, field, `eps_inf`, a fixed
+`charge_sign`, boundary, virial). The log and trajectory are trimmed back
+to it after a hard kill.
+
+It also carries `md.user_metadata`, a JSON-serialisable dict the driver
+script owns (stage, field, seed ...), restored with the run or replaced by
+passing `user_metadata=` to `from_checkpoint`.
+`MolecularDynamics.peek_checkpoint(path)` reads the class, step count, time
+and that dict without building an evaluator, for a script deciding what to
+run next.
 
 ## Relaxation
 
@@ -147,8 +160,22 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
   conserved under a field: use a thermostat.
 - `eps_inf` scales the reported charges and Born tensors by `√ε∞` (and hence
   the field force); energies are unchanged.
+- **Sign branch.** The energy is bilinear in the charges, so a trained head
+  sits on one of two exactly degenerate sign branches; `mace_lr_diagnose`
+  reports which. On the flipped branch the Born tensors, and with them the
+  field force, point the wrong way. The evaluator's `charge_sign="auto"`
+  (default) chooses, at the first evaluation and on the device, the sign on
+  which the most electronegative element present carries a negative mean
+  charge, and applies it to the reported `charge`, `dE_dq` and `born_charge`
+  and hence the field force; `charge_sign=±1` fixes it; `ev.charge_sign`
+  tells which was used. Energies and field-free forces never change. A
+  charged system (`total_charge ≠ 0`) has no such degeneracy, so `"auto"`
+  leaves it alone there.
 - Born charges and fields need a one-layer model, and are refused together
-  with `compute_virial` (field) and a charge filter.
+  with `compute_virial` (field) and a charge filter. An independent check for
+  any depth, by explicit autograd Jacobian on the batched model, is
+  `mace_lr.model.born.born_charges_reference`; `scripts/eval_bec.py`
+  compares Born tensors with DFT ([evaluation.md](evaluation.md)).
 
 ## Slabs
 

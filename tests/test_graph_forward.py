@@ -17,6 +17,7 @@ from mace import modules
 from mace.modules import interaction_classes
 
 from mace_lr.model.graph import forward_graph, padding_is_inert
+from mace_lr.nvalchemi.model_api import EngineModel
 from tests.model_utils import (
     DT,
     base_config,
@@ -94,6 +95,27 @@ def test_head_by_name_and_index():
     torch.testing.assert_close(a["node_energy_sr"], b["node_energy_sr"], rtol=0, atol=0)
     with pytest.raises(ValueError, match="not in"):
         model.forward_graph(*args, head="nope")
+
+
+@pytest.mark.parametrize("head", HEADS)
+@pytest.mark.parametrize("heads_enabled", [{}, {"pt_head": True, "Default": False}])
+def test_engine_respects_disabled_long_range_heads(device, head, heads_enabled):
+    model = make_model(
+        lr_arguments={**LR, "heads_enabled": heads_enabled}, heads=HEADS, device=device
+    )
+    engine = EngineModel(model, head=head)
+    enabled = heads_enabled.get(head, head != "pt_head")
+    assert engine.has_long_range == enabled
+    data = to_batch([water_box()], heads=HEADS, head_names=[head], device=device)
+    out = engine.forward_graph(
+        data["node_attrs"].argmax(dim=1), data["edge_index"], -_edges(data)
+    )
+    reference = model(dict(data), compute_force=False)
+    if enabled:
+        torch.testing.assert_close(out["charge_raw"], reference["charges_raw"])
+    else:
+        assert out["charge_raw"] is None
+        torch.testing.assert_close(out["energy"].sum(), reference["energy"].sum())
 
 
 def test_an_edge_beyond_r_max_is_exactly_inert():

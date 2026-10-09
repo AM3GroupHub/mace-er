@@ -263,7 +263,9 @@ def evaluate_partitioned(
             "long_range_energy=model.long_range_energy_for(cell, pbc)"
         )
     if compute_born and not long_range:
-        raise ValueError("Born charges need a long-range model (one with charges)")
+        raise ValueError(
+            f"Born charges need the charge head, but {model.no_long_range_reason}"
+        )
 
     parts = partitions
     if parts is None:

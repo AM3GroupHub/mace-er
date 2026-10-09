@@ -49,11 +49,7 @@ def project_to_total_charge(
     permutation-equivariant; the same form as deepmd-lr's
     ``project_to_total_charge`` and MACE's ``AtomicDielectricMACE``.
     """
-    ones = torch.ones_like(q_raw)
-    counts = scatter_sum(ones, batch, dim=0, dim_size=num_graphs)
-    sums = scatter_sum(q_raw, batch, dim=0, dim_size=num_graphs)
-    excess = (sums - total_charge.to(q_raw.dtype)) / counts
-    return q_raw - excess[batch]
+    return q_raw + projection_shift(q_raw, batch, total_charge, num_graphs)[batch]
 
 
 def projection_shift(

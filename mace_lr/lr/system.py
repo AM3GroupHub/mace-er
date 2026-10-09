@@ -467,7 +467,6 @@ _TRAINING_ONLY = (
     "slab_open_axis_length",
     "max_isolated_atoms",
     "mesh_follow_cell",
-    "accuracy",
 )
 
 

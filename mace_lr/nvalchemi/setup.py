@@ -9,6 +9,7 @@ from typing import Any
 import ase.io
 import numpy as np
 
+from mace_lr.io import resolve_total_charge_key
 from mace_lr.nvalchemi.evaluator import DistributedEvaluator
 from mace_lr.nvalchemi.model_api import as_engine_model, load_model
 
@@ -124,7 +125,8 @@ def build_evaluator(
     models only). ``kwargs`` forwards to :class:`DistributedEvaluator` --
     ``compute_virial`` for NPT, ``efield`` for a field run, ``total_charge``,
     ``charge_filter`` and so on; the total charge defaults to
-    ``atoms.info["charge"]`` or ``["total_charge"]`` when present.
+    ``atoms.info["charge"]`` or ``["total_charge"]`` when present (both must
+    agree unless ``total_charge=`` is passed explicitly).
     ``long_range`` replaces the reciprocal-space settings for this evaluator
     only. ``enable_cueq`` runs the model with cuEquivariance kernels (exact
     to round-off; 1.2-5.6x faster on a GB10). Types follow the model's
@@ -153,10 +155,8 @@ def build_evaluator(
         devices = [str(next(engine.parameters()).device)]
     kwargs.setdefault("pbc", tuple(bool(p) for p in atoms.pbc))
     if "total_charge" not in kwargs:
-        for key in ("charge", "total_charge"):
-            if key in atoms.info:
-                kwargs["total_charge"] = float(atoms.info[key])
-                break
+        key = resolve_total_charge_key(atoms.info)
+        kwargs["total_charge"] = float(atoms.info.get(key, 0.0))
     return DistributedEvaluator(
         engine,
         atype,

@@ -696,6 +696,29 @@ class TestRunSemantics:
 
 
 class TestCheckpoints:
+    @pytest.mark.parametrize(
+        "key,suffix", [("logfile", ".log"), ("trajectory", ".extxyz")]
+    )
+    def test_output_override_does_not_truncate_another_file(
+        self, model, tmp_path, key, suffix
+    ):
+        atoms = make_atoms(model)
+        original = tmp_path / f"original{suffix}"
+        md = VelocityVerlet(make_ev(model, atoms), atoms.copy(), DT, **{key: original})
+        md.run(1)
+        checkpoint = md.save_checkpoint(tmp_path / "state.npz")
+        md.close()
+        saved = original.read_bytes()
+        target = tmp_path / f"another{suffix}"
+        content = saved * 3
+        target.write_bytes(content)
+        again = VelocityVerlet.from_checkpoint(
+            make_ev(model, atoms), atoms.copy(), checkpoint, **{key: target}
+        )
+        again.close()
+        assert target.read_bytes() == content
+        assert original.read_bytes() == saved
+
     @pytest.mark.parametrize("case", list(CASES))
     def test_restoring_continues_exactly(self, model, tmp_path, case):
         make, _loop, ev_kw = CASES[case]

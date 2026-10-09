@@ -407,6 +407,11 @@ class LongRangeEnergy(torch.nn.Module):
         self.max_isolated_atoms = int(max_isolated_atoms)
         self.mesh_follow_cell = bool(mesh_follow_cell)
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # Models saved before mesh_follow_cell existed keep their mesh.
+        state.setdefault("mesh_follow_cell", False)
+        super().__setstate__(state)
+
     # ------------------------------------------------------------------ config
     def extra_repr(self) -> str:
         if self.method == "pme":

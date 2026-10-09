@@ -62,3 +62,8 @@ defects found on the way.
 - Code ported from deepmd-lr keeps its SPDX line and names the source commit.
 - New features come with tests that compare against an independent
   reference (finite differences, the explicit Ewald sum, the batched model).
+- `.model` files are pickled whole, so models saved by older versions must
+  keep loading. A field added to a settings dataclass takes its default on
+  load; an attribute added to a pickled module needs a `__setstate__` default
+  (see `LongRangeEnergy`); a pickled class or hook is never renamed or moved
+  (`tests/test_plugin_registration.py::TestSerialisation` lists them).

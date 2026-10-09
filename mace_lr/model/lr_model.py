@@ -101,7 +101,10 @@ def _buffer_mismatch(buffer: torch.Tensor, expected: float) -> bool:
 
 
 def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
-    """``load_state_dict`` post-hook: a checkpoint must carry this model's alpha."""
+    """``load_state_dict`` post-hook: a checkpoint must carry this model's alpha.
+
+    Saved models reference the hook by this name: keep it.
+    """
     del incompatible_keys
     if not isinstance(module, MACELR):
         return

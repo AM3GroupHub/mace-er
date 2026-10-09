@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import importlib
 import os
 import subprocess
 import sys
@@ -21,9 +22,11 @@ from mace.tools.scripts_utils import (
 )
 
 import mace_lr.register as register
+from mace_lr.io import load_model
 from mace_lr.metrics import LongRangeMACELoss
 from mace_lr.model import MACELR
 from tests.model_utils import (
+    PME_LR,
     base_config,
     make_model,
     make_short_range_model,
@@ -205,6 +208,51 @@ class TestSerialisation:
             )
             <= 1e-12
         )
+
+    def test_a_model_saved_by_an_older_version_loads(self, device, tmp_path):
+        """Attributes added since a model was saved take their defaults on load.
+
+        The pickle lacks what older versions did not have: ``charge_filter``,
+        ``charge_head_map``, ``mesh_follow_cell``, ``lr_charge_head_index`` and
+        the charge-filter override.
+        """
+        model = make_model(lr_arguments=PME_LR, device=device)
+        data = to_batch([water_box(4, 6.0, 0), rocksalt(reps=1, a=3.0)], device=device)
+        out = model(data, compute_force=True, compute_stress=True)
+        arguments = model.lr_arguments
+        del model.lr_settings.charge_filter, model.lr_settings.charge_head_map
+        del model.long_range_energy.mesh_follow_cell
+        del model.lr_charge_head_index, model._charge_filter_override
+        torch.save(model, tmp_path / "old.model")
+        old = load_model(tmp_path / "old.model", device=device)
+        assert old.long_range_energy.mesh_follow_cell is False
+        assert old.lr_settings.charge_head_map == {}
+        assert old.lr_settings.charge_filter is None
+        assert old.lr_arguments == arguments
+        again = old(data, compute_force=True, compute_stress=True)
+        for key in ("energy", "forces", "stress", "charges"):
+            assert float((again[key] - out[key]).abs().max()) <= 1e-12, key
+        # What the MD engine and a cuEquivariance rebuild read.
+        term = old.long_range_energy_for(np.eye(3) * 6.0, (True, True, True))
+        assert term.alpha == old.lr_settings.alpha
+        rebuilt = MACELR(**scripts_utils.extract_config_mace_model(old)).to(device)
+        rebuilt.load_state_dict(old.state_dict())
+        energy = rebuilt(data, compute_force=False)["energy"]
+        assert float((energy - out["energy"]).abs().max()) <= 1e-12
+
+    def test_names_saved_models_reference_still_import(self):
+        """``torch.save`` pickles these by module path; renaming one breaks saved models."""
+        for ref in (
+            "mace_lr.argcheck.ChargeNetSettings",
+            "mace_lr.argcheck.LongRangeSettings",
+            "mace_lr.fitting.charge.ChargeReadouts",
+            "mace_lr.lr.term.IsolatedLongRangeEnergy",
+            "mace_lr.lr.term.LongRangeEnergy",
+            "mace_lr.model.lr_model.MACELR",
+            "mace_lr.model.lr_model._check_lr_buffers",
+        ):
+            module, name = ref.rsplit(".", 1)
+            assert hasattr(importlib.import_module(module), name), ref
 
     def test_vendored_extract_config_matches_the_original_on_a_stock_model(
         self, device

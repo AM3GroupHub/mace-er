@@ -23,7 +23,7 @@ from __future__ import annotations
 import copy
 import math
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from typing import Any
 
 from mace_lr.fitting.charge import check_charge_filter
@@ -82,8 +82,28 @@ def alpha_safety(alpha: float, r_max: float, allow_unsafe: bool = False) -> floa
     return tail
 
 
+class _DefaultsOnUnpickle:
+    """Unpickling gives fields added since the object was saved their defaults.
+
+    ``torch.save`` pickles a model whole, settings included, so a model saved
+    by an older mace-lr lacks the newer fields, and one with a
+    ``default_factory`` (``charge_head_map``) has no class attribute to fall
+    back on.
+    """
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        for f in fields(self):
+            if f.name in state:
+                continue
+            if f.default is not MISSING:
+                state[f.name] = f.default
+            elif f.default_factory is not MISSING:
+                state[f.name] = f.default_factory()
+        self.__dict__.update(state)
+
+
 @dataclass
-class ChargeNetSettings:
+class ChargeNetSettings(_DefaultsOnUnpickle):
     """The head predicting per-atom latent charges from the shared node features."""
 
     type: str = "copy_readouts"
@@ -131,7 +151,7 @@ class ChargeNetSettings:
 
 
 @dataclass
-class LongRangeSettings:
+class LongRangeSettings(_DefaultsOnUnpickle):
     """The whole ``long_range`` block, validated and resolved."""
 
     charge_net: ChargeNetSettings

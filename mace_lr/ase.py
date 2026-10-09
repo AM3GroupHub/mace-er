@@ -7,7 +7,8 @@ Differences from :class:`mace.calculators.MACECalculator`:
   already include the long-range part, by project decision);
 * the total charge is read from ``atoms.info["charge"]`` (MACE's default) or
   ``atoms.info["total_charge"]`` (the training key) -- both present and
-  unequal is an error;
+  unequal is an error; an explicit ``info_keys["total_charge"]`` selects a
+  custom key instead;
 * ``long_range={...}`` swaps the runtime reciprocal settings of every MACELR
   model (``method``, mesh, ``slab_correction``, ``slab_open_axis_length`` ...);
   ``alpha`` and ``charge_scale`` are refused;
@@ -38,6 +39,7 @@ from ase.calculators.calculator import all_changes
 from mace.calculators import MACECalculator
 
 import mace_lr  # noqa: F401  (registers the patches so pickled MACELR files load)
+from mace_lr.io import resolve_total_charge_key
 from mace_lr.model import MACELR
 
 MESH_FOLLOW_MODES = ("once", "always", "never")
@@ -74,8 +76,13 @@ class LongRangeCalculator(MACECalculator):
             raise ValueError("MACELR does not support OEQ conversion")
         enable_cueq = bool(kwargs.pop("enable_cueq", False))
         kwargs.setdefault("model_type", "MACE")
-        if kwargs.get("info_keys") is None:
-            kwargs["info_keys"] = {"total_spin": "spin", "total_charge": "charge"}
+        info_keys = kwargs.get("info_keys")
+        self._total_charge_key = (info_keys or {}).get("total_charge")
+        kwargs["info_keys"] = (
+            {"total_spin": "spin", "total_charge": "charge"}
+            if info_keys is None
+            else dict(info_keys)
+        )
         super().__init__(
             model_paths=model_paths,
             models=models,
@@ -148,17 +155,6 @@ class LongRangeCalculator(MACECalculator):
     def is_long_range(self) -> bool:
         return len(self.long_range_models) > 0
 
-    def _resolve_total_charge_key(self, atoms) -> None:
-        present = [k for k in ("charge", "total_charge") if k in atoms.info]
-        if len(present) == 2 and float(atoms.info["charge"]) != float(
-            atoms.info["total_charge"]
-        ):
-            raise ValueError(
-                f"atoms.info carries charge={atoms.info['charge']} and "
-                f"total_charge={atoms.info['total_charge']}; they disagree."
-            )
-        self.info_keys["total_charge"] = present[0] if present else "charge"
-
     def _check_pbc(self, atoms) -> None:
         n_periodic = int(np.sum(atoms.pbc))
         if n_periodic == 1:
@@ -201,19 +197,20 @@ class LongRangeCalculator(MACECalculator):
     def calculate(self, atoms=None, properties=None, system_changes=all_changes):  # noqa: B006
         if atoms is None:
             atoms = self.atoms
-        self._resolve_total_charge_key(atoms)
+        self.info_keys["total_charge"] = (
+            self._total_charge_key or resolve_total_charge_key(atoms.info)
+        )
         self._check_pbc(atoms)
         self._freeze_mesh(atoms)
         super().calculate(atoms, properties, system_changes)
         ret = self._last_ret_tensors
-        for key in ("charges", "charges_raw", "node_lr_energy"):
-            if ret.get(key) is not None:
-                self.results[key] = torch.mean(ret[key], dim=0).cpu().numpy()
-        for key in ("energy_short_range", "energy_long_range"):
-            if ret.get(key) is not None:
-                self.results[key] = (
-                    float(torch.mean(ret[key], dim=0).cpu()) * self.energy_units_to_eV
-                )
+        for key in LR_RESULT_KEYS:
+            if ret.get(key) is None:
+                continue
+            value = torch.mean(ret[key], dim=0).cpu()
+            if key not in ("charges", "charges_raw"):
+                value = value * self.energy_units_to_eV
+            self.results[key] = float(value) if value.ndim == 0 else value.numpy()
         if not bool(np.all(atoms.pbc)):
             # Ewald stress is only defined for a fully periodic cell; MACE would
             # otherwise report the short-range virial over a dummy cell.

@@ -47,7 +47,6 @@ from mace_lr.fitting.charge import (
     check_charge_filter,
     energy_mlp_width,
     filter_charges,
-    project_to_total_charge,
     projection_shift,
 )
 from mace_lr.model.graph import graph_e0, short_range_block
@@ -101,7 +100,10 @@ def _buffer_mismatch(buffer: torch.Tensor, expected: float) -> bool:
 
 
 def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
-    """``load_state_dict`` post-hook: a checkpoint must carry this model's alpha."""
+    """``load_state_dict`` post-hook: a checkpoint must carry this model's alpha.
+
+    Saved models reference the hook by this name: keep it.
+    """
     del incompatible_keys
     if not isinstance(module, MACELR):
         return
@@ -230,14 +232,8 @@ class MACELR(ScaleShiftMACE):
         """The resolved ``long_range`` block (what ``extract_config_mace_model`` stores)."""
         return self.lr_settings.to_dict()
 
-    def set_long_range(self, **runtime: Any) -> None:
-        """Swap runtime reciprocal settings (method, mesh, slab ...); refuse alpha/charge_scale.
-
-        The term holds no parameters, so the choice of ``pme`` vs ``ewald``,
-        the mesh, the slab correction or the open-axis length belongs to the
-        simulation, not the checkpoint. ``alpha`` and ``charge_scale`` define
-        what the network learned and are refused.
-        """
+    def _runtime_reciprocal(self, runtime: dict[str, Any]) -> dict[str, Any]:
+        """Merge simulation settings for both the batched model and the MD engine."""
         if (
             "alpha" in runtime
             and abs(float(runtime["alpha"]) - self.lr_settings.alpha) > 1e-12
@@ -265,7 +261,22 @@ class MACELR(ScaleShiftMACE):
                 "accuracy",
             ):
                 reciprocal.pop(key, None)
+        if "accuracy" in runtime and "k_cutoff" not in runtime:
+            # Saved settings contain the resolved cutoff. A new accuracy
+            # must derive it again, rather than leave that old cutoff active.
+            reciprocal.pop("k_cutoff", None)
         reciprocal.update({k: v for k, v in runtime.items() if k != "alpha"})
+        return reciprocal
+
+    def set_long_range(self, **runtime: Any) -> None:
+        """Swap runtime reciprocal settings (method, mesh, slab ...); refuse alpha/charge_scale.
+
+        The term holds no parameters, so the choice of ``pme`` vs ``ewald``,
+        the mesh, the slab correction or the open-axis length belongs to the
+        simulation, not the checkpoint. ``alpha`` and ``charge_scale`` define
+        what the network learned and are refused.
+        """
+        reciprocal = self._runtime_reciprocal(runtime)
         new_settings = LongRangeSettings.from_dict(
             {**self.lr_settings.to_dict(), "reciprocal": reciprocal},
             r_max=float(self.r_max.item()),
@@ -319,22 +330,7 @@ class MACELR(ScaleShiftMACE):
             system_reciprocal,
         )
 
-        block = dict(self.lr_settings.reciprocal)
-        if settings:
-            alpha = settings.get("alpha", block["alpha"])
-            if abs(float(alpha) - float(block["alpha"])) > 1e-12:
-                raise ValueError(
-                    f"alpha is fixed at {block['alpha']} for this model; got {alpha}"
-                )
-            if settings.get("method", block.get("method")) != block.get("method"):
-                for key in (
-                    "mesh_spacing",
-                    "mesh_dimensions",
-                    "spline_order",
-                    "k_cutoff",
-                ):
-                    block.pop(key, None)
-            block.update(settings)
+        block = self._runtime_reciprocal(settings or {})
         return SystemLongRangeEnergy(**system_reciprocal(block, cell, pbc))
 
     @property
@@ -443,10 +439,8 @@ class MACELR(ScaleShiftMACE):
                 num_graphs, dtype=q_raw.dtype, device=q_raw.device
             )
         total_charge = total_charge.reshape(-1)
-        charges = project_to_total_charge(
-            q_raw, data["batch"], total_charge, num_graphs
-        )
         shift = projection_shift(q_raw, data["batch"], total_charge, num_graphs)
+        charges = q_raw + shift[data["batch"]]
         if training and getattr(self, "_charge_filter_override", None) is not None:
             raise RuntimeError(
                 "a simulation-time charge filter override is set (set_charge_filter); "

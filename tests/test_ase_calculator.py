@@ -75,6 +75,26 @@ def test_total_charge_from_either_info_key(device):
         atoms.get_potential_energy()
 
 
+def test_custom_total_charge_key(device):
+    info_keys = {"total_charge": "net_charge", "total_spin": "spin"}
+    calc, _ = _calc(device, info_keys=info_keys)
+    atoms = water_box()
+    atoms.calc = calc
+    for charge in (1.0, -1.0):
+        atoms.info["net_charge"] = charge
+        atoms.get_potential_energy()
+        assert calc.results["charges"].sum() == pytest.approx(charge, abs=1e-10)
+    assert info_keys["total_charge"] == "net_charge"
+
+
+def test_node_long_range_energies_use_the_calculators_energy_units(device):
+    calc, _ = _calc(device, energy_units_to_eV=2.0)
+    calc.get_potential_energy(water_box())
+    assert calc.results["node_lr_energy"].sum() == pytest.approx(
+        calc.results["energy_long_range"], abs=1e-10
+    )
+
+
 def test_long_range_override_switches_the_backend(device):
     pme, _ = _calc(device)
     ewald, _ = _calc(device, long_range={"method": "ewald", "accuracy": 1e-8})

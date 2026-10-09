@@ -160,3 +160,27 @@ def test_long_range_energy_for():
     assert ewald.method == "ewald"
     with pytest.raises(ValueError, match="alpha"):
         model.long_range_energy_for(np.eye(3) * 12.0, [True] * 3, {"alpha": 0.5})
+
+
+@pytest.mark.parametrize("method", ["pme", "ewald", "reference"])
+def test_accuracy_override_replaces_the_resolved_cutoff(method):
+    model = make_model(lr_arguments={"reciprocal": {"alpha": 0.6, "method": method}})
+    original = model.lr_arguments
+    runtime = {"method": "ewald", "accuracy": 1e-12}
+    expected = LongRangeEnergy(alpha=0.6, **runtime).k_cutoff
+    term = model.long_range_energy_for(np.eye(3) * 12.0, [True] * 3, runtime)
+    assert term.k_cutoff == pytest.approx(expected)
+    assert model.lr_arguments == original
+    model.set_long_range(**runtime)
+    assert model.long_range_energy.k_cutoff == pytest.approx(expected)
+
+
+def test_system_reciprocal_preserves_accuracy():
+    settings = system_reciprocal(
+        {"alpha": 0.6, "method": "ewald", "accuracy": 1e-12},
+        np.eye(3) * 12.0,
+        [True] * 3,
+    )
+    term = SystemLongRangeEnergy(**settings)
+    expected = LongRangeEnergy(alpha=0.6, method="ewald", accuracy=1e-12)
+    assert term.k_cutoff == pytest.approx(expected.k_cutoff)

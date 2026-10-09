@@ -22,6 +22,11 @@ It is MACE's `MACECalculator` (all its arguments work: `head=`,
 | `charge_filter=` | override a trained charge filter: `False` off, `(c_t, delta)` another one |
 | `enable_cueq=True` | run with cuEquivariance kernels (exact to round-off, faster; needs cuEquivariance) |
 
+By default, `charge` and `total_charge` must agree if both appear in
+`atoms.info`. Set `info_keys={"total_charge": "net_charge", "total_spin": "spin"}`
+to use a custom charge key. All energy results, including `node_lr_energy`,
+use `energy_units_to_eV`; charges remain in elementary-charge units.
+
 Stress is reported only for fully periodic atoms. A plain `ScaleShiftMACE`
 (the short-range comparison model) is accepted too and simply has no charges.
 For long simulations use the GPU MD engine ([md.md](md.md)); the calculator
@@ -42,6 +47,11 @@ reciprocal settings, e.g. `'{"method": "ewald", "accuracy": 1e-8}'` for the
 exact sum), `--mesh_follow_cell`, `--charge_filter off|c_t,delta`,
 `--total_charge_key`. (MACE's own `mace_eval_configs` also loads a MACELR
 file but evaluates every frame at total charge 0.)
+
+Both this command and `mace_lr_diagnose` cast the loaded model and input
+data to `--default_dtype` (`float64` by default). An Ewald `accuracy`
+override recalculates the reciprocal cutoff; an explicitly supplied
+`k_cutoff` takes precedence.
 
 ## `mace_lr_diagnose`: is the long-range part healthy?
 

@@ -82,7 +82,7 @@ def parse_charge_filter(spec: str):
 def run(args: argparse.Namespace) -> list:
     torch_tools.set_default_dtype(args.default_dtype)
     device = torch_tools.init_device(args.device)
-    model = load_model(args.model, device=args.device)
+    model = load_model(args.model, device=args.device, dtype=args.default_dtype)
     if args.long_range:
         if not isinstance(model, MACELR):
             raise ValueError("--long_range only applies to a MACELR model")

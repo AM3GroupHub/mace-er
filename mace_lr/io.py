@@ -9,13 +9,26 @@ cuEquivariance model rebuilt from its weights (it does not survive pickling).
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Mapping
 from typing import Any
 
 import torch
 from mace import data
 from mace.tools import torch_geometric, utils
 
-__all__ = ["data_loader", "load_model"]
+__all__ = ["data_loader", "load_model", "resolve_total_charge_key"]
+
+
+def resolve_total_charge_key(info: Mapping[str, Any]) -> str:
+    """Resolve ASE's total-charge aliases, rejecting conflicting values."""
+    if "charge" in info and "total_charge" in info:
+        if float(info["charge"]) != float(info["total_charge"]):
+            raise ValueError(
+                f"atoms.info carries charge={info['charge']} and "
+                f"total_charge={info['total_charge']}; they disagree."
+            )
+    return "total_charge" if "total_charge" in info else "charge"
 
 
 def load_model(
@@ -34,6 +47,9 @@ def load_model(
 
     model = torch.load(str(path), map_location=device, weights_only=False).to(device)
     if dtype is not None:
+        saved = next(model.parameters()).dtype
+        if saved != getattr(torch, dtype):
+            logging.warning(f"{path} holds a {saved} model; converting it to {dtype}.")
         model = model.to(getattr(torch, dtype))
     if enable_cueq:
         model = to_cueq(model, device=device)

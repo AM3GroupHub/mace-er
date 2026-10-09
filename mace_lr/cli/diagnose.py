@@ -89,7 +89,7 @@ def _evaluate(model, loader, device):
 def run(args: argparse.Namespace) -> dict:
     torch_tools.set_default_dtype(args.default_dtype)
     device = torch_tools.init_device(args.device)
-    model = load_model(args.model, device=args.device)
+    model = load_model(args.model, device=args.device, dtype=args.default_dtype)
     if not isinstance(model, MACELR):
         raise ValueError(f"{args.model} is a {type(model).__name__}, not a MACELR")
     atoms_list = ase.io.read(args.configs, index=f":{args.max_frames}")

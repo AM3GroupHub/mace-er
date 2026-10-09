@@ -902,7 +902,14 @@ class MolecularDynamics:
             target, size = io.get(key), meta.get(size_key)
             if isinstance(target, (str, os.PathLike)) and size is not None:
                 p = pathlib.Path(target)
-                if p.exists() and p.stat().st_size > size:
+                # Saved offsets belong to the original outputs, not to a
+                # different file selected through an output override.
+                original = pathlib.Path(meta["io"][key])
+                if (
+                    p.resolve() == original.resolve()
+                    and p.exists()
+                    and p.stat().st_size > size
+                ):
                     os.truncate(p, size)
         md = cls(
             evaluator, atoms, meta["timestep"], **meta["params"], **io, _restoring=True

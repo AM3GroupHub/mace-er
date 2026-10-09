@@ -381,7 +381,9 @@ class DistributedEvaluator:
                 self.cell, self.pbc, long_range
             )
         elif long_range is not None:
-            raise ValueError("long_range= needs a model with a long-range block")
+            raise ValueError(
+                f"long_range= needs the long-range term, but {model.no_long_range_reason}"
+            )
         if self.long_range_energy is not None:
             # The cell is validated here and in `set_cell`, on the host; the
             # term's own per-call check would read the device every step.
@@ -420,8 +422,8 @@ class DistributedEvaluator:
             if not getattr(model, "has_long_range", False):
                 raise ValueError(
                     "an external field needs Born effective charges, which "
-                    "need the charge head -- this model has no `long_range` "
-                    "block, so it predicts no charges."
+                    f"need the charge head -- {model.no_long_range_reason}, so "
+                    "it predicts no charges."
                 )
             if self.compute_virial:
                 raise ValueError(_VIRIAL_UNDER_FIELD)
@@ -438,7 +440,9 @@ class DistributedEvaluator:
         )
         if self.charge_filter is not None:
             if not getattr(model, "has_long_range", False):
-                raise ValueError("charge_filter needs a model with a long_range block")
+                raise ValueError(
+                    f"charge_filter needs the long-range term, but {model.no_long_range_reason}"
+                )
             if self.compute_born:
                 raise ValueError(
                     "charge_filter cannot be combined with Born charges or an "

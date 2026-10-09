@@ -1027,6 +1027,82 @@ class TestDistributedEvaluator:
 class TestDepth:
     """Partitioning is one-hop: a deeper MACE runs on one device only."""
 
+    @pytest.mark.parametrize("head", ["pt_head", "Default"])
+    def test_disabled_head_matches_the_batched_model(self, head):
+        from mace.tools import AtomicNumberTable
+
+        from tests.engine_fixture import LONG_RANGE, atoms_of
+        from tests.model_utils import to_batch
+
+        heads = ["pt_head", "Default"]
+        model = build(
+            heads=heads,
+            lr_arguments={**LONG_RANGE, "heads_enabled": {head: False}},
+        )
+        coord, atype, cell = frame()
+        atoms = atoms_of(coord, atype, cell)
+        data = to_batch(
+            [atoms],
+            heads=heads,
+            head_names=[head],
+            r_max=RCUT,
+            device=DEVICE,
+            z_table=AtomicNumberTable([1, 8]),
+        )
+        reference = model(data, compute_force=True, compute_virials=True)
+        ev = DistributedEvaluator(
+            model,
+            atype[0].cpu().numpy(),
+            cell[0].cpu().numpy(),
+            devices=[DEVICE],
+            head=head,
+            compute_virial=True,
+            memory_headroom=None,
+        )
+        energy, forces = ev(coord[0])
+        assert ev.long_range_energy is None
+        assert energy == pytest.approx(reference["energy"].item(), abs=1e-9)
+        torch.testing.assert_close(forces, reference["forces"], rtol=0, atol=1e-9)
+        np.testing.assert_allclose(
+            ev.virial, reference["virials"][0].detach().cpu().numpy(), rtol=0, atol=1e-9
+        )
+
+    @pytest.mark.parametrize(
+        "option",
+        [
+            {"long_range": {"method": "ewald"}},
+            {"efield": [0.0, 0.0, 0.01]},
+            {"charge_filter": (0.0035, 0.0015)},
+            {"compute_born": True},
+        ],
+        ids=["long_range", "efield", "charge_filter", "born"],
+    )
+    @pytest.mark.parametrize("kind", ["disabled_head", "short_range"])
+    def test_refusals_without_the_long_range_term_say_why(self, kind, option):
+        from tests.engine_fixture import LONG_RANGE
+
+        if kind == "short_range":
+            model, head, reason = build(long_range=False), None, "no `long_range` block"
+        else:
+            model = build(
+                heads=["pt_head", "Default"],
+                lr_arguments={**LONG_RANGE, "heads_enabled": {"Default": False}},
+            )
+            head = "Default"
+            reason = "head 'Default' has the long-range term switched off"
+        coord, atype, cell = frame()
+        with pytest.raises(ValueError, match=reason):
+            ev = DistributedEvaluator(
+                model,
+                atype[0].cpu().numpy(),
+                cell[0].cpu().numpy(),
+                devices=[DEVICE],
+                head=head,
+                memory_headroom=None,
+                **option,
+            )
+            ev(coord[0])  # Born charges are refused at the first evaluation
+
     def test_two_layers_on_one_device_match_the_batched_model(self, system):
         coord, atype, cell, *_ = system
         model = build(layers=2)
@@ -1321,6 +1397,18 @@ class TestBarostatWalk:
 
 
 class TestSetup:
+    def test_conflicting_charge_keys_are_refused(self):
+        from mace_lr.nvalchemi import build_evaluator
+        from tests.model_utils import water_box
+
+        atoms = water_box()
+        atoms.info.update(charge=1.0, total_charge=-1.0)
+        model = build()
+        with pytest.raises(ValueError, match="disagree"):
+            build_evaluator(model, atoms, memory_headroom=None)
+        explicit = build_evaluator(model, atoms, total_charge=2.0, memory_headroom=None)
+        assert explicit.total_charge == 2.0
+
     def test_build_evaluator_from_a_file_and_read_structure(self, system, tmp_path):
         import ase.io
 

@@ -104,9 +104,22 @@ class EngineModel(torch.nn.Module):
 
     @property
     def has_long_range(self) -> bool:
-        return hasattr(self.model, "charge_readouts") and hasattr(
-            self.model, "long_range_energy_for"
+        """Whether the selected head uses electrostatics (``pt_head`` defaults off)."""
+        return (
+            hasattr(self.model, "charge_readouts")
+            and hasattr(self.model, "long_range_energy_for")
+            and self.model.lr_settings.head_enabled(self.head_name)
         )
+
+    @property
+    def no_long_range_reason(self) -> str:
+        """Why :attr:`has_long_range` is False, for error messages."""
+        if hasattr(self.model, "charge_readouts"):
+            return (
+                f"head {self.head_name!r} has the long-range term switched off "
+                "(long_range.heads_enabled; pt_head is off by default)"
+            )
+        return "this model has no `long_range` block"
 
     def long_range_energy_for(self, cell, pbc, settings=None):
         return self.model.long_range_energy_for(cell, pbc, settings)

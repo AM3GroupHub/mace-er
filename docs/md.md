@@ -46,6 +46,11 @@ it. Useful keywords:
 | `enable_cueq` | run the model with cuEquivariance kernels ([below](#cuequivariance)) |
 | `skin`, `repartition_every`, `memory_headroom` | halo control for several partitions (defaults are measured, see below) |
 
+The selected head respects the model's `heads_enabled` settings; a disabled
+head (including `pt_head` by default) runs with short-range energy and forces
+only. Conflicting `charge` and `total_charge` entries in `atoms.info` are
+refused unless `total_charge=` explicitly selects the value for this run.
+
 `ev(positions)` returns `(energy, forces)`; `ev.results` holds `charge`,
 `energy_long_range`, `energy_short_range`, `atom_energy`, … and, with
 `compute_virial`, `ev.virial` / `ev.stress`.
@@ -87,6 +92,10 @@ md = Langevin(ev, atoms, dt, temperature_K=300, friction=0.01 / units.fs,
 ...
 md = Langevin.from_checkpoint(ev, atoms, "run.ckpt.npz")   # continues exactly
 ```
+
+Restart trims the original log and extxyz trajectory to their checkpoint
+offsets. A different file selected with `logfile=` or `trajectory=` is
+appended to without trimming its existing contents.
 
 A checkpoint stores positions, velocities, the cell and the thermostat or
 barostat state, and refuses to restore onto a different system or physics

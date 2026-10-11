@@ -61,10 +61,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _evaluate(model, loader, device):
     totals, lr, inter, charges, numbers, n_atoms = [], [], [], [], [], []
+    envelope_min = None
     t0 = time.perf_counter()
     for batch in loader:
         batch = batch.to(device)
         out = model(batch.to_dict(), compute_force=False)
+        if getattr(model, "lr_charge_envelope", None) is not None:
+            pos, ei = batch["positions"], batch["edge_index"]
+            lengths = torch.linalg.vector_norm(
+                pos[ei[1]] - pos[ei[0]] + batch["shifts"], dim=1, keepdim=True
+            )
+            w = model.envelope_factors(lengths, batch["node_attrs"], ei)
+            w_min = float(w.min())
+            envelope_min = w_min if envelope_min is None else min(envelope_min, w_min)
         totals.append(out["energy"].detach().cpu())
         lr.append(out["lr_energy"].detach().cpu())
         inter.append(out["interaction_energy"].detach().cpu())
@@ -83,6 +92,7 @@ def _evaluate(model, loader, device):
         torch.cat(numbers),
         torch.cat(n_atoms),
         elapsed,
+        envelope_min,
     )
 
 
@@ -100,7 +110,7 @@ def run(args: argparse.Namespace) -> dict:
         total_charge_key=args.total_charge_key,
         batch_size=args.batch_size,
     )
-    total, lr, inter, charges, numbers, n_atoms, elapsed = _evaluate(
+    total, lr, inter, charges, numbers, n_atoms, elapsed, envelope_min = _evaluate(
         model, loader, device
     )
 
@@ -133,6 +143,11 @@ def run(args: argparse.Namespace) -> dict:
             "count": int(qz.numel()),
         }
     report["charges_per_element"] = per_element
+    if envelope_min is not None:
+        report["charge_envelope"] = {
+            "bounds_r_cov": [float(v) for v in model.lr_charge_envelope],
+            "min_factor": envelope_min,
+        }
     bound = getattr(model, "charge_bound", "linear")
     if bound != "linear":
         q_s = float(model.lr_charge_bound_scale)
@@ -184,6 +199,17 @@ def _print(report: dict) -> None:
             f"{report['fraction_zero_charges']:.1%} of the charges are exactly zero"
         )
     print(f"  sign branch: {report['sign_branch']}")
+    if "charge_envelope" in report:
+        ce = report["charge_envelope"]
+        print(
+            f"  charge envelope {ce['bounds_r_cov']} r_cov: smallest factor on the data = "
+            f"{ce['min_factor']:.4f}"
+            + (
+                "  (WARNING < 1: the envelope acts inside this data; lower x_hi)"
+                if ce["min_factor"] < 1.0
+                else ""
+            )
+        )
     if "charge_bound" in report:
         cb = report["charge_bound"]
         print(

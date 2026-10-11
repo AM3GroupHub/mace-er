@@ -35,6 +35,8 @@ charge_net:
   charge_scale: 0.1          # 0.1 from scratch; 0.01 when adding charges to a trained model
   # neuron: [64, 64]         # mlp only
   # activation_function: silu
+  # bound: tanh              # output activation: linear (default) | tanh | asinh
+  # bound_scale: 3.0         # q_s in e
 reciprocal:
   alpha: 0.4                 # 1/A, or "auto" = round(2.4 / r_max, 2)
   method: pme                # pme | ewald | reference
@@ -59,6 +61,21 @@ allow_unsafe_alpha: false           # optional
 `charge_scale` multiplies the head's raw output; the charges then bypass
 MACE's scale/shift and E0. In multi-head training an `mlp` head's
 `neuron[-1]` must equal the energy readout's MLP width.
+
+`bound` puts an output activation on the raw charge (after `charge_scale`,
+before the projection onto the total charge): `tanh` gives
+`q = q_s·tanh(x/q_s)`, bounded by `q_s`; `asinh` gives `q = q_s·asinh(x/q_s)`,
+unbounded but logarithmic beyond `q_s`; both have slope 1 at zero, so inside
+the fitted range they are nearly the identity (tanh compresses by 4% at
+`q_s/3`). Why: on a geometry it never saw (two atoms pushed together) a
+linear head can return any charge, and the Coulomb energy of a large charge
+is an attractive hole that no short-range wall fills; `mace_lr_wall_scan`
+shows it as a diverging `|dE_lr|`. With `tanh` the erf-Coulomb energy of a
+contact pair is capped at `6.5 q_s²` eV (α = 0.4 Å⁻¹). `bound_scale: 3`
+covers screened charges up to trivalent ions; raise it for higher formal
+charges, knowing the cap grows as `q_s²`. The activation is part of the
+model (trained through, stored with it); `mace_lr_diagnose` reports
+`max|q| / q_s` and warns above 0.5.
 
 ### `reciprocal`: the sum
 

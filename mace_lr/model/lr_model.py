@@ -44,6 +44,7 @@ from mace.tools.scatter import scatter_sum
 from mace_lr.argcheck import LongRangeSettings
 from mace_lr.fitting.charge import (
     ChargeReadouts,
+    bound_charges,
     check_charge_filter,
     energy_mlp_width,
     filter_charges,
@@ -122,6 +123,15 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
             f"but this model was built with charge_scale="
             f"{module.lr_settings.charge_net.charge_scale}; the charge head's weights are only "
             "meaningful with the scale they were trained at."
+        )
+    scale = getattr(module, "lr_charge_bound_scale", None)
+    if scale is not None and _buffer_mismatch(
+        scale, module.lr_settings.charge_net.bound_scale
+    ):
+        raise ValueError(
+            f"the loaded state dict carries lr_charge_bound_scale={float(scale.item())} but "
+            f"this model was built with bound_scale={module.lr_settings.charge_net.bound_scale}; "
+            "the charge head was trained through that activation."
         )
     trained = module.lr_settings.charge_filter
     buffer = getattr(module, "lr_charge_filter", None)
@@ -214,6 +224,16 @@ class MACELR(ScaleShiftMACE):
                 cueq_config,
             )
         self.long_range_energy = settings.build_term()
+        #: Output activation of the charge head (``charge_net.bound``); the
+        #: scale is a buffer only when bounded, so linear models' state dicts
+        #: are unchanged and a bounded checkpoint refuses to load into a
+        #: linear model (and vice versa).
+        self.charge_bound: str = settings.charge_net.bound
+        if self.charge_bound != "linear":
+            self.register_buffer(
+                "lr_charge_bound_scale",
+                torch.tensor(settings.charge_net.bound_scale, dtype=dtype),
+            )
         if settings.charge_filter is not None:
             # Registered only when configured: a checkpoint trained with a
             # filter and one without then refuse to cross-load (missing /
@@ -305,15 +325,32 @@ class MACELR(ScaleShiftMACE):
 
         out = forward_graph(self, node_attrs, edge_index, vectors, head)
         n = node_attrs.shape[0]
-        out["charges_raw"] = (
+        out["charges_raw"] = self.raw_charges(
+            out["node_feats_list"],
+            out["node_heads"],
+            torch.arange(n, device=node_attrs.device),
+        )
+        return out
+
+    def raw_charges(
+        self,
+        node_feats_list: list[torch.Tensor],
+        node_heads: torch.Tensor,
+        num_atoms_arange: torch.Tensor,
+    ) -> torch.Tensor:
+        """The charge head's output per atom: ``charge_head_map`` applied, times
+        ``charge_scale``, through the output activation (``charge_net.bound``);
+        before the projection onto the total charge."""
+        x = (
             self.charge_readouts(
-                out["node_feats_list"],
-                _charge_heads(self, out["node_heads"]),
-                torch.arange(n, device=node_attrs.device),
+                node_feats_list, _charge_heads(self, node_heads), num_atoms_arange
             )
             * self.lr_q_prefactor
         )
-        return out
+        kind = getattr(self, "charge_bound", "linear")  # linear on old pickles
+        if kind == "linear":
+            return x
+        return bound_charges(x, kind, self.lr_charge_bound_scale)
 
     def long_range_energy_for(
         self, cell: Any, pbc: Any, settings: dict[str, Any] | None = None
@@ -353,7 +390,11 @@ class MACELR(ScaleShiftMACE):
         self._charge_filter_override = charge_filter
 
     def extra_repr(self) -> str:
-        return f"alpha={self.lr_settings.alpha}, charge_head={self.lr_settings.charge_net.type}"
+        bound = getattr(self, "charge_bound", "linear")
+        text = f"alpha={self.lr_settings.alpha}, charge_head={self.lr_settings.charge_net.type}"
+        if bound != "linear":
+            text += f", charge_bound={bound}({float(self.lr_charge_bound_scale):g} e)"
+        return text
 
     # ---------------------------------------------------------------- forward
     def forward(
@@ -425,14 +466,7 @@ class MACELR(ScaleShiftMACE):
         # ---- end of the ScaleShiftMACE part --------------------------------------
 
         # Latent charges: bypass scale_shift and E0, exact total-charge projection.
-        q_raw = (
-            self.charge_readouts(
-                node_feats_list,
-                _charge_heads(self, node_heads),
-                num_atoms_arange,
-            )
-            * self.lr_q_prefactor
-        )
+        q_raw = self.raw_charges(node_feats_list, node_heads, num_atoms_arange)
         total_charge = data.get("total_charge")
         if total_charge is None:
             total_charge = torch.zeros(

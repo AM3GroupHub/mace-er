@@ -45,8 +45,20 @@ def born_charges_reference(
     *,
     head: str | None = None,
     total_charge_key: str = "total_charge",
+    n_atoms: int | None = None,
+    rows_per_backward: int = 64,
 ) -> np.ndarray:
-    """``(N, 3, 3)`` raw Born tensors (``eps_inf = 1``, the model's own sign)."""
+    """``(N, 3, 3)`` raw Born tensors (``eps_inf = 1``, the model's own sign).
+
+    ``n_atoms`` restricts the result to the first atoms (a supercell built
+    with ``atoms.repeat`` lists the original cell first, so a model whose
+    receptive field exceeds half the cell is evaluated on a supercell and
+    read off its first image). ``rows_per_backward`` Jacobian rows are taken
+    in one batched backward (``is_grads_batched``); 1 falls back to a loop.
+    A batched backward holds ``rows`` copies of the graph's gradients at
+    once: on a large cell (thousands of atoms) lower ``rows_per_backward``
+    or use 1, or the backward can exhaust the GPU's memory.
+    """
     if not hasattr(model, "charge_readouts"):
         raise ValueError("Born charges need a MACELR (a model with a charge head)")
     device = next(model.parameters()).device
@@ -79,25 +91,64 @@ def born_charges_reference(
             )
         )
     ).to(device)
-    data = batch.to_dict()
-    positions = data["positions"].detach().clone().requires_grad_(True)
-    data["positions"] = positions
-    out = model(data, training=False, compute_force=False)
-    charges = out["charges"].detach()
-    raw = out["charges_raw"]
-    n = positions.shape[0]
-    # J[j, i, b] = d raw_j / d r_{i,b}
-    jac = torch.zeros((n, n, 3), dtype=positions.dtype, device=device)
-    for j in range(n):
-        (g,) = torch.autograd.grad(raw[j], positions, retain_graph=j < n - 1)
-        jac[j] = g
+    dtype = next(model.parameters()).dtype
+    data = {
+        k: v.to(dtype) if torch.is_tensor(v) and v.is_floating_point() else v
+        for k, v in batch.to_dict().items()
+    }
+    n = data["positions"].shape[0]
+    m = n if n_atoms is None else int(n_atoms)
+
+    def forward():
+        positions = data["positions"].detach().clone().requires_grad_(True)
+        out = model(
+            {**data, "positions": positions}, training=False, compute_force=False
+        )
+        return positions, out["charges"].detach(), out["charges_raw"]
+
+    # Two views of the Jacobian J[j, i, b] = d raw_j / d r_{i,b}: by_charge[i, j]
+    # for the first m charges and every position, by_position[j, i] for every
+    # charge and the first m positions. Rows come in batched backward passes
+    # where the model's compiled ops allow it, one at a time otherwise.
+    def jacobian(rows: int):
+        positions, charges, raw = forward()
+        device_, dtype_ = positions.device, positions.dtype
+        by_charge = torch.zeros((m, n, 3), dtype=dtype_, device=device_)
+        by_position = torch.zeros((n, m, 3), dtype=dtype_, device=device_)
+        eye = torch.eye(n, dtype=raw.dtype, device=device_)
+        for start in range(0, n, rows):
+            stop = min(start + rows, n)
+            last = stop == n
+            if rows == 1:
+                (g,) = torch.autograd.grad(raw[start], positions, retain_graph=not last)
+                g = g[None]
+            else:
+                (g,) = torch.autograd.grad(
+                    raw,
+                    positions,
+                    grad_outputs=eye[start:stop],
+                    retain_graph=not last,
+                    is_grads_batched=True,
+                )
+            by_position[start:stop] = g[:, :m]
+            if start < m:
+                by_charge[start : min(stop, m)] = g[: max(0, min(stop, m) - start)]
+        return positions, charges, by_charge, by_position
+
+    rows = max(1, int(rows_per_backward))
+    try:
+        positions, charges, by_charge, by_position = jacobian(rows)
+    except RuntimeError:
+        if rows == 1:
+            raise
+        positions, charges, by_charge, by_position = jacobian(1)
     pos = positions.detach()
-    delta = pos[None, :, :] - pos[:, None, :]  # d[i, j] = r_j - r_i
+    delta = pos[None, :, :] - pos[:m, None, :]  # d[i, j] = r_j - r_i, i < m
     if any(pbc):
         delta = _minimum_image(
             delta, torch.as_tensor(cell, dtype=pos.dtype, device=device), pbc
         )
-    pair = 0.5 * (jac + jac.transpose(0, 1))  # [i, j, b]: (J[i,j,b] + J[j,i,b]) / 2
+    pair = 0.5 * (by_charge + by_position.transpose(0, 1))  # [i, j, b]
     born = torch.einsum("ija,ijb->iab", delta, pair)
-    born = born + charges[:, None, None] * torch.eye(3, dtype=pos.dtype, device=device)
+    born = born + charges[:m, None, None] * torch.eye(3, dtype=pos.dtype, device=device)
     return born.detach().cpu().numpy()

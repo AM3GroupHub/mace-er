@@ -26,7 +26,7 @@ import warnings
 from dataclasses import MISSING, dataclass, field, fields
 from typing import Any
 
-from mace_lr.fitting.charge import check_charge_filter
+from mace_lr.fitting.charge import CHARGE_BOUNDS, check_charge_filter
 from mace_lr.lr.term import build_long_range_energy
 
 #: erfc(alpha * r_max) above this is a warning: the network is handed a tail.
@@ -114,12 +114,31 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
     neuron: list[int] = field(default_factory=lambda: [64, 64])
     #: ``type: mlp`` only.
     activation_function: str = "silu"
+    #: Output activation on the raw charge (after ``charge_scale``):
+    #: ``linear`` (the head's output as it is), ``tanh`` (``q_s tanh(x/q_s)``,
+    #: bounded by ``bound_scale``) or ``asinh`` (``q_s asinh(x/q_s)``,
+    #: logarithmic growth). A head extrapolating to an unseen geometry can
+    #: otherwise return any charge, and the Coulomb energy of a large charge
+    #: is an attractive hole no short-range wall fills.
+    bound: str = "linear"
+    #: ``q_s`` in e. 3 e covers screened charges up to trivalent ions and
+    #: caps the erf-Coulomb energy of a contact pair at ``6.5 q_s^2`` eV
+    #: (alpha 0.4), well below the short-range walls.
+    bound_scale: float = 3.0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> ChargeNetSettings:
         data = dict(data or {})
         unknown = sorted(
-            set(data) - {"type", "charge_scale", "neuron", "activation_function"}
+            set(data)
+            - {
+                "type",
+                "charge_scale",
+                "neuron",
+                "activation_function",
+                "bound",
+                "bound_scale",
+            }
         )
         if unknown:
             raise ValueError(f"unknown charge_net keys: {unknown}")
@@ -128,6 +147,16 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
             raise ValueError(
                 f"charge_net.type must be one of {CHARGE_NET_TYPES}, got {settings.type!r}"
             )
+        if settings.bound not in CHARGE_BOUNDS:
+            raise ValueError(
+                f"charge_net.bound must be one of {CHARGE_BOUNDS}, got {settings.bound!r}"
+            )
+        q_s = float(settings.bound_scale)
+        if not math.isfinite(q_s) or q_s <= 0.0:
+            raise ValueError(
+                f"charge_net.bound_scale must be a positive finite number (e), got {settings.bound_scale}"
+            )
+        settings.bound_scale = q_s
         scale = float(settings.charge_scale)
         if not math.isfinite(scale) or scale == 0.0:
             raise ValueError(
@@ -147,6 +176,9 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
         if self.type == "mlp":
             data["neuron"] = list(self.neuron)
             data["activation_function"] = self.activation_function
+        if self.bound != "linear":
+            data["bound"] = self.bound
+            data["bound_scale"] = self.bound_scale
         return data
 
 

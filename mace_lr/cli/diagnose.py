@@ -133,6 +133,14 @@ def run(args: argparse.Namespace) -> dict:
             "count": int(qz.numel()),
         }
     report["charges_per_element"] = per_element
+    bound = getattr(model, "charge_bound", "linear")
+    if bound != "linear":
+        q_s = float(model.lr_charge_bound_scale)
+        report["charge_bound"] = {
+            "kind": bound,
+            "scale_e": q_s,
+            "max_abs_q_over_scale": float(charges.abs().max()) / q_s,
+        }
 
     if args.check_mesh:
         if model.lr_settings.reciprocal.get("method") != "pme":
@@ -176,6 +184,17 @@ def _print(report: dict) -> None:
             f"{report['fraction_zero_charges']:.1%} of the charges are exactly zero"
         )
     print(f"  sign branch: {report['sign_branch']}")
+    if "charge_bound" in report:
+        cb = report["charge_bound"]
+        print(
+            f"  charge bound {cb['kind']} q_s {cb['scale_e']:g} e: max|q| / q_s = "
+            f"{cb['max_abs_q_over_scale']:.2f}"
+            + (
+                "  (WARNING > 0.5: the bound is tight for this data)"
+                if cb["max_abs_q_over_scale"] > 0.5
+                else ""
+            )
+        )
     for sym, stats in report["charges_per_element"].items():
         print(
             f"    {sym:>2s}: mean q {stats['mean_q']:+.4f}  std {stats['std_q']:.4f}  mean|q| {stats['mean_abs_q']:.4f}  (n={stats['count']})"

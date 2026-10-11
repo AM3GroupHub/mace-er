@@ -243,8 +243,8 @@ class ChargeReadouts(torch.nn.ModuleList):
         return total
 
 
-#: Output activations of the charge head (``charge_net.bound``).
-CHARGE_BOUNDS = ("linear", "tanh", "asinh")
+#: Default short-contact envelope, in covalent-radius sums (``charge_net.envelope``).
+DEFAULT_CHARGE_ENVELOPE = (0.5, 0.8)
 
 
 def charge_envelope(
@@ -280,22 +280,6 @@ def charge_envelope(
         0, receiver, log_s
     )
     return torch.exp(log_w)
-
-
-def bound_charges(x: torch.Tensor, kind: str, scale: Any) -> torch.Tensor:
-    """``x`` (raw charges after ``charge_scale``) through the head's output activation.
-
-    ``tanh``: ``q_s tanh(x/q_s)``, |q| < q_s, slope 1 at 0 (4% compression at
-    q_s/3). ``asinh``: ``q_s asinh(x/q_s)``, unbounded but logarithmic beyond
-    q_s, slope 1 at 0. ``linear``: ``x``. ``scale`` may be a 0-d tensor.
-    """
-    if kind == "linear":
-        return x
-    if kind == "tanh":
-        return scale * torch.tanh(x / scale)
-    if kind == "asinh":
-        return scale * torch.asinh(x / scale)
-    raise ValueError(f"unknown charge bound {kind!r}; choose from {CHARGE_BOUNDS}")
 
 
 def energy_mlp_width(readouts: torch.nn.ModuleList, num_heads: int) -> int | None:

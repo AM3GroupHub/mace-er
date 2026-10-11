@@ -148,14 +148,6 @@ def run(args: argparse.Namespace) -> dict:
             "bounds_r_cov": [float(v) for v in model.lr_charge_envelope],
             "min_factor": envelope_min,
         }
-    bound = getattr(model, "charge_bound", "linear")
-    if bound != "linear":
-        q_s = float(model.lr_charge_bound_scale)
-        report["charge_bound"] = {
-            "kind": bound,
-            "scale_e": q_s,
-            "max_abs_q_over_scale": float(charges.abs().max()) / q_s,
-        }
 
     if args.check_mesh:
         if model.lr_settings.reciprocal.get("method") != "pme":
@@ -207,17 +199,6 @@ def _print(report: dict) -> None:
             + (
                 "  (WARNING < 1: the envelope acts inside this data; lower x_hi)"
                 if ce["min_factor"] < 1.0
-                else ""
-            )
-        )
-    if "charge_bound" in report:
-        cb = report["charge_bound"]
-        print(
-            f"  charge bound {cb['kind']} q_s {cb['scale_e']:g} e: max|q| / q_s = "
-            f"{cb['max_abs_q_over_scale']:.2f}"
-            + (
-                "  (WARNING > 0.5: the bound is tight for this data)"
-                if cb["max_abs_q_over_scale"] > 0.5
                 else ""
             )
         )

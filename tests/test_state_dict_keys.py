@@ -20,13 +20,13 @@ def _added_keys(model, heads):
     return sorted(set(model.state_dict()) - set(plain))
 
 
-def test_added_keys_are_exactly_the_charge_head_and_two_buffers():
+def test_added_keys_are_exactly_the_charge_head_and_four_buffers():
     for heads in (("Default",), ("pt_head", "Default")):
         model = make_model(heads=heads)
         added = _added_keys(model, heads)
         expected = sorted(
             [f"charge_readouts.{k}" for k in model.charge_readouts.state_dict()]
-            + ["lr_alpha", "lr_q_prefactor"]
+            + ["lr_alpha", "lr_q_prefactor", "lr_charge_envelope", "lr_covalent_radii"]
         )
         assert added == expected
         assert "lr_head_enabled" not in model.state_dict()  # derived, non-persistent
@@ -38,9 +38,11 @@ def test_added_keys_avoid_remove_pt_head_substrings():
         if "readouts" in key:
             continue
         assert not any(bad in key for bad in FORBIDDEN), key
-        assert (
-            model.state_dict()[key].dim() == 0
-        )  # 0-d buffers survive param[h:h+1]? no -- they never see it
+        # keys outside the substrings are copied whole, whatever their shape
+        # (the envelope window and the covalent-radii table are vectors)
+        if key in ("lr_charge_envelope", "lr_covalent_radii"):
+            continue
+        assert model.state_dict()[key].dim() == 0, key
 
 
 def test_readouts_keys_have_the_per_head_layout():

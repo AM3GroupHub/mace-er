@@ -26,7 +26,7 @@ import warnings
 from dataclasses import MISSING, dataclass, field, fields
 from typing import Any
 
-from mace_lr.fitting.charge import CHARGE_BOUNDS, check_charge_filter
+from mace_lr.fitting.charge import DEFAULT_CHARGE_ENVELOPE, check_charge_filter
 from mace_lr.lr.term import build_long_range_energy
 
 #: erfc(alpha * r_max) above this is a warning: the network is handed a tail.
@@ -114,22 +114,20 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
     neuron: list[int] = field(default_factory=lambda: [64, 64])
     #: ``type: mlp`` only.
     activation_function: str = "silu"
-    #: Output activation on the raw charge (after ``charge_scale``):
-    #: ``linear`` (the head's output as it is), ``tanh`` (``q_s tanh(x/q_s)``,
-    #: bounded by ``bound_scale``) or ``asinh`` (``q_s asinh(x/q_s)``,
-    #: logarithmic growth). A head extrapolating to an unseen geometry can
-    #: otherwise return any charge, and the Coulomb energy of a large charge
-    #: is an attractive hole no short-range wall fills.
-    bound: str = "linear"
-    #: ``q_s`` in e. 3 e covers screened charges up to trivalent ions and
-    #: caps the erf-Coulomb energy of a contact pair at ``6.5 q_s^2`` eV
-    #: (alpha 0.4), well below the short-range walls.
-    bound_scale: float = 3.0
     #: ``[x_lo, x_hi]``: switch an atom's charge off when a neighbour comes
     #: closer than ``x_lo`` covalent-radius sums, untouched beyond ``x_hi``
     #: (``mace_lr.fitting.charge.charge_envelope``). Bonded pairs sit near
-    #: ``x = 1``; keep ``x_hi`` below the shortest fitted contact. None = off.
-    envelope: list[float] | None = None
+    #: ``x = 1``; keep ``x_hi`` below the shortest fitted contact. ``null``
+    #: switches it off (for comparisons only).
+    envelope: list[float] | None = field(
+        default_factory=lambda: list(DEFAULT_CHARGE_ENVELOPE)
+    )
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # A model saved before the envelope existed has none: keep it that way
+        # (its buffers are absent too), rather than claiming the default.
+        state.setdefault("envelope", None)
+        super().__setstate__(state)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> ChargeNetSettings:
@@ -141,8 +139,6 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
                 "charge_scale",
                 "neuron",
                 "activation_function",
-                "bound",
-                "bound_scale",
                 "envelope",
             }
         )
@@ -153,16 +149,6 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
             raise ValueError(
                 f"charge_net.type must be one of {CHARGE_NET_TYPES}, got {settings.type!r}"
             )
-        if settings.bound not in CHARGE_BOUNDS:
-            raise ValueError(
-                f"charge_net.bound must be one of {CHARGE_BOUNDS}, got {settings.bound!r}"
-            )
-        q_s = float(settings.bound_scale)
-        if not math.isfinite(q_s) or q_s <= 0.0:
-            raise ValueError(
-                f"charge_net.bound_scale must be a positive finite number (e), got {settings.bound_scale}"
-            )
-        settings.bound_scale = q_s
         if settings.envelope is not None:
             try:
                 lo, hi = (float(v) for v in settings.envelope)
@@ -194,11 +180,7 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
         if self.type == "mlp":
             data["neuron"] = list(self.neuron)
             data["activation_function"] = self.activation_function
-        if self.bound != "linear":
-            data["bound"] = self.bound
-            data["bound_scale"] = self.bound_scale
-        if self.envelope is not None:
-            data["envelope"] = list(self.envelope)
+        data["envelope"] = None if self.envelope is None else list(self.envelope)
         return data
 
 

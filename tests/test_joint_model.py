@@ -82,7 +82,7 @@ class TestDecomposition:
         unexpected = set(result.unexpected_keys)
         assert unexpected == {
             k for k in model.state_dict() if k.startswith("charge_readouts.")
-        } | {"lr_alpha", "lr_q_prefactor"}
+        } | {"lr_alpha", "lr_q_prefactor", "lr_charge_envelope", "lr_covalent_radii"}
         data = to_batch([water_box(4, 6.0, 0), rocksalt()], device=device)
         ours = model(data, compute_force=True, compute_stress=True)
         theirs = plain(data, compute_force=True, compute_stress=True)

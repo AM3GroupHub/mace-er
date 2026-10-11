@@ -22,7 +22,7 @@ from tests.model_utils import (
 
 def lr(envelope=(0.5, 0.8), charge_scale=0.1, **charge_net):
     return {
-        "charge_net": {"type": "mlp", "neuron": [16], "charge_scale": charge_scale, "envelope": list(envelope), **charge_net},
+        "charge_net": {"type": "mlp", "neuron": [16], "charge_scale": charge_scale, "envelope": None if envelope is None else list(envelope), **charge_net},
         "reciprocal": dict(REFERENCE_LR["reciprocal"]),
     }  # fmt: skip
 
@@ -45,10 +45,13 @@ def compress(atoms, r, which=0):
 
 
 def test_settings_round_trip_and_validation():
-    s = ChargeNetSettings.from_dict({"type": "mlp", "neuron": [16], "envelope": [0.5, 0.8]})
-    assert s.envelope == [0.5, 0.8]
-    assert s.to_dict()["envelope"] == [0.5, 0.8]
-    assert "envelope" not in ChargeNetSettings.from_dict({}).to_dict()
+    assert ChargeNetSettings.from_dict({}).envelope == [0.5, 0.8]  # the default
+    s = ChargeNetSettings.from_dict({"type": "mlp", "neuron": [16], "envelope": [0.6, 0.9]})
+    assert s.envelope == [0.6, 0.9]
+    assert s.to_dict()["envelope"] == [0.6, 0.9]
+    off = ChargeNetSettings.from_dict({"envelope": None})
+    assert off.envelope is None and off.to_dict()["envelope"] is None
+    assert ChargeNetSettings.from_dict(off.to_dict()).envelope is None
     for bad in ([0.8, 0.5], [0.5], [-0.1, 0.5], "0.5,0.8", [0.5, float("nan")]):
         with pytest.raises(ValueError, match="envelope"):
             ChargeNetSettings.from_dict({"envelope": bad})
@@ -92,13 +95,7 @@ def test_envelope_function_limits_and_smoothness():
 
 def test_envelope_is_identity_on_fitted_geometries_and_kills_contacts(device):
     model = make_model(lr_arguments=lr(), device=device)
-    plain = make_model(
-        lr_arguments={
-            "charge_net": {"type": "mlp", "neuron": [16], "charge_scale": 0.1},
-            "reciprocal": dict(REFERENCE_LR["reciprocal"]),
-        },
-        device=device,
-    )
+    plain = make_model(lr_arguments=lr(envelope=None), device=device)
     plain.load_state_dict({k: v for k, v in model.state_dict().items() if not k.startswith("lr_charge_envelope") and k != "lr_covalent_radii"})
     atoms = water_box(4, 6.0, 0)
     data = to_batch([atoms], device=device)
@@ -139,19 +136,11 @@ def test_forces_are_the_gradient_inside_the_switch(device):
     assert float((out["forces"] - fd).abs().max()) < 2e-6
 
 
-def test_envelope_with_bound(device):
-    model = make_model(lr_arguments=lr(charge_scale=50.0, bound="tanh", bound_scale=1.0), device=device)
-    squeezed, o, h = compress(water_box(4, 6.0, 0), 0.4)
-    out = model(to_batch([squeezed], device=device), compute_force=True)
-    raw = out["charges_raw"]
-    assert float(raw.abs().max()) < 1.0 and float(raw[[o, h]].abs().max()) < 1e-100
-
-
 def test_state_dict_and_config_round_trip(device, tmp_path):
     model = make_model(lr_arguments=lr(), device=device)
     sd = model.state_dict()
     assert "lr_charge_envelope" in sd and "lr_covalent_radii" in sd
-    assert "lr_charge_envelope" not in make_model(device=device).state_dict()
+    assert "lr_charge_envelope" not in make_model(lr_arguments=lr(envelope=None), device=device).state_dict()
     config = scripts_utils.extract_config_mace_model(model)
     assert config["lr_arguments"]["charge_net"]["envelope"] == [0.5, 0.8]
     twin = MACELR(**config).to(device)
@@ -162,17 +151,27 @@ def test_state_dict_and_config_round_trip(device, tmp_path):
     with pytest.raises(ValueError, match="envelope"):
         other.load_state_dict(sd)
     with pytest.raises(RuntimeError):  # an unexpected buffer for a model without an envelope
-        make_model(device=device).load_state_dict(sd)
+        make_model(lr_arguments=lr(envelope=None), device=device).load_state_dict(sd)
     assert "charge_envelope=[0.5, 0.8]" in model.extra_repr()
     path = tmp_path / "env.model"
     torch.save(model, path)
     loaded = load_model(str(path), device=device)
     assert torch.allclose(loaded(data)["charges"], model(data)["charges"], atol=1e-12)
     # a model pickled before the envelope existed behaves as if none is set
-    old = make_model(device=device)
+    old = make_model(lr_arguments=lr(envelope=None), device=device)
     del old.charge_envelope
     assert old.envelope_factors(*edges_of(data)) is None
     assert torch.isfinite(old(data)["energy"]).all()
+    # and its settings keep saying so after a round trip through pickle
+    import pickle
+
+    settings = pickle.loads(pickle.dumps(old.lr_settings.charge_net))
+    assert settings.envelope is None
+    state = dict(settings.__dict__)
+    del state["envelope"]
+    older = ChargeNetSettings.__new__(ChargeNetSettings)
+    older.__setstate__(state)
+    assert older.envelope is None
 
 
 def test_engine_matches_the_batched_model_with_an_envelope():

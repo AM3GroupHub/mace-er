@@ -45,7 +45,6 @@ from mace.tools.scatter import scatter_sum
 from mace_lr.argcheck import LongRangeSettings
 from mace_lr.fitting.charge import (
     ChargeReadouts,
-    bound_charges,
     charge_envelope,
     check_charge_filter,
     energy_mlp_width,
@@ -135,15 +134,6 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
                 f"model was built with envelope={list(trained_envelope)}; the charge head was "
                 "trained through that envelope."
             )
-    scale = getattr(module, "lr_charge_bound_scale", None)
-    if scale is not None and _buffer_mismatch(
-        scale, module.lr_settings.charge_net.bound_scale
-    ):
-        raise ValueError(
-            f"the loaded state dict carries lr_charge_bound_scale={float(scale.item())} but "
-            f"this model was built with bound_scale={module.lr_settings.charge_net.bound_scale}; "
-            "the charge head was trained through that activation."
-        )
     trained = module.lr_settings.charge_filter
     buffer = getattr(module, "lr_charge_filter", None)
     if trained is not None and buffer is not None:
@@ -235,18 +225,10 @@ class MACELR(ScaleShiftMACE):
                 cueq_config,
             )
         self.long_range_energy = settings.build_term()
-        #: Output activation of the charge head (``charge_net.bound``); the
-        #: scale is a buffer only when bounded, so linear models' state dicts
-        #: are unchanged and a bounded checkpoint refuses to load into a
-        #: linear model (and vice versa).
-        self.charge_bound: str = settings.charge_net.bound
-        if self.charge_bound != "linear":
-            self.register_buffer(
-                "lr_charge_bound_scale",
-                torch.tensor(settings.charge_net.bound_scale, dtype=dtype),
-            )
-        #: Short-contact envelope on the charges (``charge_net.envelope``):
-        #: buffers only when configured, as for the bound.
+        #: Short-contact envelope on the charges (``charge_net.envelope``, on
+        #: by default): buffers only when configured, so a model with an
+        #: envelope and one without refuse to cross-load, and the post-load
+        #: hook refuses a changed window.
         self.charge_envelope: list[float] | None = settings.charge_net.envelope
         if self.charge_envelope is not None:
             self.register_buffer(
@@ -389,9 +371,8 @@ class MACELR(ScaleShiftMACE):
     ) -> torch.Tensor:
         """The charge head's output per atom: ``charge_head_map`` applied, times
         ``charge_scale``, times the short-contact envelope (``edges`` =
-        ``(lengths, node_attrs, edge_index)``, required when one is configured),
-        through the output activation (``charge_net.bound``); before the
-        projection onto the total charge."""
+        ``(lengths, node_attrs, edge_index)``, required when one is configured);
+        before the projection onto the total charge."""
         x = (
             self.charge_readouts(
                 node_feats_list, _charge_heads(self, node_heads), num_atoms_arange
@@ -402,10 +383,7 @@ class MACELR(ScaleShiftMACE):
             if edges is None:
                 raise ValueError("this model has a charge envelope: raw_charges needs edges")
             x = x * self.envelope_factors(*edges)
-        kind = getattr(self, "charge_bound", "linear")  # linear on old pickles
-        if kind == "linear":
-            return x
-        return bound_charges(x, kind, self.lr_charge_bound_scale)
+        return x
 
     def long_range_energy_for(
         self, cell: Any, pbc: Any, settings: dict[str, Any] | None = None
@@ -445,10 +423,7 @@ class MACELR(ScaleShiftMACE):
         self._charge_filter_override = charge_filter
 
     def extra_repr(self) -> str:
-        bound = getattr(self, "charge_bound", "linear")
         text = f"alpha={self.lr_settings.alpha}, charge_head={self.lr_settings.charge_net.type}"
-        if bound != "linear":
-            text += f", charge_bound={bound}({float(self.lr_charge_bound_scale):g} e)"
         envelope = getattr(self, "lr_charge_envelope", None)
         if envelope is not None:
             text += f", charge_envelope={[round(float(v), 3) for v in envelope]} r_cov"

@@ -35,9 +35,7 @@ charge_net:
   charge_scale: 0.1          # 0.1 from scratch; 0.01 when adding charges to a trained model
   # neuron: [64, 64]         # mlp only
   # activation_function: silu
-  # envelope: [0.5, 0.8]     # charges switched off at short contacts (covalent-radius sums)
-  # bound: tanh              # output activation: linear (default) | tanh | asinh
-  # bound_scale: 3.0         # q_s in e
+  # envelope: [0.5, 0.8]     # default; charges switched off at short contacts (covalent-radius sums)
 reciprocal:
   alpha: 0.4                 # 1/A, or "auto" = round(2.4 / r_max, 2)
   method: pme                # pme | ewald | reference
@@ -63,41 +61,31 @@ allow_unsafe_alpha: false           # optional
 MACE's scale/shift and E0. In multi-head training an `mlp` head's
 `neuron[-1]` must equal the energy readout's MLP width.
 
-Two guards keep the charges finite on geometries the head never saw. Why
-they are needed: MACE's radial basis is bounded at short distance, but the
-node features both readouts see are not (a product basis of correlation 3
-on a never-seen radial pattern grows by orders of magnitude), so on two
-atoms pushed together the charge head can return any value, and the
-Coulomb energy of a large charge is an attractive hole no short-range wall
-fills. `mace_lr_wall_scan` shows it as a diverging `|dE_lr|`. In water the
-runaway starts when an O–H contact falls below 0.62 covalent-radius sums
-(0.6 Å), far below the fitted range.
+`envelope: [x_lo, x_hi]` (default `[0.5, 0.8]`) switches an atom's charge
+off at short contacts. Why: MACE's radial basis is bounded at short
+distance, but the node features both readouts see are not (a product basis
+of correlation 3 on a never-seen radial pattern grows by orders of
+magnitude), so on two atoms pushed together the charge head can return any
+value, and the Coulomb energy of a large charge is an attractive hole no
+short-range wall fills; `mace_lr_wall_scan` shows it as a diverging
+`|dE_lr|`. In water the runaway starts when an O–H contact falls below 0.62
+covalent-radius sums (0.6 Å), far below the fitted range.
 
-`envelope: [x_lo, x_hi]` (recommended) switches an atom's charge off at
-short contacts: for every edge `x = r_ij / (R_i + R_j)` with `R` the
-covalent radii (the contact scale ZBL and the Agnesi transform use), a
-smooth step is 0 below `x_lo` and 1 above `x_hi`, and the atom's raw
-charge is multiplied by the product over its edges. Bonded pairs sit near
-`x = 1`, so with `x_hi` below the shortest fitted contact nothing in the
-data range changes (the factor is exactly 1 there) and the fitted
-accuracy is untouched; below `x_lo` the charge is exactly zero and ZBL
-alone decides. It is the short-distance counterpart of the polynomial
-cutoff at `r_max`. `[0.5, 0.8]` suits water (fitted O–H down to 0.9 sums);
-`[0.4, 0.7]` lets the runaway through. The projection onto the total
-charge runs afterwards, so conservation stays exact.
-
-`bound` puts an output activation on the raw charge (after `charge_scale`
-and the envelope, before the projection): `tanh` gives `q = q_s·tanh(x/q_s)`,
-bounded by `q_s`; `asinh` gives `q = q_s·asinh(x/q_s)`, unbounded but
-logarithmic beyond `q_s`; both have slope 1 at zero, so inside the fitted
-range they are nearly the identity (tanh compresses by 4% at `q_s/3`).
-With `tanh` the erf-Coulomb energy of a contact pair is capped at
-`6.5 q_s²` eV (α = 0.4 Å⁻¹). It caps a runaway that has no close contact
-behind it, which the envelope cannot see; it also caps legitimate large
-charges, so prefer the envelope and add a bound only with a `q_s` above
-every charge the system can carry. Both guards are part of the model
-(trained through, stored with it); `mace_lr_diagnose` reports the smallest
-envelope factor on the data and `max|q| / q_s`.
+For every edge `x = r_ij / (R_i + R_j)` with `R` the covalent radii (the
+contact scale ZBL and the Agnesi transform use), a smooth step is 0 below
+`x_lo` and 1 above `x_hi`, and the atom's raw charge is multiplied by the
+product over its edges. Bonded pairs sit near `x = 1`, so with `x_hi` below
+the shortest fitted contact nothing in the data range changes (the factor
+is exactly 1 there) and the fitted accuracy is untouched; below `x_lo` the
+charge is exactly zero and ZBL alone decides. It is the short-distance
+counterpart of the polynomial cutoff at `r_max`. `[0.5, 0.8]` suits water
+(fitted O–H down to 0.9 sums); `[0.4, 0.7]` lets the runaway through. The
+projection onto the total charge runs afterwards, so conservation stays
+exact. The envelope is part of the model (trained through, stored with it,
+a changed window is refused on restart); `mace_lr_diagnose` reports the
+smallest factor on the data, which should be 1. `envelope: null` switches
+it off, for comparisons only. Models saved before the envelope existed
+have none.
 
 ### `reciprocal`: the sum
 

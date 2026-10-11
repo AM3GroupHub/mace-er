@@ -64,6 +64,9 @@ Reports:
 - `lr_share_total = |mean E_lr| / |mean E_total|` and
   `lr_share_inter = |Σ E_lr| / |Σ E_inter|`;
 - latent charges per element (mean, spread) and the sign branch;
+- the smallest short-contact envelope factor on the data (should be 1: a
+  smaller value means the window reaches into the fitted contacts, see
+  `charge_net.envelope` in [training.md](training.md));
 - the α safety margin `erfc(α r_max)`;
 - the fraction of charges switched off by a charge filter;
 - time per frame;

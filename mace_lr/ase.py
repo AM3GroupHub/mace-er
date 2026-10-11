@@ -218,6 +218,43 @@ class LongRangeCalculator(MACECalculator):
             self.results.pop("stress_var", None)
             self.results.pop("stress_comm", None)
 
+    def get_hessian(self, atoms=None):
+        """``[3N, N, 3]`` Hessian (eV/A^2, MACE's layout; ``hessian_matrix`` gives the matrix).
+
+        Also fills ``results["hessian_short_range"]`` / ``["hessian_long_range"]``.
+        A committee returns a list, as MACE does. Costs ``3N`` backward passes
+        for the long-range part (see ``mace_lr.model.hessian``).
+        """
+        if atoms is None and self.atoms is None:
+            raise ValueError("atoms not set")
+        if atoms is None:
+            atoms = self.atoms
+        self.info_keys["total_charge"] = (
+            self._total_charge_key or resolve_total_charge_key(atoms.info)
+        )
+        self._check_pbc(atoms)
+        self._freeze_mesh(atoms)
+        batch = self._atoms_to_batch(atoms)
+        outs = [
+            model(
+                self._clone_batch(batch).to_dict(),
+                compute_hessian=True,
+                compute_stress=False,
+                training=False,
+            )
+            for model in self.models
+        ]
+        scale = self.energy_units_to_eV / self.length_units_to_A**2
+        parts = {}
+        for key in ("hessian", "hessian_short_range", "hessian_long_range"):
+            values = [
+                None if o.get(key) is None else o[key].detach().cpu().numpy() * scale
+                for o in outs
+            ]
+            parts[key] = values[0] if self.num_models == 1 else values
+        self.results.update(parts)
+        return parts["hessian"]
+
     def set_long_range(self, **runtime: Any) -> None:
         """Swap runtime reciprocal settings on every MACELR model (see :meth:`MACELR.set_long_range`)."""
         for model in self.long_range_models:

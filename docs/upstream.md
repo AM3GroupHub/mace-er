@@ -101,4 +101,10 @@ relative off finite differences, while the reverse order used in training
 `ewald_reciprocal_space` double backward is wrong for a non-uniform per-atom
 cotangent (40 % error) while per-system cotangents are exact; a shuffled
 (non-contiguous) `batch_idx` is silently wrong for Ewald; a zero cell returns
-NaN silently.
+NaN silently; no `torch.vmap` batching rules are registered for any
+`nvalchemiops::*` op, and on CUDA `torch.vmap` over Hessian rows of the
+long-range energy fails inside TorchScript once the scripted e3nn blocks have
+been profiled ("Cannot access data pointer of Tensor that doesn't have
+storage"), so `mace_lr.model.hessian` takes the long-range Hessian one row
+at a time (every op on that path has a registered double backward; third
+derivatives do not exist).

@@ -235,23 +235,29 @@ class LongRangeCalculator(MACECalculator):
         self._check_pbc(atoms)
         self._freeze_mesh(atoms)
         batch = self._atoms_to_batch(atoms)
-        outs = [
-            model(
+        scale = self.energy_units_to_eV / self.length_units_to_A**2
+        parts = {
+            key: [] for key in ("hessian", "hessian_short_range", "hessian_long_range")
+        }
+        for model in self.models:
+            out = model(
                 self._clone_batch(batch).to_dict(),
                 compute_hessian=True,
+                compute_force=not isinstance(model, MACELR),
                 compute_stress=False,
                 training=False,
             )
-            for model in self.models
-        ]
-        scale = self.energy_units_to_eV / self.length_units_to_A**2
-        parts = {}
-        for key in ("hessian", "hessian_short_range", "hessian_long_range"):
-            values = [
-                None if o.get(key) is None else o[key].detach().cpu().numpy() * scale
-                for o in outs
-            ]
-            parts[key] = values[0] if self.num_models == 1 else values
+            for key, values in parts.items():
+                value = out.get(key)
+                values.append(
+                    None if value is None else value.detach().cpu().numpy() * scale
+                )
+            del out  # release each committee member's graph before evaluating the next
+        if self.num_models == 1:
+            parts = {key: values[0] for key, values in parts.items()}
+        if self.check_state(atoms):
+            self.results = {}
+        self.atoms = atoms.copy()
         self.results.update(parts)
         return parts["hessian"]
 

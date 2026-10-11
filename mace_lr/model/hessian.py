@@ -35,7 +35,9 @@ def hessian_rows(forces: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
     is created in the default dtype.
     """
     flat = forces.reshape(-1)
-    rows = []
+    hessian = positions.new_zeros((flat.numel(), *positions.shape))
+    if not flat.requires_grad:
+        return hessian
     last = flat.shape[0] - 1
     for i in range(flat.shape[0]):
         (row,) = torch.autograd.grad(
@@ -45,10 +47,9 @@ def hessian_rows(forces: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
             create_graph=False,
             allow_unused=True,
         )
-        rows.append(
-            torch.zeros_like(positions) if row is None else row.detach()
-        )
-    return torch.stack(rows)
+        if row is not None:
+            hessian[i] = row.detach()
+    return hessian
 
 
 def lr_hessians(
@@ -61,13 +62,22 @@ def lr_hessians(
     long-range part never takes nvalchemiops' per-atom Ewald double backward
     (wrong upstream for a non-uniform cotangent; see tests/test_lr_term.py).
     """
-    f_sr = -torch.autograd.grad(
-        energy_sr.sum(), positions, create_graph=True, retain_graph=True
-    )[0]
-    f_lr = -torch.autograd.grad(
-        energy_lr.sum(), positions, create_graph=True, retain_graph=True
-    )[0]
-    h_sr = compute_hessians_vmap(f_sr, positions)
+    forces = []
+    for energy in (energy_sr, energy_lr):
+        gradient = None
+        if energy.requires_grad:
+            (gradient,) = torch.autograd.grad(
+                energy.sum(),
+                positions,
+                create_graph=True,
+                retain_graph=True,
+                allow_unused=True,
+            )
+        forces.append(torch.zeros_like(positions) if gradient is None else -gradient)
+    f_sr, f_lr = forces
+    # MACE's vectorised helper requires a position-dependent force graph,
+    # including for constant forces and position-independent energies.
+    h_sr = compute_hessians_vmap(f_sr + positions * 0.0, positions)
     h_lr = hessian_rows(f_lr, positions)
     return h_sr.to(positions.dtype), h_lr
 

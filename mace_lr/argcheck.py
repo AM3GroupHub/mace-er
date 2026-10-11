@@ -118,7 +118,7 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
     #: closer than ``x_lo`` covalent-radius sums, untouched beyond ``x_hi``
     #: (``mace_lr.fitting.charge.charge_envelope``). Bonded pairs sit near
     #: ``x = 1``; keep ``x_hi`` below the shortest fitted contact. ``null``
-    #: switches it off (for comparisons only).
+    #: switches it off.
     envelope: list[float] | None = field(
         default_factory=lambda: list(DEFAULT_CHARGE_ENVELOPE)
     )

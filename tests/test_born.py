@@ -313,3 +313,57 @@ def test_explicit_jacobian_born_for_two_layers():
     small = _atoms_of(two, coord, atype, np.eye(3) * 20.0)  # 2 x 12 A > 20 A
     with pytest.raises(ValueError, match="supercell"):
         born_charges_reference(two, small)
+
+
+def test_reference_born_chunked_subset_and_validation(model):
+    from mace_lr.model.born import born_charges_reference
+
+    coord, atype, cell = cluster()
+    atoms = _atoms_of(model, coord, atype, cell)
+    full = born_charges_reference(model, atoms, rows_per_backward=1)
+    subset = born_charges_reference(model, atoms, n_atoms=5, rows_per_backward=4)
+    np.testing.assert_allclose(subset, full[:5], atol=1e-10)
+    for invalid in (0, len(atoms) + 1):
+        with pytest.raises(ValueError, match="n_atoms"):
+            born_charges_reference(model, atoms, n_atoms=invalid)
+    with pytest.raises(ValueError, match="rows_per_backward"):
+        born_charges_reference(model, atoms, rows_per_backward=0)
+
+
+def test_reference_born_does_not_retry_unrelated_errors(model, monkeypatch):
+    from mace_lr.model.born import born_charges_reference
+
+    coord, atype, cell = cluster()
+    atoms = _atoms_of(model, coord, atype, cell)
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(kwargs)
+        raise RuntimeError("unrelated backward failure")
+
+    monkeypatch.setattr(torch.autograd, "grad", fail)
+    with pytest.raises(RuntimeError, match="unrelated backward failure"):
+        born_charges_reference(model, atoms, rows_per_backward=4)
+    assert len(calls) == 1
+
+
+def test_reference_born_retries_one_row_after_out_of_memory(model, monkeypatch):
+    """A CUDA OOM in the batched backward falls back to one row per backward."""
+    from mace_lr.model.born import born_charges_reference
+
+    coord, atype, cell = cluster()
+    atoms = _atoms_of(model, coord, atype, cell)
+    expected = born_charges_reference(model, atoms, rows_per_backward=1)
+    real_grad = torch.autograd.grad
+    batched_calls = []
+
+    def grad(*args, **kwargs):
+        if kwargs.get("is_grads_batched"):
+            batched_calls.append(kwargs)
+            raise RuntimeError("CUDA out of memory. Tried to allocate 1.00 GiB")
+        return real_grad(*args, **kwargs)
+
+    monkeypatch.setattr(torch.autograd, "grad", grad)
+    born = born_charges_reference(model, atoms, rows_per_backward=4)
+    assert len(batched_calls) == 1
+    np.testing.assert_allclose(born, expected, rtol=0, atol=1e-12)

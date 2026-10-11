@@ -173,6 +173,7 @@ def forward_graph(
         "node_inter_es": block["node_inter_es"],
         "node_feats_list": block["node_feats_list"],
         "node_heads": node_heads,
+        "edge_lengths": lengths,
     }
 
 

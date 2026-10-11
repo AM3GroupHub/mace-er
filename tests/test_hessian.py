@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from mace_lr.ase import LongRangeCalculator
-from mace_lr.model.hessian import hessian_matrix, hessian_rows
+from mace_lr.model.hessian import hessian_matrix, hessian_rows, lr_hessians
 from tests.model_utils import (
     REFERENCE_LR,
     make_model,
@@ -62,7 +62,9 @@ def check(model, data, tol, device):
     assert float((H - fd).abs().max()) < tol * scale, float((H - fd).abs().max())
     # the parts add up; each part is symmetric and translation invariant
     assert torch.allclose(
-        out["hessian"], out["hessian_short_range"] + out["hessian_long_range"], atol=1e-14
+        out["hessian"],
+        out["hessian_short_range"] + out["hessian_long_range"],
+        atol=1e-14,
     )
     for key in ("hessian", "hessian_long_range"):
         part = hessian_matrix(out[key])
@@ -105,7 +107,9 @@ def test_isolated_and_slab(device):
 
 
 def test_charge_filter_envelope_and_charged_system(device):
-    filt = make_model(lr_arguments={**lr(), "charge_filter": [0.05, 0.02]}, device=device)
+    filt = make_model(
+        lr_arguments={**lr(), "charge_filter": [0.05, 0.02]}, device=device
+    )
     check(filt, to_batch([water_box(4, 6.0, 0)], device=device), 1e-6, device)
     # an O-H contact inside the envelope window (its factor between 0 and 1)
     atoms = water_box(4, 6.0, 0)
@@ -116,7 +120,10 @@ def test_charge_filter_envelope_and_charged_system(device):
     charged = to_batch([water_box(4, 6.0, 0, total_charge=1.0)], device=device)
     check(model, charged, 1e-6, device)
     # a bulk ionic cell, envelope off (contacts at 0.52 sums)
-    ionic = make_model(lr_arguments={**lr(), "charge_net": {**CHARGE_NET, "envelope": None}}, device=device)
+    ionic = make_model(
+        lr_arguments={**lr(), "charge_net": {**CHARGE_NET, "envelope": None}},
+        device=device,
+    )
     check(ionic, to_batch([rocksalt(reps=1, a=3.0)], device=device), 1e-6, device)
 
 
@@ -140,12 +147,53 @@ def test_refusals_and_rows_helper(device):
         model(data, compute_hessian=True, compute_stress=True)
     with pytest.raises(NotImplementedError, match="compute_hessian"):
         model(data, compute_hessian=True, compute_virials=True)
+    data["cell"].requires_grad_(True)
+    with pytest.raises(NotImplementedError, match="fixed cell"):
+        model(data, compute_hessian=True)
     # an unused row is zero, not an error
     x = torch.ones(2, 3, dtype=torch.float64, requires_grad=True)
     f = torch.stack([x[0] ** 2, torch.zeros(3, dtype=torch.float64)])
     rows = hessian_rows(f, x)
     assert rows.shape == (6, 2, 3) and float(rows[3:].abs().max()) == 0.0
     assert torch.allclose(rows[:3, 0], -2.0 * torch.eye(3, dtype=torch.float64))
+
+
+def test_constant_and_position_independent_hessians(device, dtype):
+    x = torch.ones(2, 3, dtype=dtype, device=device, requires_grad=True)
+    constant = torch.tensor(2.0, dtype=dtype, device=device, requires_grad=True)
+    zero = x.new_zeros((6, 2, 3))
+    assert torch.equal(hessian_rows(torch.ones_like(x), x), zero)
+    assert torch.equal(hessian_rows(constant.expand_as(x), x), zero)
+    for sr, lr_energy in ((constant * x.sum(), constant), (x.new_tensor(1.0), x.sum())):
+        h_sr, h_lr = lr_hessians(sr, lr_energy, x)
+        assert h_sr.dtype == dtype and h_lr.dtype == dtype
+        assert torch.equal(h_sr, zero) and torch.equal(h_lr, zero)
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_hessian_calculator_cache_and_committee_units(device, count):
+    models = [make_model(seed=i, device=device) for i in range(count)]
+    calc = LongRangeCalculator(
+        models=models,
+        device=device,
+        default_dtype="float64",
+        energy_units_to_eV=2.0,
+        length_units_to_A=3.0,
+    )
+    atoms = water_cluster(1)
+    calc.get_potential_energy(atoms)
+    shifted = atoms.copy()
+    shifted.positions[1, 0] += 0.1
+    h = calc.get_hessian(shifted)
+    assert not calc.check_state(shifted)
+    assert "energy" not in calc.results
+    values = [h] if count == 1 else h
+    for model, value in zip(models, values, strict=True):
+        ref = model(to_batch([shifted], device=device), compute_hessian=True)["hessian"]
+        np.testing.assert_allclose(value, ref.cpu().numpy() * (2.0 / 9.0), atol=1e-10)
+    again = calc.get_hessian()
+    for actual, expected in zip([again] if count == 1 else again, values, strict=True):
+        np.testing.assert_array_equal(actual, expected)
 
 
 def test_vmap_over_the_long_range_rows_is_not_relied_on(device):
@@ -159,7 +207,9 @@ def test_vmap_over_the_long_range_rows_is_not_relied_on(device):
     data = to_batch([water_box(16, 9.0, 0)], device=device)
     out = model(data, training=True, compute_force=True)
     pos = data["positions"]
-    f_lr = -torch.autograd.grad(out["lr_energy"].sum(), pos, create_graph=True, retain_graph=True)[0]
+    f_lr = -torch.autograd.grad(
+        out["lr_energy"].sum(), pos, create_graph=True, retain_graph=True
+    )[0]
     flat = f_lr.reshape(-1)
 
     def vjp(v):
@@ -177,7 +227,9 @@ def test_calculator(device, tmp_path):
     model = make_model(lr_arguments=lr("pme"), device=device)
     path = tmp_path / "m.model"
     torch.save(model, path)
-    calc = LongRangeCalculator(model_paths=str(path), device=device, default_dtype="float64")
+    calc = LongRangeCalculator(
+        model_paths=str(path), device=device, default_dtype="float64"
+    )
     atoms = water_box(4, 6.0, 0)
     atoms.info["total_charge"] = 1.0
     h = calc.get_hessian(atoms)
@@ -186,7 +238,9 @@ def test_calculator(device, tmp_path):
     for key in ("hessian", "hessian_short_range", "hessian_long_range"):
         assert calc.results[key].shape == (3 * n, n, 3)
     np.testing.assert_allclose(
-        calc.results["hessian"], calc.results["hessian_short_range"] + calc.results["hessian_long_range"], atol=1e-12
+        calc.results["hessian"],
+        calc.results["hessian_short_range"] + calc.results["hessian_long_range"],
+        atol=1e-12,
     )
     data = to_batch([water_box(4, 6.0, 0, total_charge=1.0)], device=device)
     ref = model(data, compute_hessian=True)["hessian"].detach().cpu().numpy()
@@ -196,4 +250,6 @@ def test_calculator(device, tmp_path):
     # forces still fine afterwards (the Hessian call leaves no state behind)
     atoms.calc = calc
     f = atoms.get_forces()
-    np.testing.assert_allclose(f, model(data, compute_force=True)["forces"].detach().cpu().numpy(), atol=1e-8)
+    np.testing.assert_allclose(
+        f, model(data, compute_force=True)["forces"].detach().cpu().numpy(), atol=1e-8
+    )

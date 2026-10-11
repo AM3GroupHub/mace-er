@@ -129,7 +129,9 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
     envelope = getattr(module, "lr_charge_envelope", None)
     trained_envelope = module.lr_settings.charge_net.envelope
     if envelope is not None and trained_envelope is not None:
-        if any(_buffer_mismatch(envelope[k], float(trained_envelope[k])) for k in range(2)):
+        if any(
+            _buffer_mismatch(envelope[k], float(trained_envelope[k])) for k in range(2)
+        ):
             raise ValueError(
                 f"the loaded state dict carries lr_charge_envelope={envelope.tolist()} but this "
                 f"model was built with envelope={list(trained_envelope)}; the charge head was "
@@ -232,6 +234,16 @@ class MACELR(ScaleShiftMACE):
         #: hook refuses a changed window.
         self.charge_envelope: list[float] | None = settings.charge_net.envelope
         if self.charge_envelope is not None:
+            max_radius = max(
+                ase.data.covalent_radii[z] for z in kwargs["atomic_numbers"]
+            )
+            envelope_cutoff = 2.0 * max_radius * self.charge_envelope[1]
+            if envelope_cutoff > float(self.r_max):
+                raise ValueError(
+                    f"charge_net.envelope must reach 1 within r_max={float(self.r_max):g} A "
+                    f"for every element pair; this window extends to {envelope_cutoff:g} A. "
+                    "Lower x_hi or increase r_max to avoid a charge jump at the cutoff."
+                )
             self.register_buffer(
                 "lr_charge_envelope",
                 torch.tensor(self.charge_envelope, dtype=dtype),
@@ -335,11 +347,7 @@ class MACELR(ScaleShiftMACE):
             out["node_feats_list"],
             out["node_heads"],
             torch.arange(n, device=node_attrs.device),
-            edges=(
-                torch.linalg.vector_norm(vectors, dim=1, keepdim=True),
-                node_attrs,
-                edge_index,
-            ),
+            edges=(out["edge_lengths"], node_attrs, edge_index),
         )
         return out
 
@@ -370,7 +378,7 @@ class MACELR(ScaleShiftMACE):
         num_atoms_arange: torch.Tensor,
         edges: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        """The charge head's output per atom: ``charge_head_map`` applied, times
+        """Raw charges with ``charge_head_map`` selecting the readout head, times
         ``charge_scale``, times the short-contact envelope (``edges`` =
         ``(lengths, node_attrs, edge_index)``, required when one is configured);
         before the projection onto the total charge."""
@@ -382,7 +390,9 @@ class MACELR(ScaleShiftMACE):
         )
         if getattr(self, "lr_charge_envelope", None) is not None:
             if edges is None:
-                raise ValueError("this model has a charge envelope: raw_charges needs edges")
+                raise ValueError(
+                    "this model has a charge envelope: raw_charges needs edges"
+                )
             x = x * self.envelope_factors(*edges)
         return x
 
@@ -450,7 +460,10 @@ class MACELR(ScaleShiftMACE):
                 "path passes neither (Ewald is a collective k-space sum)."
             )
         if compute_hessian and (
-            compute_virials or compute_stress or compute_displacement
+            compute_virials
+            or compute_stress
+            or compute_displacement
+            or data["cell"].requires_grad
         ):
             raise NotImplementedError(
                 "compute_hessian with compute_virials / compute_stress / "

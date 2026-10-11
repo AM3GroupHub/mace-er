@@ -52,6 +52,7 @@ from mace_lr.fitting.charge import (
     projection_shift,
 )
 from mace_lr.model.graph import graph_e0, short_range_block
+from mace_lr.model.hessian import lr_hessians
 
 #: Runtime-swappable reciprocal settings (the term holds no parameters).
 RUNTIME_KEYS = (
@@ -448,10 +449,14 @@ class MACELR(ScaleShiftMACE):
                 "MACELR needs every atom's position and the cell; the LAMMPS ML-IAP "
                 "path passes neither (Ewald is a collective k-space sum)."
             )
-        if compute_hessian:
+        if compute_hessian and (
+            compute_virials or compute_stress or compute_displacement
+        ):
             raise NotImplementedError(
-                "compute_hessian is not supported by MACELR (vmap through the warp "
-                "electrostatics kernels is unverified); use finite differences of the forces."
+                "compute_hessian with compute_virials / compute_stress / "
+                "compute_displacement is not supported by MACELR: the Hessian is taken "
+                "at a fixed cell (nvalchemiops' position derivative of dE/dq is inexact "
+                "when the cell requires grad). Ask for the Hessian in a separate call."
             )
         if compute_atomic_stresses:
             raise NotImplementedError(
@@ -564,13 +569,20 @@ class MACELR(ScaleShiftMACE):
             displacement=displacement,
             vectors=vectors,
             cell=cell,
-            training=training,
+            training=training or compute_hessian,
             compute_force=compute_force,
             compute_virials=compute_virials,
             compute_stress=compute_stress,
             compute_hessian=False,
             compute_edge_forces=compute_edge_forces,
         )
+        # The Hessian, short-range and long-range parts separately: MACE's vmap
+        # over rows for the network, one backward per row through the charge
+        # head and the electrostatics kernels (mace_lr.model.hessian).
+        hessian_sr = hessian_lr = None
+        if compute_hessian:
+            hessian_sr, hessian_lr = lr_hessians(inter_e, lr_energy, positions)
+            hessian = hessian_sr + hessian_lr
 
         return {
             "energy": total_energy,
@@ -592,5 +604,7 @@ class MACELR(ScaleShiftMACE):
             "atomic_stresses": None,
             "displacement": displacement,
             "hessian": hessian,
+            "hessian_short_range": hessian_sr,
+            "hessian_long_range": hessian_lr,
             "node_feats": node_feats_out,
         }

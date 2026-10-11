@@ -446,7 +446,7 @@ class TestConfigurationAndSerialisation:
         with pytest.raises(RuntimeError, match="ML-IAP"):
             model(data, lammps_mliap=True)
         with pytest.raises(NotImplementedError, match="compute_hessian"):
-            model(data, compute_hessian=True)
+            model(data, compute_hessian=True, compute_stress=True)
         with pytest.raises(NotImplementedError, match="compute_atomic_stresses"):
             model(data, compute_atomic_stresses=True)
 

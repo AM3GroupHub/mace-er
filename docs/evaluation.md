@@ -29,6 +29,22 @@ use `energy_units_to_eV`; charges remain in elementary-charge units.
 
 Stress is reported only for fully periodic atoms. A plain `ScaleShiftMACE`
 (the short-range comparison model) is accepted too and simply has no charges.
+
+`calc.get_hessian(atoms)` returns the analytic Hessian in MACE's layout,
+`(3N, N, 3)` with row `i = d(-F_flat[i]) / d positions`, in eV/Å²;
+`mace_lr.model.hessian.hessian_matrix` turns it into the `(3N, 3N)` matrix.
+The short-range and long-range parts are computed separately and also
+stored, as `results["hessian_short_range"]` and `["hessian_long_range"]`
+(their sum is `results["hessian"]`): the network's part goes through MACE's
+own vectorised second pass, the long-range part through one backward per
+row (nvalchemiops has second derivatives for every PME/Ewald/slab op but
+no vectorisation rules), so it costs `3N` backward passes through the
+charge head and the kernels. For 192-atom water that is 576 rows, a one-off
+cost suited to normal modes and phonons, not to MD. The Hessian is taken at
+a fixed cell; asking for it together with the stress or virials is refused
+(the position derivative of the PME charge gradient is inexact when the cell
+requires grad, see [upstream.md](upstream.md)). Third derivatives (a Hessian
+in a loss) are not possible through the kernels.
 For long simulations use the GPU MD engine ([md.md](md.md)); the calculator
 is the reference it is tested against.
 

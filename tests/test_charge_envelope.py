@@ -248,6 +248,9 @@ def test_state_dict_and_config_round_trip(device, tmp_path):
     assert older.envelope is None
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="the evaluator runs on the GPU"
+)
 def test_engine_matches_the_batched_model_with_an_envelope():
     from mace.tools import AtomicNumberTable
 

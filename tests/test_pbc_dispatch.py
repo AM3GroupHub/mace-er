@@ -18,8 +18,10 @@ from tests.model_utils import (
 
 SLAB_LR = {
     # charge_scale 1: charges large enough that the slab correction (quadratic
-    # in them) is far above round-off whatever the random draw.
-    "charge_net": {"charge_scale": 1.0},
+    # in them) is far above round-off whatever the random draw. No envelope:
+    # the synthetic a = 2.8 A rocksalt has Na-Cl contacts at 0.52 covalent-radius
+    # sums, inside the default window, which would switch every charge off.
+    "charge_net": {"charge_scale": 1.0, "envelope": None},
     "reciprocal": {
         "alpha": 0.5,
         "method": "reference",
@@ -117,7 +119,7 @@ def test_slab_forces_and_charges_are_finite_and_slab_energy_depends_on_correctio
 ):
     with_yb = make_model(lr_arguments=SLAB_LR, heads=HEADS, device=device)
     plain_lr = {
-        "charge_net": {"charge_scale": 1.0},
+        "charge_net": {"charge_scale": 1.0, "envelope": None},
         "reciprocal": {"alpha": 0.5, "method": "reference"},
         "heads_enabled": {"other": False},
     }

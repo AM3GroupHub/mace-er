@@ -243,6 +243,45 @@ class ChargeReadouts(torch.nn.ModuleList):
         return total
 
 
+#: Default short-contact envelope, in covalent-radius sums (``charge_net.envelope``).
+DEFAULT_CHARGE_ENVELOPE = (0.5, 0.8)
+
+
+def charge_envelope(
+    lengths: torch.Tensor,
+    node_attrs: torch.Tensor,
+    edge_index: torch.Tensor,
+    atomic_numbers: torch.Tensor,
+    covalent_radii: torch.Tensor,
+    bounds: torch.Tensor,
+    num_nodes: int,
+) -> torch.Tensor:
+    """Per-atom factor in ``[0, 1]`` switching the charge off at short contacts.
+
+    For every edge ``x = r_ij / (R_i + R_j)`` with ``R`` the covalent radii
+    (MACE's own contact scale, the one ZBL and the Agnesi transform use), a
+    C2 quintic step ``s(x)`` is 0 at ``x <= x_lo``, 1 at ``x >= x_hi`` and
+    monotone between; the atom's factor is the product of ``s`` over its
+    edges. ``bounds = (x_lo, x_hi)``. Exactly 1 whenever every neighbour is
+    beyond ``x_hi``, so with ``x_hi`` below the bonded distance (``x = 1``)
+    nothing in the fitted range is touched; it is the short-distance
+    counterpart of the polynomial cutoff at ``r_max``.
+    """
+    z = atomic_numbers[node_attrs.argmax(dim=1)]
+    radius = covalent_radii[z]
+    sender, receiver = edge_index[0], edge_index[1]
+    x = lengths.reshape(-1) / (radius[sender] + radius[receiver])
+    t = ((x - bounds[0]) / (bounds[1] - bounds[0])).clamp(0.0, 1.0)
+    s = t * t * t * (t * (6.0 * t - 15.0) + 10.0)
+    # product over the atom's edges as exp(sum log): s = 0 gives log(tiny),
+    # a finite number whose exp underflows to 0, and a finite gradient.
+    log_s = torch.log(s.clamp_min(torch.finfo(s.dtype).tiny))
+    log_w = torch.zeros(num_nodes, dtype=s.dtype, device=s.device).index_add_(
+        0, receiver, log_s
+    )
+    return torch.exp(log_w)
+
+
 def energy_mlp_width(readouts: torch.nn.ModuleList, num_heads: int) -> int | None:
     """Scalar width per head of the energy MLP readout, or None for a linear one."""
     if len(readouts) == 0:

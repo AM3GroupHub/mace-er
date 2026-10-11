@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import ase.data
 import torch
 from e3nn.util.jit import compile_mode
 from mace.modules.models import ScaleShiftMACE
@@ -44,6 +45,7 @@ from mace.tools.scatter import scatter_sum
 from mace_lr.argcheck import LongRangeSettings
 from mace_lr.fitting.charge import (
     ChargeReadouts,
+    charge_envelope,
     check_charge_filter,
     energy_mlp_width,
     filter_charges,
@@ -123,6 +125,15 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
             f"{module.lr_settings.charge_net.charge_scale}; the charge head's weights are only "
             "meaningful with the scale they were trained at."
         )
+    envelope = getattr(module, "lr_charge_envelope", None)
+    trained_envelope = module.lr_settings.charge_net.envelope
+    if envelope is not None and trained_envelope is not None:
+        if any(_buffer_mismatch(envelope[k], float(trained_envelope[k])) for k in range(2)):
+            raise ValueError(
+                f"the loaded state dict carries lr_charge_envelope={envelope.tolist()} but this "
+                f"model was built with envelope={list(trained_envelope)}; the charge head was "
+                "trained through that envelope."
+            )
     trained = module.lr_settings.charge_filter
     buffer = getattr(module, "lr_charge_filter", None)
     if trained is not None and buffer is not None:
@@ -214,6 +225,20 @@ class MACELR(ScaleShiftMACE):
                 cueq_config,
             )
         self.long_range_energy = settings.build_term()
+        #: Short-contact envelope on the charges (``charge_net.envelope``, on
+        #: by default): buffers only when configured, so a model with an
+        #: envelope and one without refuse to cross-load, and the post-load
+        #: hook refuses a changed window.
+        self.charge_envelope: list[float] | None = settings.charge_net.envelope
+        if self.charge_envelope is not None:
+            self.register_buffer(
+                "lr_charge_envelope",
+                torch.tensor(self.charge_envelope, dtype=dtype),
+            )
+            self.register_buffer(
+                "lr_covalent_radii",
+                torch.tensor(ase.data.covalent_radii, dtype=dtype),
+            )
         if settings.charge_filter is not None:
             # Registered only when configured: a checkpoint trained with a
             # filter and one without then refuse to cross-load (missing /
@@ -305,15 +330,60 @@ class MACELR(ScaleShiftMACE):
 
         out = forward_graph(self, node_attrs, edge_index, vectors, head)
         n = node_attrs.shape[0]
-        out["charges_raw"] = (
+        out["charges_raw"] = self.raw_charges(
+            out["node_feats_list"],
+            out["node_heads"],
+            torch.arange(n, device=node_attrs.device),
+            edges=(
+                torch.linalg.vector_norm(vectors, dim=1, keepdim=True),
+                node_attrs,
+                edge_index,
+            ),
+        )
+        return out
+
+    def envelope_factors(
+        self,
+        lengths: torch.Tensor,
+        node_attrs: torch.Tensor,
+        edge_index: torch.Tensor,
+    ) -> torch.Tensor | None:
+        """Per-atom short-contact factors (``charge_net.envelope``), None when off."""
+        bounds = getattr(self, "lr_charge_envelope", None)  # absent on old pickles
+        if bounds is None:
+            return None
+        return charge_envelope(
+            lengths,
+            node_attrs,
+            edge_index,
+            self.atomic_numbers,
+            self.lr_covalent_radii,
+            bounds,
+            node_attrs.shape[0],
+        )
+
+    def raw_charges(
+        self,
+        node_feats_list: list[torch.Tensor],
+        node_heads: torch.Tensor,
+        num_atoms_arange: torch.Tensor,
+        edges: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """The charge head's output per atom: ``charge_head_map`` applied, times
+        ``charge_scale``, times the short-contact envelope (``edges`` =
+        ``(lengths, node_attrs, edge_index)``, required when one is configured);
+        before the projection onto the total charge."""
+        x = (
             self.charge_readouts(
-                out["node_feats_list"],
-                _charge_heads(self, out["node_heads"]),
-                torch.arange(n, device=node_attrs.device),
+                node_feats_list, _charge_heads(self, node_heads), num_atoms_arange
             )
             * self.lr_q_prefactor
         )
-        return out
+        if getattr(self, "lr_charge_envelope", None) is not None:
+            if edges is None:
+                raise ValueError("this model has a charge envelope: raw_charges needs edges")
+            x = x * self.envelope_factors(*edges)
+        return x
 
     def long_range_energy_for(
         self, cell: Any, pbc: Any, settings: dict[str, Any] | None = None
@@ -353,7 +423,11 @@ class MACELR(ScaleShiftMACE):
         self._charge_filter_override = charge_filter
 
     def extra_repr(self) -> str:
-        return f"alpha={self.lr_settings.alpha}, charge_head={self.lr_settings.charge_net.type}"
+        text = f"alpha={self.lr_settings.alpha}, charge_head={self.lr_settings.charge_net.type}"
+        envelope = getattr(self, "lr_charge_envelope", None)
+        if envelope is not None:
+            text += f", charge_envelope={[round(float(v), 3) for v in envelope]} r_cov"
+        return text
 
     # ---------------------------------------------------------------- forward
     def forward(
@@ -425,13 +499,11 @@ class MACELR(ScaleShiftMACE):
         # ---- end of the ScaleShiftMACE part --------------------------------------
 
         # Latent charges: bypass scale_shift and E0, exact total-charge projection.
-        q_raw = (
-            self.charge_readouts(
-                node_feats_list,
-                _charge_heads(self, node_heads),
-                num_atoms_arange,
-            )
-            * self.lr_q_prefactor
+        q_raw = self.raw_charges(
+            node_feats_list,
+            node_heads,
+            num_atoms_arange,
+            edges=(lengths, data["node_attrs"], data["edge_index"]),
         )
         total_charge = data.get("total_charge")
         if total_charge is None:

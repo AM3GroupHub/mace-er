@@ -81,6 +81,27 @@ def test_hessian_matches_finite_differences(method, device):
     assert float(out["hessian_long_range"].abs().max()) > 1e-3  # the term matters
 
 
+def test_local_model_hessian_matches_finite_differences(device):
+    """Two local layers: FD agreement, and MACE's vmap path (not the loop fallback)."""
+    from mace.modules.utils import compute_hessians_loop
+
+    model = make_model(lr_arguments=lr("reference"), device=device, local=True)
+    data = to_batch([water_box(4, 6.0, 0)], device=device)
+    check(model, data, 1e-6, device)
+    pos = data["positions"].detach().clone().requires_grad_(True)
+    forces = model({**data, "positions": pos}, training=True, compute_force=True)[
+        "forces"
+    ]
+    rows = torch.eye(forces.numel(), dtype=forces.dtype, device=device)
+    vmapped = torch.vmap(
+        lambda v: torch.autograd.grad(-forces.reshape(-1), pos, v, retain_graph=True)[
+            0
+        ],
+        chunk_size=16,
+    )(rows)  # raises instead of falling back if an op has no batching rule
+    assert torch.allclose(vmapped, compute_hessians_loop(forces, pos), atol=1e-12)
+
+
 def test_short_range_part_is_the_plain_mace_hessian(device):
     # same weights, long-range term off: hessian_short_range equals ScaleShiftMACE's
     model = make_model(

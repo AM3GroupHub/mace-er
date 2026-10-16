@@ -18,7 +18,7 @@ from mace import modules
 from mace.data import AtomicData, KeySpecification, config_from_atoms
 from mace.tools import AtomicNumberTable, torch_geometric
 
-from mace_lr.model import MACELR
+from mace_lr.model import MACELR, LocalResidualInteractionBlock
 
 DT = torch.float64
 Z_TABLE = AtomicNumberTable([1, 8, 11, 17])  # H, O, Na, Cl
@@ -34,9 +34,15 @@ def base_config(
     use_last_readout_only: bool = False,
     z_table: AtomicNumberTable = Z_TABLE,
     atomic_inter_shift=None,
+    local: bool = False,
     **extra,
 ) -> dict:
-    """ScaleShiftMACE keyword arguments for a tiny model."""
+    """ScaleShiftMACE keyword arguments for a tiny model.
+
+    ``local=True`` makes layers 2+ :class:`LocalResidualInteractionBlock`
+    (a receptive field of one ``r_max`` at any depth); layer 1 is always
+    MACE's residual block.
+    """
     heads = list(heads)
     hidden = (
         o3.Irreps(f"{channels}x0e+{channels}x1o")
@@ -49,9 +55,9 @@ def base_config(
         num_bessel=8,
         num_polynomial_cutoff=5,
         max_ell=2,
-        interaction_cls=modules.interaction_classes[
-            "RealAgnosticResidualInteractionBlock"
-        ],
+        interaction_cls=LocalResidualInteractionBlock
+        if local
+        else modules.interaction_classes["RealAgnosticResidualInteractionBlock"],
         interaction_cls_first=modules.interaction_classes[
             "RealAgnosticResidualInteractionBlock"
         ],
@@ -127,10 +133,13 @@ def water_box(
 
 
 def water_cluster(
-    n_molecules: int = 3, seed: int = 0, total_charge: float | None = None
+    n_molecules: int = 3,
+    seed: int = 0,
+    total_charge: float | None = None,
+    box: float = 5.0,
 ) -> Atoms:
     """Molecules in vacuum: no cell, pbc = FFF (MACE inflates a dummy cell)."""
-    atoms = water_box(n_molecules, box=5.0, seed=seed, total_charge=total_charge)
+    atoms = water_box(n_molecules, box=box, seed=seed, total_charge=total_charge)
     atoms.set_cell(np.zeros((3, 3)))
     atoms.set_pbc(False)
     return atoms

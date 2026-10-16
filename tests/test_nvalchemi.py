@@ -1025,7 +1025,8 @@ class TestDistributedEvaluator:
 
 
 class TestDepth:
-    """Partitioning is one-hop: a deeper MACE runs on one device only."""
+    """Partitioning is one-hop: a MACE that sees further runs on one device only,
+    a two-layer model with the local block partitions like a one-layer one."""
 
     @pytest.mark.parametrize("head", ["pt_head", "Default"])
     def test_disabled_head_matches_the_batched_model(self, head):
@@ -1135,18 +1136,57 @@ class TestDepth:
                 devices=[DEVICE] * 2,
             )  # fmt: skip
 
-    def test_born_needs_one_layer(self, system):
+    def test_born_needs_one_hop(self, system):
         _coord, atype, cell, *_ = system
-        with pytest.raises(ValueError, match="one-layer"):
+        with pytest.raises(ValueError, match="one r_max"):
             DistributedEvaluator(
                 build(layers=2), atype, cell, devices=[DEVICE], compute_born=True
             )
+        DistributedEvaluator(
+            build(layers=2, local=True), atype, cell, devices=[DEVICE],
+            compute_born=True, memory_headroom=None,
+        )  # fmt: skip
+
+    @pytest.mark.parametrize("n", [1, 2, 4])
+    def test_local_two_layers_partition_like_one_layer(self, system, n):
+        """Layers 2+ strictly local: the one-r_max halo is the whole receptive field."""
+        coord, atype, cell, *_ = system
+        model = build(layers=2, local=True)
+        ref = serial(model, coord, atype, cell, compute_virial=True)
+        ev = DistributedEvaluator(
+            model, atype, cell, devices=[DEVICE] * n, compute_virial=True,
+            memory_headroom=None,
+        )  # fmt: skip
+        e, f = ev(coord)
+        assert e == pytest.approx(ref["energy"], abs=1e-8)
+        np.testing.assert_allclose(f.cpu().numpy(), ref["force"], atol=1e-8)
+        np.testing.assert_allclose(ev.virial, ref["virial"], atol=1e-7)
+        one = to_numpy(run_partitioned(model, coord, atype, cell, n_partitions=1))
+        many = to_numpy(
+            run_partitioned(
+                model, coord, atype, cell, n_partitions=n, devices=[DEVICE] * n
+            )
+        )
+        for key in ("atom_energy", "charge"):
+            np.testing.assert_allclose(many[key], one[key], atol=1e-10, err_msg=key)
+        twin = build(layers=2, long_range=False, local=True)
+        one = to_numpy(run_partitioned(twin, coord, atype, cell, n_partitions=1))
+        many = to_numpy(
+            run_partitioned(
+                twin, coord, atype, cell, n_partitions=n, devices=[DEVICE] * n
+            )
+        )
+        np.testing.assert_allclose(many["atom_energy"], one["atom_energy"], atol=1e-10)
 
     def test_engine_model_surface(self):
         model = build()
         engine = EngineModel(model)
         assert engine.get_type_map() == ["H", "O"] and engine.get_rcut() == 6.0
         assert engine.has_long_range and engine.num_interactions == 1
+        assert engine.receptive_hops == 1
+        assert EngineModel(build(layers=2)).receptive_hops == 2
+        local = EngineModel(build(layers=2, local=True))
+        assert local.num_interactions == 2 and local.receptive_hops == 1
         assert not EngineModel(build(long_range=False)).has_long_range
         two = build(heads=("dft", "mace"))
         assert EngineModel(two, head="mace").head_index == 1
@@ -1157,10 +1197,11 @@ class TestDepth:
 class TestModes:
     """Compact and masked edge axes, retained and recomputed responses: same numbers."""
 
+    @pytest.mark.parametrize("local", [False, True], ids=["one_layer", "local"])
     @pytest.mark.parametrize("n", [1, 2])
-    def test_all_modes_agree(self, system, n):
+    def test_all_modes_agree(self, system, n, local):
         coord, atype, cell, *_ = system
-        model = build()
+        model = build(layers=2, local=True) if local else build()
         results = {}
         for padding in ("compact", "masked"):
             for mode in ("retain", "recompute"):

@@ -789,6 +789,13 @@ class TestCheckpoints:
             VelocityVerlet.from_checkpoint(
                 make_ev(model, atoms, eps_inf=2.0), atoms.copy(), path
             )
+        with pytest.raises(ValueError, match="different system or evaluator"):
+            # a two-layer local model: num_interactions 2, receptive_hops 1
+            VelocityVerlet.from_checkpoint(
+                make_ev(EngineModel(build(layers=2, local=True)), atoms),
+                atoms.copy(),
+                path,
+            )
         with pytest.raises(TypeError, match="output settings"):
             VelocityVerlet.from_checkpoint(
                 make_ev(model, atoms), atoms.copy(), path, timestep=1.0

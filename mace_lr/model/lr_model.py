@@ -185,6 +185,13 @@ class MACELR(ScaleShiftMACE):
                 "which that flag drops); the charge head would have nothing to copy. "
                 "Use num_interactions >= 2 or use_last_readout_only=False."
             )
+        first = kwargs.get("interaction_cls_first")
+        if first is not None and getattr(first, "strictly_local", False):
+            raise ValueError(
+                f"interaction_cls_first={first.__name__} is for layers 2 and up "
+                "(interaction_cls): the first layer must be a MACE block, which builds "
+                "the one-hop features the local blocks refine."
+            )
         super().__init__(**kwargs)
         settings = LongRangeSettings.from_dict(
             lr_arguments or {}, r_max=float(self.r_max.item()), heads=list(self.heads)

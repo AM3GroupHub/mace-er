@@ -137,10 +137,12 @@ gathered onto the first device (it does not survive spatial decomposition),
 and the charge-response force goes back to each block. Results are identical
 to one device (charges to 1e-10 e, forces to 1e-8 eV/Å).
 
-**This needs a model with one interaction layer** (`--num_interactions 1`):
-the halo covers one cutoff, which is the whole receptive field of a
-one-layer MACE but not of a deeper one. A deeper model runs on one device
-(any size the memory allows) and is refused on several. The skin is chosen
+**This needs a model whose receptive field is one `r_max`**: one interaction
+layer (`--num_interactions 1`), or local blocks for layers 2+
+(`--interaction LocalResidualInteractionBlock`, see
+[training.md](training.md)); the halo covers one cutoff. A model that sees
+further (stock blocks at layers 2+) runs on one device (any size the memory
+allows) and is refused on several. The skin is chosen
 automatically from the cell and the partition count, and capped by a
 first-step memory measurement; on an out-of-memory error it is halved and the
 step retried.
@@ -171,8 +173,9 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
   tells which was used. Energies and field-free forces never change. A
   charged system (`total_charge ≠ 0`) has no such degeneracy, so `"auto"`
   leaves it alone there.
-- Born charges and fields need a one-layer model, and are refused together
-  with `compute_virial` (field) and a charge filter. An independent check for
+- Born charges and fields need a receptive field of one `r_max` (one layer,
+  or local blocks for layers 2+), and are refused together with
+  `compute_virial` (field) and a charge filter. An independent check for
   any depth, by explicit autograd Jacobian on the batched model, is
   `mace_lr.model.born.born_charges_reference`; `scripts/eval_bec.py`
   compares Born tensors with DFT ([evaluation.md](evaluation.md)).
@@ -197,7 +200,8 @@ another job sharing the GPU, so upper bounds):
 
 Levers: cuEquivariance (`enable_cueq=True`, below), float32
 (`default_dtype="float32"` when loading), `response_mode="recompute"`,
-`edge_padding="masked"`, more GPUs (one-layer models).
+`edge_padding="masked"`, more GPUs (models with a receptive field of one
+`r_max`).
 
 ## cuEquivariance
 

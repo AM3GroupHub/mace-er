@@ -73,7 +73,9 @@ our `prefactor`.
 * **Constraint 1 (α).** `erfc(α · r_max) ≲ 1e-3` with MACE's **per-layer
   `r_max`**, not `num_interactions × r_max`: every interaction layer shares one
   edge set, and a pair tail between atoms 1–2 cutoffs apart is representable
-  only through intermediate atoms, which need not exist. Default
+  only through intermediate atoms, which need not exist (a model with local
+  blocks at layers 2+ sees exactly `r_max`; `mace_lr.model.receptive_hops`).
+  Default
   `alpha: auto = round(2.4 / r_max, 2)` → r_max 6 → 0.40, 5 → 0.48, 4 → 0.60.
 * **Constraint 2 (mesh).** `h ≤ 1/(2α)` is the ceiling; the default
   `mesh_spacing = min(1.0 Å, 1/(2α))`, used to derive **fixed

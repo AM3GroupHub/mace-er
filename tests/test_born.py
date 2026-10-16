@@ -1,8 +1,9 @@
 """Born effective charges from the MD engine.
 
 ``Z_i = q_i I + 1/2 sum_{e -> i} r_e (x) g_e - 1/2 sum_{e <- i} r_e (x) g_e``
-with ``g_e = d raw / d r_e`` from one VJP per partition (exact for one MACE
-layer). Pinned: the acoustic sum rule (``sum_i Z_i = Q I``), the dipole
+with ``g_e = d raw / d r_e`` from one VJP per partition (exact for a
+receptive field of one r_max: one MACE layer, or local blocks for layers 2+;
+every test runs for both). Pinned: the acoustic sum rule (``sum_i Z_i = Q I``), the dipole
 pair formula assembled by hand from a finite-difference jacobian of the raw
 charges (deepmd-lr's check; this Z is by design not the dipole derivative),
 translation invariance, partitioned = serial, rotation
@@ -40,9 +41,9 @@ def born_of(model, coord, atype, cell, n=1, total_charge=0.0, **kw):
     )  # fmt: skip
 
 
-@pytest.fixture(scope="module")
-def model():
-    return build()
+@pytest.fixture(scope="module", params=["one_layer", "local_two_layers"])
+def model(request):
+    return build() if request.param == "one_layer" else build(layers=2, local=True)
 
 
 @pytest.mark.parametrize("total", [0.0, 1.0])
@@ -193,9 +194,24 @@ def test_field_force_and_screening(model):
         )
 
 
-def test_born_is_refused_for_two_layers():
+def test_local_engine_born_matches_the_autograd_reference():
+    """The one-VJP edge assembly against the explicit Jacobian, any depth."""
+    from mace_lr.model.born import born_charges_reference
+    from tests.engine_fixture import atoms_of
+
+    local = build(layers=2, local=True)
+    coord, atype, cell = cluster(n_mol=4, region=7.0)
+    fast = born_of(local, coord, atype, cell)["born_charge"]
+    ref = born_charges_reference(
+        local,
+        atoms_of(torch.as_tensor(coord), torch.as_tensor(atype), torch.as_tensor(cell)),
+    )
+    np.testing.assert_allclose(fast, ref, atol=1e-8)
+
+
+def test_born_is_refused_for_two_stock_layers():
     coord, atype, cell = frame(n_mol=4, box=10.0)
-    with pytest.raises(ValueError, match="one-layer"):
+    with pytest.raises(ValueError, match="one r_max"):
         born_of(
             build(layers=2),
             coord[0].cpu().numpy(),

@@ -28,7 +28,8 @@ long-range term and fails on a GPU shared with another job.
 
 ```
 mace_lr/
-  model/      MACELR, the shared short-range block, the graph-level forward
+  model/      MACELR, the shared short-range block, the graph-level forward,
+              local_block.py (the strictly local block), locality.py (receptive_hops)
   fitting/    the charge head, projection, charge filter
   lr/         the long-range term: term.py (training, per-graph dispatch),
               system.py (MD, one system, no host reads), reference/ (pure torch)

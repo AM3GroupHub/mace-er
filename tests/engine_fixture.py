@@ -2,8 +2,10 @@
 
 Mirrors deepmd-lr's ``tests/test_joint_model.py`` ``build()`` / ``frame()``
 so the ported engine tests change little besides their imports. The model is
-a tiny MACELR: one interaction layer (the engine's partitioned path needs
-one), r_max 6 Å, ZBL pair repulsion and the Agnesi transform, alpha 0.4,
+a tiny MACELR: one interaction layer (the engine's partitioned path needs a
+receptive field of one r_max; ``build(layers=2, local=True)`` gives the
+two-layer local stack that also has one), r_max 6 Å, ZBL pair repulsion and
+the Agnesi transform, alpha 0.4,
 PME on a fixed 15³ mesh (pinned so a strain finite difference never flips
 the mesh), H and O. Types follow the model's ``atomic_numbers`` order:
 ``type_map == ["H", "O"]``.

@@ -11,7 +11,8 @@ of DeePMD-kit's ``segment_sum``) and :func:`field_force`.
 
 with ``r_e = x_src - x_dst`` (the engine's ``edge_vec``) and ``g_e = d raw /
 d r_e`` from **one** VJP of the summed raw charges: exact only when an atom's
-raw charge depends on its own edges alone (one MACE interaction layer). The
+raw charge depends on its own edges alone (a receptive field of one
+``r_max``: one MACE interaction layer, or local blocks for layers 2+). The
 term is even under ``r -> -r`` (``g`` flips with it), so MACE's opposite edge
 convention does not change it as long as ``g`` is taken with respect to the
 same buffer as ``r``.

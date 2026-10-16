@@ -17,10 +17,12 @@ nearly unchanged, and the graph forward in the engine's own edge convention:
 **Depth.** The engine's partitioning is one-hop: a halo of ``r_max`` plus a
 skin, edges searched only into owned atoms, and the Born one-VJP formula all
 assume that an atom's energy and charge depend only on its own edges, which
-holds for exactly one interaction layer. :meth:`EngineModel.check_supported`
-therefore refuses two or more partitions, and Born charges or a field, for
-``num_interactions > 1``. One partition (the whole periodic system on one
-device) takes any depth.
+holds when the receptive field is one ``r_max``: one interaction layer, or
+:class:`~mace_lr.model.local_block.LocalResidualInteractionBlock` at layers
+2+ (:func:`mace_lr.model.locality.receptive_hops` == 1).
+:meth:`EngineModel.check_supported` therefore refuses two or more partitions,
+and Born charges or a field, for ``receptive_hops > 1``. One partition (the
+whole periodic system on one device) takes any depth.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ import torch
 
 from mace_lr.io import load_model  # noqa: F401  (re-exported for the engine)
 from mace_lr.model.graph import forward_graph, padding_is_inert
+from mace_lr.model.locality import receptive_hops
 
 __all__ = ["EngineModel", "as_engine_model", "load_model"]
 
@@ -72,6 +75,7 @@ class EngineModel(torch.nn.Module):
         # and reading one is a host synchronisation the engine's step must not pay.
         self._rcut = float(model.r_max)
         self._num_interactions = int(model.num_interactions.item())
+        self._receptive_hops = receptive_hops(model)
         self.head_name = heads[self.head_index]
         n_elements = len(model.atomic_numbers)
         dtype = next(model.parameters()).dtype
@@ -95,6 +99,11 @@ class EngineModel(torch.nn.Module):
     @property
     def num_interactions(self) -> int:
         return self._num_interactions
+
+    @property
+    def receptive_hops(self) -> int:
+        """The receptive field in units of ``r_max`` (1 for a partitionable model)."""
+        return self._receptive_hops
 
     def get_rcut(self) -> float:
         return self._rcut
@@ -135,21 +144,26 @@ class EngineModel(torch.nn.Module):
         return padding_is_inert(self.model)
 
     def check_supported(self, n_partitions: int, born: bool = False) -> None:
-        """Refuse what a one-hop engine cannot do for a deeper model."""
+        """Refuse what a one-hop engine cannot do for a model that sees further."""
         layers = self.num_interactions
-        if layers > 1 and n_partitions > 1:
+        hops = self.receptive_hops
+        if hops > 1 and n_partitions > 1:
             raise ValueError(
-                f"this model has {layers} interaction layers: its receptive field is "
-                f"{layers} x r_max, but the partitioned engine builds a halo of one "
-                "r_max (it is one-hop, like deepmd-lr's). Run it on one device "
-                "(devices=['cuda']), or train a one-layer model (num_interactions=1)."
+                f"this model's receptive field is {hops} x r_max ({layers} interaction "
+                "layers, not all strictly local), but the partitioned engine builds a "
+                "halo of one r_max (it is one-hop, like deepmd-lr's). Run it on one "
+                "device (devices=['cuda']), or train a model with a receptive field of "
+                "one r_max: num_interactions=1, or --interaction "
+                "LocalResidualInteractionBlock for layers 2+."
             )
-        if layers > 1 and born:
+        if hops > 1 and born:
             raise ValueError(
-                f"Born charges and an external field need a one-layer model (this one "
-                f"has {layers}): the engine's Born tensor takes one VJP of the raw "
-                "charges per edge, which is exact only when an atom's charge depends "
-                "on its own edges alone."
+                "Born charges and an external field need a receptive field of one "
+                f"r_max (this model's is {hops} x r_max: {layers} interaction layers, "
+                "not all strictly local): the engine's Born tensor takes one VJP of the "
+                "raw charges per edge, which is exact only when an atom's charge depends "
+                "on its own edges alone. Use num_interactions=1 or local blocks for "
+                "layers 2+."
             )
 
     # ------------------------------------------------------------ the forward

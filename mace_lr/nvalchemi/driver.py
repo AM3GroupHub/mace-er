@@ -31,10 +31,11 @@ separately (diagnostics; costs one more backward).
 
 **One hop.** Edges are searched only into owned atoms, the halo is ``r_max``
 plus a skin, and an owned atom's energy and raw charge are complete from its
-own edges: true for one interaction layer.
+own edges: true when ``receptive_hops == 1`` (one interaction layer, or
+``LocalResidualInteractionBlock`` for layers 2+).
 :meth:`~mace_lr.nvalchemi.model_api.EngineModel.check_supported` refuses
-deeper models on two or more partitions (one partition, the whole periodic
-system, takes any depth).
+models that see further on two or more partitions (one partition, the whole
+periodic system, takes any depth).
 
 Devices are handled DistMLIP-style: one process, tensors moved with ``.to()``,
 no ``torch.distributed``; the same device may be named several times, which is

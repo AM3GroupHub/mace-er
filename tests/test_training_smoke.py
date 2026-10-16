@@ -285,6 +285,48 @@ def test_one_layer_macelr_trains(tmp_path):
     assert rows and {"lr_share_inter", "mean_abs_q"} <= set(rows[-1])
 
 
+@pytest.mark.gpu
+def test_local_two_layer_macelr_trains_and_partitions(tmp_path):
+    """Two layers with the local block: trains, round-trips, partitions over two devices."""
+    work = tmp_path / "work"
+    result = _run(
+        work, "--max_num_epochs", "1", "--num_interactions", "2", "--interaction",
+        "LocalResidualInteractionBlock", "--pair_repulsion", "--distance_transform",
+        "Agnesi", name="local",
+    )  # fmt: skip
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    from mace.tools import AtomicNumberTable
+    from mace.tools.scripts_utils import extract_model
+
+    import mace_lr  # noqa: F401
+    from mace_lr.model import MACELR, LocalResidualInteractionBlock, receptive_hops
+    from mace_lr.nvalchemi import build_evaluator
+    from tests.model_utils import to_batch
+
+    model = torch.load(work / "local.model", weights_only=False, map_location="cpu")
+    model = model.to("cpu")
+    assert isinstance(model, MACELR) and int(model.num_interactions.item()) == 2
+    assert isinstance(model.interactions[1], LocalResidualInteractionBlock)
+    assert receptive_hops(model) == 1
+    frame = ase.io.read(WATER20, index=0)
+    zt = AtomicNumberTable([int(z) for z in model.atomic_numbers])
+    data = to_batch([frame], r_max=float(model.r_max), z_table=zt)
+    out = model(data, compute_force=True)
+    rebuilt = extract_model(model, map_location="cpu")
+    again = rebuilt(data, compute_force=True)
+    assert float((again["energy"] - out["energy"]).abs().max()) <= 1e-10
+    assert float((again["charges"] - out["charges"]).abs().max()) <= 1e-10
+    one = build_evaluator(str(work / "local.model"), frame, memory_headroom=None)
+    two = build_evaluator(
+        str(work / "local.model"), frame, devices=["cuda", "cuda"], memory_headroom=None
+    )
+    e1, f1 = one(frame.get_positions())
+    f1 = f1.clone()
+    e2, f2 = two(frame.get_positions())
+    assert e2 == pytest.approx(e1, abs=1e-9)
+    torch.testing.assert_close(f2, f1, rtol=0, atol=1e-9)
+
+
 @pytest.mark.slow
 def test_stock_model_delegates_to_mace_run_train(tmp_path):
     """Roadmap A.1(5): with --model ScaleShiftMACE the wrapper equals stock mace_run_train.

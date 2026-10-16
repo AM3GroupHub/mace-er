@@ -93,13 +93,19 @@ class TestDecomposition:
 
 class TestDerivatives:
     @pytest.mark.parametrize(
-        "lr,atol_max,atol_rms",
-        [(REFERENCE_LR, 1e-6, 1e-7), (PME_LR, 1e-3, 1e-4)],
-        ids=["reference", "pme"],
+        "lr,atol_max,atol_rms,local",
+        [
+            (REFERENCE_LR, 1e-6, 1e-7, False),
+            (PME_LR, 1e-3, 1e-4, False),
+            (REFERENCE_LR, 1e-6, 1e-7, True),
+        ],
+        ids=["reference", "pme", "local"],
     )
-    def test_forces_match_finite_differences(self, device, lr, atol_max, atol_rms):
+    def test_forces_match_finite_differences(
+        self, device, lr, atol_max, atol_rms, local
+    ):
         """Forces equal minus the finite-difference gradient of the energy."""
-        model = make_model(lr_arguments=lr, device=device)
+        model = make_model(lr_arguments=lr, device=device, local=local)
         data = to_batch([water_box(4, 6.0, 0), rocksalt(reps=1, a=3.0)], device=device)
         out = model(data, compute_force=True)
         atoms = [0, 1, 5, 11, 12, 15, 19]
@@ -110,11 +116,19 @@ class TestDerivatives:
         assert float(out["forces"].abs().max()) > 0.1
 
     @pytest.mark.parametrize(
-        "lr,atol", [(REFERENCE_LR, 1e-7), (PME_LR, 1e-5)], ids=["reference", "pme"]
+        "lr,atol,local",
+        [
+            (REFERENCE_LR, 1e-7, False),
+            (PME_LR, 1e-5, False),
+            (REFERENCE_LR, 1e-7, True),
+        ],
+        ids=["reference", "pme", "local"],
     )
-    def test_virials_and_stress_match_finite_difference_strain(self, device, lr, atol):
+    def test_virials_and_stress_match_finite_difference_strain(
+        self, device, lr, atol, local
+    ):
         """Stress: nine signed components per graph, including the long-range virial."""
-        model = make_model(lr_arguments=lr, device=device)
+        model = make_model(lr_arguments=lr, device=device, local=local)
         data = to_batch([water_box(4, 6.0, 0), rocksalt(reps=1, a=3.0)], device=device)
         out = model(data, compute_force=True, compute_virials=True, compute_stress=True)
         fd = fd_virials(model, data)
@@ -232,14 +246,22 @@ class TestCharges:
         )
 
     @pytest.mark.parametrize(
-        "lr,trans_tol",
-        [(REFERENCE_LR, 1e-10), (PME_LR, 1e-4)],
-        ids=["reference", "pme"],
+        "lr,trans_tol,local,layers",
+        [
+            (REFERENCE_LR, 1e-10, False, 2),
+            (PME_LR, 1e-4, False, 2),
+            (REFERENCE_LR, 1e-10, True, 2),
+            (REFERENCE_LR, 1e-10, True, 3),
+        ],
+        ids=["reference", "pme", "local2", "local3"],
     )
-    def test_invariances(self, device, lr, trans_tol):
+    def test_invariances(self, device, lr, trans_tol, local, layers):
         """Rotation, permutation, periodic image shift exact; generic translation
-        exact for the reference method, at the mesh discretisation level for PME."""
-        model = make_model(lr_arguments=lr, device=device)
+        exact for the reference method, at the mesh discretisation level for PME.
+        Also for two and three local layers (the angular projections are scalars)."""
+        model = make_model(
+            lr_arguments=lr, device=device, local=local, num_interactions=layers
+        )
         atoms = water_box(4, 6.0, 0)
         base = model(
             to_batch([atoms], device=device), compute_force=True, compute_stress=True

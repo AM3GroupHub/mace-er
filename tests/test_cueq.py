@@ -44,10 +44,14 @@ def _compare(a, b, keys, atol):
         torch.testing.assert_close(a[key], b[key], rtol=0, atol=atol, msg=key)
 
 
-@pytest.mark.parametrize("layers", [1, 2])
+@pytest.mark.parametrize(
+    "layers,local", [(1, False), (2, False), (2, True)], ids=["1", "2", "2local"]
+)
 @pytest.mark.parametrize("long_range", [True, False])
-def test_round_trip_is_exact_in_float64(layers, long_range):
-    model = build(long_range=long_range, layers=layers)
+def test_round_trip_is_exact_in_float64(layers, local, long_range):
+    if local and not long_range:
+        pytest.skip("a plain ScaleShiftMACE cannot run the local block (no envelope)")
+    model = build(long_range=long_range, layers=layers, local=local)
     data = _data()
     ref = model(dict(data), compute_force=True, compute_stress=True)
     fast = cueq.to_cueq(model)
@@ -186,12 +190,13 @@ def test_the_calculator(tmp_path):
     np.testing.assert_allclose(results[True][2], results[False][2], atol=1e-12)
 
 
+@pytest.mark.parametrize("local", [False, True], ids=["one_layer", "local"])
 @pytest.mark.parametrize("n", [1, 2])
 @pytest.mark.parametrize("padding", ["compact", "masked"])
-def test_the_md_engine(n, padding):
+def test_the_md_engine(n, padding, local):
     from mace_lr.nvalchemi import DistributedEvaluator
 
-    model = build()
+    model = build(layers=2, local=True) if local else build()
     coord, atype, cell = frame(n_mol=16, box=14.0)
     c, a, h = (t[0].cpu().numpy() for t in (coord, atype, cell))
     out = {}

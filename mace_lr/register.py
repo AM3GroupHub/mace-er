@@ -300,7 +300,24 @@ def install_core() -> None:
     )
     model_script_utils.load_foundations_elements = load_foundations_elements
     _install_sync_free_product()
+    _register_interaction_class()
     _ORIGINALS["core_installed"] = True
+
+
+def _register_interaction_class() -> None:
+    """``--interaction LocalResidualInteractionBlock``: the block by name.
+
+    ``configure_model`` resolves ``args.interaction`` through the plain dict
+    ``mace.modules.interaction_classes``; :func:`extend_arg_parser` adds the
+    name to the argparse choices.
+    """
+    from mace import modules  # noqa: PLC0415
+
+    from mace_lr.model.local_block import LocalResidualInteractionBlock  # noqa: PLC0415
+
+    modules.interaction_classes.setdefault(
+        "LocalResidualInteractionBlock", LocalResidualInteractionBlock
+    )
 
 
 def _install_sync_free_product() -> None:
@@ -358,6 +375,14 @@ def load_foundations_elements(
     (type or width) are left freshly initialised, with a warning.
     """
     original = _ORIGINALS["load_foundations_elements"]
+    n_found = int(model_foundations.num_interactions)
+    if _has_local_block(model_foundations) or (_has_local_block(model) and n_found > 1):
+        raise ValueError(
+            "foundation transfer with LocalResidualInteractionBlock layers is not "
+            "supported yet: MACE's loader expects linear_up and a MACE skip_tp in "
+            "every layer it copies. Train the local model from scratch (or from a "
+            "one-layer foundation, which touches layer 1 only)."
+        )
     model = original(
         model, model_foundations, table, load_readout=load_readout, **kwargs
     )
@@ -531,8 +556,16 @@ def read_lr_arguments(spec: str | dict[str, Any] | None) -> dict[str, Any] | Non
     )
 
 
+def _has_local_block(model) -> bool:
+    return any(
+        getattr(type(block), "strictly_local", False)
+        for block in getattr(model, "interactions", [])
+    )
+
+
 def extend_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
-    """Add ``MACELR`` to ``--model`` and the ``--lr_arguments`` option (wrapper CLI)."""
+    """Add ``MACELR`` to ``--model``, the local block to ``--interaction``, and
+    the ``--lr_arguments`` option (wrapper CLI)."""
     model_action = parser._option_string_actions.get("--model")  # noqa: SLF001
     if (
         model_action is not None
@@ -540,6 +573,14 @@ def extend_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParse
         and "MACELR" not in model_action.choices
     ):
         model_action.choices = list(model_action.choices) + ["MACELR"]
+    # Not --interaction_first: the first layer must stay a MACE block.
+    action = parser._option_string_actions.get("--interaction")  # noqa: SLF001
+    if (
+        action is not None
+        and action.choices is not None
+        and "LocalResidualInteractionBlock" not in action.choices
+    ):
+        action.choices = list(action.choices) + ["LocalResidualInteractionBlock"]
     if "--lr_arguments" not in parser._option_string_actions:  # noqa: SLF001
         parser.add_argument(
             "--lr_arguments",

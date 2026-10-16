@@ -133,10 +133,11 @@ row-major) as `Z~ = √ε∞ Z`, deepmd-lr's protocol: `--fit_configs` (the
 validation set) fits `√ε∞` by least squares and the test set is evaluated at
 that value; `--eps_inf` values are reported too. Prints MAE / RMSE over all
 components, diagonal and off-diagonal, the isotropic charge per element and
-the acoustic sum rule. A one-layer model is needed by the engine; for any
-depth, `mace_lr.model.born.born_charges_reference(model, atoms)` takes the
-explicit autograd Jacobian instead (slow, and the cell must be larger than
-twice the receptive field).
+the acoustic sum rule. The engine needs a receptive field of one `r_max`
+(one layer, or local blocks for layers 2+); for any depth,
+`mace_lr.model.born.born_charges_reference(model, atoms)` takes the explicit
+autograd Jacobian instead (slow, and the cell must be larger than twice
+`receptive_hops × r_max`).
 
 ## Python access
 

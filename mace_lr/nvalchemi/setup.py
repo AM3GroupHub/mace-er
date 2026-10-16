@@ -121,8 +121,9 @@ def build_evaluator(
 ) -> DistributedEvaluator:
     """Load a MACE / MACELR ``.model`` (or take a model) and wrap it for ``atoms``.
 
-    One device is the normal case; several partition across GPUs (one-layer
-    models only). ``kwargs`` forwards to :class:`DistributedEvaluator` --
+    One device is the normal case; several partition across GPUs (models
+    with a receptive field of one ``r_max`` only: one layer, or local blocks
+    for layers 2+). ``kwargs`` forwards to :class:`DistributedEvaluator` --
     ``compute_virial`` for NPT, ``efield`` for a field run, ``total_charge``,
     ``charge_filter`` and so on; the total charge defaults to
     ``atoms.info["charge"]`` or ``["total_charge"]`` when present (both must

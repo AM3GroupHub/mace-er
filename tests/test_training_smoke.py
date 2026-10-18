@@ -285,6 +285,43 @@ def test_one_layer_macelr_trains(tmp_path):
     assert rows and {"lr_share_inter", "mean_abs_q"} <= set(rows[-1])
 
 
+@pytest.mark.gpu
+def test_train_charge_head_only_keeps_the_short_range_weights(tmp_path):
+    """The curriculum stage: from a trained MACELR, only the charge head changes."""
+    work = tmp_path / "work"
+    first = _run(work, "--max_num_epochs", "1", "--num_interactions", "1", name="base")
+    assert first.returncode == 0, first.stdout[-4000:] + first.stderr[-4000:]
+    stage = _run(
+        work, "--max_num_epochs", "2", "--num_interactions", "1", "--foundation_model",
+        str(work / "base.model"), "--multiheads_finetuning", "False", "--E0s",
+        "foundation", "--train_charge_head_only", name="head",
+    )  # fmt: skip
+    assert stage.returncode == 0, stage.stdout[-4000:] + stage.stderr[-4000:]
+    assert (
+        "--train_charge_head_only: training the charge head"
+        in stage.stdout + stage.stderr
+    )
+    base = torch.load(
+        work / "base.model", weights_only=False, map_location="cpu"
+    ).state_dict()
+    head = torch.load(
+        work / "head.model", weights_only=False, map_location="cpu"
+    ).state_dict()
+    frozen = [k for k in head if k in base and not k.startswith("charge_readouts.")]
+    # scale_shift.shift comes back per head ([1]) from the foundation path: compare values
+    assert frozen and all(
+        torch.equal(head[k].reshape(-1), base[k].reshape(-1)) for k in frozen
+    )
+    assert any(
+        not torch.equal(head[k], base[k])
+        for k in head
+        if k.startswith("charge_readouts.")
+    )
+    refused = _run(work, "--max_num_epochs", "1", "--num_interactions", "1",
+                   "--train_charge_head_only", name="nofound")  # fmt: skip
+    assert refused.returncode != 0 and "needs" in refused.stderr
+
+
 @pytest.mark.slow
 def test_stock_model_delegates_to_mace_run_train(tmp_path):
     """Roadmap A.1(5): with --model ScaleShiftMACE the wrapper equals stock mace_run_train.

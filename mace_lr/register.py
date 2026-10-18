@@ -246,6 +246,33 @@ def get_params_options(
     """
     options = _ORIGINALS["get_params_options"](args, model)
     charge_readouts = getattr(model, "charge_readouts", None)
+    if getattr(args, "train_charge_head_only", False):
+        # A curriculum stage: the short-range model (and E0, scale, shift) is
+        # frozen, only the charge head learns, from the energy/force residual
+        # the long-range term must explain. Frozen parameters leave every
+        # optimizer group, or weight decay would still move them.
+        if charge_readouts is None:
+            raise ValueError("--train_charge_head_only needs a MACELR (a charge head)")
+        head = {id(p) for p in charge_readouts.parameters()}
+        for p in model.parameters():
+            if id(p) not in head:
+                p.requires_grad_(False)
+        factors = json.loads(getattr(args, "lr_params_factors", "{}") or "{}")
+        options["params"] = [
+            {
+                "name": "charge_readouts",
+                "params": list(charge_readouts.parameters()),
+                "weight_decay": 0.0,
+                "lr": factors.get("charge_readouts_lr_factor", 1.0) * args.lr,
+            }
+        ]
+        n_head = sum(p.numel() for p in charge_readouts.parameters())
+        n_all = sum(p.numel() for p in model.parameters())
+        logging.info(
+            f"--train_charge_head_only: training the charge head ({n_head} parameters), "
+            f"the other {n_all - n_head} are frozen"
+        )
+        return options
     if charge_readouts is not None:
         factors = json.loads(getattr(args, "lr_params_factors", "{}") or "{}")
         options["params"].append(
@@ -546,6 +573,14 @@ def extend_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParse
             type=str,
             default=None,
             help="long_range block for MACELR: path to a YAML/JSON file, or inline JSON",
+        )
+    if "--train_charge_head_only" not in parser._option_string_actions:  # noqa: SLF001
+        parser.add_argument(
+            "--train_charge_head_only",
+            action="store_true",
+            help="MACELR fine-tuning stage: freeze every parameter except the charge "
+            "head (charge_readouts), which learns from the energy/force residual; "
+            "needs --foundation_model",
         )
     if "--charge_shift_weight" not in parser._option_string_actions:  # noqa: SLF001
         parser.add_argument(

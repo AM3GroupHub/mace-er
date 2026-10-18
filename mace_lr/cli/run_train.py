@@ -66,6 +66,15 @@ def prepare_args(args):
         raise ValueError(
             "--charge_shift_weight needs --model MACELR (only MACELR has charges to constrain)"
         )
+    if getattr(args, "train_charge_head_only", False):
+        if getattr(args, "model", None) != "MACELR":
+            raise ValueError("--train_charge_head_only needs --model MACELR")
+        if getattr(args, "foundation_model", None) is None:
+            raise ValueError(
+                "--train_charge_head_only freezes the short-range model, so it needs "
+                "a trained one: pass --foundation_model <model> (a ScaleShiftMACE or "
+                "a MACELR)"
+            )
     args = alias_model_args(args)
     if getattr(args, "model_requested", None) == "MACELR":
         if (

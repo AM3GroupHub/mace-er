@@ -174,8 +174,9 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 - Born charges and fields need a one-layer model, and are refused together
   with `compute_virial` (field) and a charge filter. An independent check for
   any depth, by explicit autograd Jacobian on the batched model, is
-  `mace_lr.model.born.born_charges_reference`; `scripts/eval_bec.py`
-  compares Born tensors with DFT ([evaluation.md](evaluation.md)).
+  `mace_lr.model.born.born_charges_reference`; the untracked experiment
+  script `experiments/test_eval/eval_bec.py` compares Born tensors with DFT
+  ([evaluation.md](evaluation.md)).
 
 ## Slabs
 

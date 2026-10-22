@@ -47,9 +47,9 @@ def test_mace_version_pinned():
 def test_dependency_versions():
     assert _vtuple(torch.__version__) >= (2, 8, 0), torch.__version__
     nv = metadata.version("nvalchemi-toolkit-ops")
-    assert (0, 4, 1) <= _vtuple(nv) < (0, 5, 0), nv
+    assert (0, 5, 0) <= _vtuple(nv) < (0, 6, 0), nv
     warp = metadata.version("warp-lang")
-    assert _vtuple(warp) >= (1, 13, 0), warp
+    assert _vtuple(warp) >= (1, 16, 0), warp
     assert metadata.version("e3nn") == "0.4.4"
 
 

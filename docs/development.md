@@ -9,7 +9,7 @@ pytest -q --runslow       # also the slow physics tests (NVE drift, CLI runs)
 ```
 
 float64 is the reference dtype of every test. Two tests are expected
-failures that pin known nvalchemiops 0.4.1 defects; they turn into failures
+failures that pin known nvalchemiops defects; they turn into failures
 when upstream fixes them. One test checks the wall-clock cost of the
 long-range term and fails on a GPU shared with another job.
 

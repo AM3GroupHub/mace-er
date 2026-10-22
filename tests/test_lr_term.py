@@ -372,13 +372,11 @@ class TestGradients:
             fn, inputs, eps=1e-6, atol=1e-5, rtol=1e-3, nondet_tol=nondet_tol
         )
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="nvalchemiops 0.4.1: ewald_reciprocal_space double backward is wrong for a "
-        "non-uniform per-atom cotangent (MACE's per-system path is exact). Pinned so an "
-        "upstream fix is noticed.",
-    )
-    def test_gradgradcheck_ewald_per_atom_is_wrong_upstream(self, device, nondet_tol):
+    def test_gradgradcheck_ewald_per_atom_cotangent(self, device, nondet_tol):
+        """The per-atom double backward of ``ewald_reciprocal_space``. Wrong
+        for a non-uniform per-atom cotangent in nvalchemiops 0.4.1 (pinned
+        as an xfail then; MACE's per-system path was exact), right since
+        0.5.0."""
         pos, q, cell = triclinic(device=device)
         term = LongRangeEnergy(alpha=0.5, **TIGHT)
         inputs = (pos.clone().requires_grad_(True), q.clone().requires_grad_(True))

@@ -25,14 +25,15 @@ What you get:
 - optional NVIDIA cuEquivariance kernels (`--enable_cueq True`,
   `enable_cueq=True`), about 2× faster MD from a thousand atoms;
 - **`mace_lr.nvalchemi`**, a GPU molecular-dynamics engine (NVE, Langevin,
-  Nosé–Hoover, NPT, FIRE relaxation, Born charges and fields, multi-GPU
+  Nosé–Hoover, NPT, FIRE and L-BFGS relaxation of atoms and cell, Born
+  charges and fields, multi-GPU
   partitioning for one-layer models).
 
 ## Install
 
 ```bash
 conda activate mace          # an env with mace-torch 0.3.15 and a CUDA torch
-pip install "nvalchemi-toolkit-ops==0.4.1" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest
+pip install "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest
 pip install -e . --no-deps
 python scripts/env_smoke.py --device cuda
 ```

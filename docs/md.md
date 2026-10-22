@@ -132,13 +132,25 @@ run next.
 
 ## Relaxation
 
-`FIRE(ev, atoms, ...)` (ASE's defaults) and `FIRE2(ev, atoms, ...)` (FIRE 2.0)
-with `run(fmax=..., steps=...)`. `relax_cell=None | "isotropic" |
+`FIRE(ev, atoms, ...)` (ASE's defaults), `FIRE2(ev, atoms, ...)` (FIRE 2.0)
+and `LBFGS(ev, atoms, memory=6, maxstep=0.2)` (limited-memory BFGS under a
+trust region, no line search) with `run(fmax=..., steps=...)`. On a
+192-water frame of the Phase A model L-BFGS reached 0.05 eV/Å in 94 steps
+from an MD snapshot against 170 for FIRE and 281 for FIRE2, and in 90–122
+steps with the cell from a 4 % stretch against 198–321 and 261–350. `relax_cell=None | "isotropic" |
 "orthorhombic" | "full"` relaxes the cell too towards `pressure_au` (needs
-`compute_virial=True`; `run(smax=...)` sets the stress tolerance). A run that
-diverges, does not converge, raises the energy or changes the covalent bond
-topology raises `RelaxationError` (`check=False` accepts it anyway). Relax a
-packed starting structure before MD: a model has never seen its clashes.
+`compute_virial=True`; `run(smax=...)` sets the stress tolerance). The cell
+moves on nvalchemiops' own variable-cell kernels with six parameters, so it
+cannot rotate: a cell that is not in the triangular form a kernel needs is
+rotated into it for the run and everything comes back in the start's
+orientation (first lattice vector's direction and second's plane kept), log
+rows and trajectory frames included; a diagonal cell is never rotated. A run
+that diverges, does not converge, raises the energy or changes the covalent
+bond topology raises `RelaxationError` (`check=False` accepts it anyway); an
+evaluation that raises or returns a non-finite value leaves `atoms` and the
+evaluator consistent in the start's frame with no stale result attached.
+Relax a packed starting structure before MD: a model has never seen its
+clashes.
 
 ## Several GPUs
 

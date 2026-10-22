@@ -119,9 +119,9 @@ noticed.
 Other verified traps: `int64 batch_idx` raises in PME; a **zero cell gives
 NaN silently**; `mesh_spacing=` sizes the mesh from `cell[0]` only; Ewald with
 *detached* k-vectors gives an unphysical virial; Ewald double backward with a
-non-uniform per-atom cotangent is wrong (per-system cotangent, MACE's path, is
-exact; the Hessian contracts the per-atom energies with a uniform cotangent,
-so it stays on the exact path); `compute_slab_correction` uses raw unwrapped z; PME is
+non-uniform per-atom cotangent was wrong in 0.4.1 and is right since 0.5.0
+(`tests/test_lr_term.py` checks it; MACE's per-system path was exact
+throughout); `compute_slab_correction` uses raw unwrapped z; PME is
 translation-variant at the discretisation level (rel ~6e-5 at a 10³ mesh);
 `torch.jit.script` of the call fails; `torch.compile` cannot double-backward.
 

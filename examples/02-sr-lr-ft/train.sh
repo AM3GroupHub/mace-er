@@ -31,14 +31,14 @@ mace_lr_run_train --name water_sr --model ScaleShiftMACE --E0s average \
   --lr 0.01 --max_num_epochs "$EPOCHS" "${COMMON[@]}"
 
 # LR: the trained SR model becomes the foundation; only the charge head trains.
-# It ends with nearly zero charges: the E/F residual of a converged short-range
-# model carries no electrostatic signal. That is the intended starting point.
+# On the converged water benchmark this stage produced small charges. The
+# short smoke run need not do so; inspect the diagnostics rather than assuming it.
 mace_lr_run_train --name water_lr --model MACELR --lr_arguments long_range.yaml \
   --foundation_model water_sr.model --multiheads_finetuning False --E0s foundation \
   --train_charge_head_only --lr 0.01 --max_num_epochs "$LR_EPOCHS" "${COMMON[@]}"
 
 # FT: everything trains, from the LR model, at a tenth of the learning rate.
-# The charges grow from zero only where they lower the energy/force loss.
+# Small, nonzero charges can grow as both contributions adapt to the E/F loss.
 mace_lr_run_train --name water_ft --model MACELR --lr_arguments long_range.yaml \
   --foundation_model water_lr.model --multiheads_finetuning False --E0s foundation \
   --lr 0.001 --max_num_epochs "$FT_EPOCHS" "${COMMON[@]}"

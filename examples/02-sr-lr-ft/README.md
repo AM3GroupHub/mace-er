@@ -16,17 +16,15 @@ EPOCHS=50 ./train.sh       # longer smoke; LR_EPOCHS / FT_EPOCHS override per st
 | LR | `water_lr.model` | only the charge head, grafted onto the frozen SR model (`--foundation_model water_sr.model --train_charge_head_only`) | 0.01 |
 | FT | `water_ft.model` | everything, jointly, from the LR model | 0.001 |
 
-Why three stages. Trained jointly from scratch, the charge head settles on large,
-nearly rigid charges whose response to the environment is too weak, so Born
-effective charges come out 30 % too small in their anisotropic part. The LR
-stage is deliberately uninformative: fitted to the residual of a converged
-short-range model, the head switches the long-range term off (charges of a few
-thousandths of an electron). The FT stage then lets the charges grow from zero
-only where they lower the energy and force loss, which gives the most
-responsive charges of any E/F-only recipe tried (on the full water set: Born
-charge MAE 0.041 e against DFT with one seed, 0.055 e with another; the static
-charge magnitude the fine-tune settles on is seed dependent, and the Born
-charge quality follows it).
+This curriculum tests how initialization affects the division of energy between
+the short-range model and electrostatics. In the water benchmark, joint training
+from scratch produced nearly rigid charges and underestimated BEC anisotropy.
+The LR stage on a converged SR model produced small charges; the FT stage then
+allowed both contributions to adapt. This has not established a consistent BEC
+improvement: the full-data runs gave Born-charge MAE 0.041 e for one seed and
+0.055 e for another. Small charges alone do not establish a correct electrical
+response, and exactly zero charges would give zero gradients through the
+quadratic electrostatic energy.
 
 What to look at. `mace_lr_diagnose` at the end prints the per-element charges,
 the long-range energy share and the PME-versus-Ewald mesh check. On this smoke

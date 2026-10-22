@@ -4,7 +4,7 @@
 # written out only to make it visible.
 charge_net:
   type: mlp
-  neuron: [64, 64]
+  neuron: [64]                   # MACE's readout has one hidden layer
   activation_function: silu
   charge_scale: 0.1
   envelope: [0.5, 0.8]

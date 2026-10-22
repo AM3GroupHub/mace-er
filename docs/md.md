@@ -145,10 +145,11 @@ cannot rotate: a cell that is not in the triangular form a kernel needs is
 rotated into it for the run and everything comes back in the start's
 orientation (first lattice vector's direction and second's plane kept), log
 rows and trajectory frames included; a diagonal cell is never rotated. A run
-that diverges, does not converge, raises the energy or changes the covalent
-bond topology raises `RelaxationError` (`check=False` accepts it anyway); an
-evaluation that raises or returns a non-finite value leaves `atoms` and the
-evaluator consistent in the start's frame with no stale result attached.
+that does not converge, raises the energy or changes the covalent-bond
+topology raises `RelaxationError`, unless `check=False`. Divergence and
+non-finite energy, force or virial always stop the run. A failed evaluation,
+including one during frame restoration, leaves `atoms` and the evaluator in
+the start's orientation with their cached results invalidated.
 Relax a packed starting structure before MD: a model has never seen its
 clashes.
 

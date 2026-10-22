@@ -288,10 +288,10 @@ class Thermo:
     def fresh(self) -> bool:
         """Whether :attr:`forces` still hold this object's own evaluation.
 
-        False before the first :meth:`evaluate`, and after any other object
-        sharing the evaluator has evaluated since -- the buffer is shared.
+        False before the first :meth:`evaluate`, after the evaluator discards
+        its results, or after another object has evaluated on the shared buffer.
         """
-        return self._seen_calls == self.evaluator.calls
+        return self._seen_calls == self.evaluator.calls and bool(self.evaluator.results)
 
     def set_cell(self, cell: Any = None) -> None:
         """Push the cell to the evaluator and refresh the volume.

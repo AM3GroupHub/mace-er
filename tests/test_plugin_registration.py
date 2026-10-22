@@ -185,9 +185,12 @@ class TestOptimizerGroups:
         ]
         assert max(moved) > 0.0
 
-    def test_train_charge_head_only_freezes_everything_else(self, device):
+    @pytest.mark.parametrize("frozen", [False, True])
+    def test_train_charge_head_only_freezes_everything_else(self, device, frozen):
         """One optimizer group, the charge head; no other parameter moves."""
         model = make_model(device=device)
+        if frozen:
+            model.requires_grad_(False)  # load_model returns an inference model
         options = scripts_utils.get_params_options(
             _train_args(train_charge_head_only=True), model
         )

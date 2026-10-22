@@ -22,7 +22,7 @@ jobs:
         run: pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.11.0"
       - name: Install pinned dependencies
         run: |
-          pip install "mace-torch==0.3.15" "nvalchemi-toolkit-ops==0.4.1" "warp-lang==1.17.0" \
+          pip install "mace-torch==0.3.15" "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0" \
                       "torch-pme==0.5.0" pytest pytest-xdist
           pip install -e . --no-deps
           pip check

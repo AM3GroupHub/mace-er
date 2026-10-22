@@ -76,7 +76,9 @@ Langevin(ev, atoms, 0.5 * units.fs, temperature_K=300, friction=0.01 / units.fs)
 ```
 
 A complete small example (20 water frames, about a minute on one GPU) is in
-[examples/01-bulk](examples/01-bulk/README.md).
+[examples/01-bulk](examples/01-bulk/README.md); the three-stage SR → LR → FT
+curriculum that trains the charge head from energies and forces alone is
+[examples/02-sr-lr-ft](examples/02-sr-lr-ft/README.md).
 
 ## Documentation
 

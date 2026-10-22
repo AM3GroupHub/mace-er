@@ -162,6 +162,8 @@ from the energy/force residual the long-range term has to explain. It needs
 `--model MACELR` and `--foundation_model` (a `ScaleShiftMACE`, or a MACELR whose
 charge head is then transferred). A joint fine-tune at a small learning rate
 can follow, with the stage's `.model` as the next `--foundation_model`.
+[examples/02-sr-lr-ft](../examples/02-sr-lr-ft/README.md) runs the whole
+SR → LR → FT sequence on the 20-frame water set.
 
 ## Charge filter
 

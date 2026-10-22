@@ -5,11 +5,14 @@
 ```python
 from mace_lr.ase import LongRangeCalculator
 
-atoms.info["charge"] = 0.0          # or "total_charge"; default 0
+atoms.info["charge"] = 0.0  # or "total_charge"; default 0
 atoms.calc = LongRangeCalculator(model_paths="water.model", device="cuda")
-atoms.get_potential_energy(); atoms.get_forces(); atoms.get_stress()
-atoms.calc.results["charges"]             # projected latent charges, e
-atoms.calc.results["energy_long_range"]   # and energy_short_range, charges_raw, node_lr_energy
+atoms.get_potential_energy()
+atoms.get_forces()
+atoms.get_stress()
+atoms.calc.results["charges"]  # projected latent charges, e
+# also energy_short_range, energy_long_range, charges_raw, node_lr_energy
+atoms.calc.results["energy_long_range"]
 ```
 
 It is MACE's `MACECalculator` (all its arguments work: `head=`,
@@ -139,9 +142,10 @@ be larger than twice the receptive field).
 import torch, mace_lr
 from mace_lr.model import MACELR
 
-model = torch.load("water.model", weights_only=False).to("cuda")   # .to(): see troubleshooting.md
+# .to(): see troubleshooting.md
+model = torch.load("water.model", weights_only=False).to("cuda")
 out = model(batch, compute_force=True, compute_stress=True)
 out["energy"], out["forces"], out["charges"], out["energy_long_range"]
-model.set_long_range(method="ewald", accuracy=1e-8)   # runtime settings
-model.set_charge_filter(False)                         # simulation-time override
+model.set_long_range(method="ewald", accuracy=1e-8)  # runtime settings
+model.set_charge_filter(False)  # simulation-time override
 ```

@@ -10,15 +10,23 @@ from ase import units
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from mace_lr.nvalchemi import FIRE2, Langevin, build_evaluator, read_structure
 
-atoms = read_structure("water.xyz")             # bulk cell or slab; a slab gets vacuum
-ev = build_evaluator("water.model", atoms)      # one GPU; devices=[...] for several
+atoms = read_structure("water.xyz")  # bulk cell or slab; a slab gets vacuum
+ev = build_evaluator("water.model", atoms)  # one GPU; devices=[...] for several
 
-FIRE2(ev, atoms).run(fmax=0.05, steps=2000)      # relax first
+FIRE2(ev, atoms).run(fmax=0.05, steps=2000)  # relax first
 MaxwellBoltzmannDistribution(atoms, temperature_K=300)
 Stationary(atoms)
-md = Langevin(ev, atoms, 0.5 * units.fs, temperature_K=300,
-              friction=0.01 / units.fs, logfile="md.log", loginterval=100,
-              trajectory="md.extxyz", traj_interval=400)
+md = Langevin(
+    ev,
+    atoms,
+    0.5 * units.fs,
+    temperature_K=300,
+    friction=0.01 / units.fs,
+    logfile="md.log",
+    loginterval=100,
+    trajectory="md.extxyz",
+    traj_interval=400,
+)
 md.run(100_000)
 ```
 
@@ -92,10 +100,17 @@ the wall clock is how a cluster job segments a long run, see deepmd-lr's
 ### Checkpoints
 
 ```python
-md = Langevin(ev, atoms, dt, temperature_K=300, friction=0.01 / units.fs,
-              checkpoint="run.ckpt.npz", checkpoint_interval=10_000)
+md = Langevin(
+    ev,
+    atoms,
+    dt,
+    temperature_K=300,
+    friction=0.01 / units.fs,
+    checkpoint="run.ckpt.npz",
+    checkpoint_interval=10_000,
+)
 ...
-md = Langevin.from_checkpoint(ev, atoms, "run.ckpt.npz")   # continues exactly
+md = Langevin.from_checkpoint(ev, atoms, "run.ckpt.npz")  # continues exactly
 ```
 
 Restart trims the original log and extxyz trajectory to their checkpoint

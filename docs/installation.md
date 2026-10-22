@@ -54,7 +54,7 @@ seconds with an empty cache).
 ## Importing
 
 ```python
-import mace_lr          # registers MACELR with MACE (import it before loading a .model)
+import mace_lr  # registers MACELR with MACE (import it before loading a .model)
 from mace_lr.model import MACELR
 ```
 

@@ -1,22 +1,34 @@
 """Born effective charges of the batched model by explicit autograd, any depth.
 
-The engine's Born tensor (:mod:`mace_lr.nvalchemi.born`, deepmd-lr's
-definition) is the local, translation-invariant
+With ``J_{ji,b} = d q~_j / d r_{i,b}`` the Jacobian of the raw charges (before
+the total-charge projection), ``q`` the projected charges and ``d_ij = r_j -
+r_i`` on the minimum image, three per-atom tensors are assembled:
 
 .. math::
-    Z_{i,ab} = q_i \\delta_{ab} + \\tfrac12 \\sum_j d_{ij,a}
-    \\left( \\frac{\\partial \\tilde q_i}{\\partial r_{j,b}}
-         + \\frac{\\partial \\tilde q_j}{\\partial r_{i,b}} \\right),
-    \\qquad d_{ij} = r_j - r_i \\ (\\text{minimum image}),
+    Z^{flux}_{i,ab} &= q_i \\delta_{ab} + \\sum_j d_{ij,a} J_{ji,b} \\\\
+    Z^{exact}_{i,ab} &= Z^{flux}_{i,ab} - \\tfrac1N \\Big(\\sum_j d_{ij,a}\\Big) S_{i,b},
+        \\qquad S_i = \\sum_j J_{ji} \\\\
+    Z^{pair}_{i,ab} &= q_i \\delta_{ab} + \\tfrac12 \\sum_j d_{ij,a} (J_{ji,b} + J_{ij,b})
 
-with ``q`` the projected charges and ``q~`` the raw ones (before the
-total-charge projection); it is not the derivative of ``sum_j q_j r_j``, which
-a periodic cell leaves undefined. The engine assembles it from one VJP per
-edge, exact for one interaction layer. Here the Jacobian is taken by autograd,
-one backward per atom: slow, independent of the engine's edge assembly, and
-valid for any depth as long as every pair interacts through one image, i.e.
-the receptive field ``num_interactions * r_max`` is below half the shortest
-cell height (refused otherwise: use a supercell).
+``observable="exact"`` is the derivative of the dipole ``sum_j q_j r_j`` of
+the projected charges, exact (and acoustic-sum-rule exact) for an isolated
+system; under periodic boundaries the dipole is defined only modulo the
+polarization quantum, the minimum-image centroid term is one choice among
+many, and the sum rule is then missed by the image-wrap terms (~0.002 e per
+atom in bulk water). ``"flux"`` drops the centroid term altogether -- the
+local, translation-invariant dipole derivative, DFPT's ``Z*`` and the
+``k -> 0`` limit of LES's periodic-polarization derivative, differing from
+``"exact"`` by that term (large on a few-atom fixture, ~0.002 e rms in bulk
+water); ``"pair"`` is deepmd-lr's symmetrised pair response (the
+engine's historical default, :mod:`mace_lr.nvalchemi.born`), which obeys the
+sum rule by construction but is not the dipole derivative.
+
+The engine assembles ``"pair"`` and ``"flux"`` from one VJP per edge, exact
+for one interaction layer. Here the Jacobian is taken by autograd, one
+backward per atom: slow, independent of the engine's edge assembly, and valid
+for any depth as long as every pair interacts through one image, i.e. the
+receptive field ``num_interactions * r_max`` is below half the shortest cell
+height (refused otherwise: use a supercell).
 """
 
 from __future__ import annotations
@@ -29,7 +41,10 @@ import torch
 
 from mace_lr.io import data_loader
 
-__all__ = ["born_charges_reference"]
+__all__ = ["BORN_REFERENCE_OBSERVABLES", "born_charges_reference"]
+
+#: Per-atom definitions this reference can assemble (module docstring).
+BORN_REFERENCE_OBSERVABLES = ("pair", "flux", "exact")
 
 
 def _minimum_image(delta: torch.Tensor, cell: torch.Tensor, pbc) -> torch.Tensor:
@@ -48,8 +63,14 @@ def born_charges_reference(
     total_charge_key: str = "total_charge",
     n_atoms: int | None = None,
     rows_per_backward: int = 64,
+    observable: str = "pair",
 ) -> np.ndarray:
     """``(N, 3, 3)`` raw Born tensors (``eps_inf = 1``, the model's own sign).
+
+    ``observable`` is ``"pair"`` (default, the engine's historical tensor),
+    ``"flux"`` (the dipole derivative; compare this one with DFPT) or
+    ``"exact"`` (``"flux"`` plus the projection's centroid term): see the
+    module docstring.
 
     ``n_atoms`` restricts the result to the first atoms (a supercell built
     with ``atoms.repeat`` lists the original cell first, so a model whose
@@ -71,6 +92,10 @@ def born_charges_reference(
         raise ValueError(f"n_atoms must be between 1 and {n}, got {m}")
     if rows < 1:
         raise ValueError("rows_per_backward must be positive")
+    if observable not in BORN_REFERENCE_OBSERVABLES:
+        raise ValueError(
+            f"observable must be one of {BORN_REFERENCE_OBSERVABLES}, got {observable!r}"
+        )
     device = next(model.parameters()).device
     r_max = float(model.r_max)
     reach = int(model.num_interactions) * r_max
@@ -124,6 +149,7 @@ def born_charges_reference(
         )
         if not raw.requires_grad:
             return born.cpu().numpy()
+        column_sum = torch.zeros((m, 3), dtype=dtype, device=device)  # S_i
         # Contract each Jacobian block immediately: keep neither the full
         # Jacobian nor an N x N identity, even when only m atoms are requested.
         for start in range(0, n, rows):
@@ -151,13 +177,21 @@ def born_charges_reference(
                 )
             if g is None:
                 continue
-            # J[j, i, b] = d raw_j / d r_{i,b}; accumulate both symmetric terms.
-            born += 0.5 * torch.einsum("ija,jib->iab", delta[:, start:stop], g[:, :m])
-            if start < m:
+            # J[j, i, b] = d raw_j / d r_{i,b}. Flux term: neighbours' charges
+            # respond to atom i moving; the pair form averages it with its mirror.
+            weight = 0.5 if observable == "pair" else 1.0
+            born += weight * torch.einsum(
+                "ija,jib->iab", delta[:, start:stop], g[:, :m]
+            )
+            if observable == "pair" and start < m:
                 end = min(stop, m)
                 born[start:end] += 0.5 * torch.einsum(
                     "ija,ijb->iab", delta[start:end], g[: end - start]
                 )
+            if observable == "exact":
+                column_sum += g[:, :m].sum(0)
+        if observable == "exact":
+            born -= torch.einsum("ia,ib->iab", delta.sum(1) / n, column_sum)
         return born.cpu().numpy()
 
     try:

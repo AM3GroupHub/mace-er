@@ -133,8 +133,16 @@ set is evaluated at that value, `--eps_inf` values are reported too, and
 `--arrays` writes the tensors for parity plots). It uses the engine's
 `compute_born` on the conventional sign branch, which needs a one-layer
 model; for any depth, `mace_lr.model.born.born_charges_reference(model,
-atoms)` takes the explicit autograd Jacobian instead (slow, and the cell must
-be larger than twice the receptive field).
+atoms, observable=...)` takes the explicit autograd Jacobian instead (slow,
+and the cell must be larger than twice the receptive field).
+
+Use `born_observable="flux"` (`observable="flux"` in the reference) for the
+DFPT comparison, with the physical `eps_inf` (water: 1.78 experimental, 1.84
+from the DFPT dielectric tensors): that is the dipole derivative DFPT
+computes. The default `"pair"` tensor is deepmd-lr's symmetrised pair
+response; it is a different observable, and a least-squares `eps_inf` fitted
+through it (the 3.07 of the water results) is a calibration of that
+mismatch, not a dielectric constant ([md.md](md.md#born-charges-and-an-external-field)).
 
 ## Python access
 

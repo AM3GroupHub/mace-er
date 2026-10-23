@@ -55,7 +55,11 @@ from mace_lr.fitting.charge import (
     filter_charges,
     project_to_total_charge,
 )
-from mace_lr.nvalchemi.born import edge_born_response, screening_factor
+from mace_lr.nvalchemi.born import (
+    check_born_observable,
+    edge_born_response,
+    screening_factor,
+)
 from mace_lr.nvalchemi.model_api import EngineModel, as_engine_model
 from mace_lr.nvalchemi.nlist import GpuNeighborList
 from mace_lr.nvalchemi.partition import Partition, partition_system
@@ -214,6 +218,7 @@ def evaluate_partitioned(
     total_charge: float = 0.0,
     compute_born: bool = False,
     eps_inf: float = 1.0,
+    born_observable: str = "pair",
     long_range_energy: Any = None,
     charge_filter: tuple[float, float] | None = None,
     edge_padding: str = "compact",
@@ -234,7 +239,9 @@ def evaluate_partitioned(
     ``virial_short_range``, ``virial_charge_response``; with ``compute_born``
     ``born_charge``). ``long_range_energy`` is the system's term
     (``model.long_range_energy_for(cell, pbc)``), required for a long-range
-    model. ``charge`` and ``born_charge`` are reported times
+    model; ``born_observable`` selects the dipole derivative (``"flux"``) or
+    deepmd-lr's symmetrised pair response (``"pair"``, the default; see
+    :mod:`mace_lr.nvalchemi.born`). ``charge`` and ``born_charge`` are reported times
     ``sqrt(eps_inf)``; energies and forces use the model's own charges.
     """
     model = as_engine_model(model)
@@ -243,6 +250,7 @@ def evaluate_partitioned(
     if edge_padding not in EDGE_PADDINGS:
         raise ValueError(f"edge_padding must be one of {EDGE_PADDINGS}")
     charge_filter = check_charge_filter(charge_filter)
+    born_observable = check_born_observable(born_observable)
     if charge_filter is not None and compute_born:
         raise NotImplementedError(
             "charge_filter cannot be combined with Born charges (compute_born or an "
@@ -432,6 +440,7 @@ def evaluate_partitioned(
                     graph.edge_index,
                     graph.edge_mask,
                     part.n_node,
+                    observable=born_observable,
                 )
             node = node.reshape(part.n_node, 3, 3).detach().to(home, dtype)
             if part.is_whole_system:

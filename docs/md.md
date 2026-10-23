@@ -179,10 +179,23 @@ step retried.
 ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 ```
 
-- `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`, from
-  one extra backward pass. This is the local, translation-invariant Born
-  tensor (the definition deepmd-lr uses), not the derivative of `Σ q r`, which
-  is undefined in a periodic cell.
+- `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`
+  (`[polarization, displacement]`), from one extra backward pass.
+  `born_observable` chooses the per-atom definition:
+  - `"flux"`: `Z_i = q_i I + Σ_j (r_j − r_i) ⊗ ∂q̃_j/∂r_i` (minimum image), the
+    derivative of the cell dipole with respect to `r_i` -- the quantity DFPT
+    reports and the `k → 0` limit of LES's periodic-polarization derivative.
+    Its acoustic sum misses `Q I` by the global projection's centroid term
+    (not translation invariant, hence omitted; ~0.002 e per atom for the water
+    heads). **Compare with DFPT through this one**, at the physical `eps_inf`.
+  - `"pair"` (default, for continuity with deepmd-lr and earlier results):
+    the symmetrised pair response `q_i I + ½ Σ_j (r_j − r_i) ⊗ (∂q̃_j/∂r_i +
+    ∂q̃_i/∂r_j)` of qNEP / deepmd-lr. It obeys the acoustic sum rule by
+    construction but discards half of the charge-flux response (~0.1 e rms,
+    species dependent), which is why it only matched DFPT water after a
+    least-squares `eps_inf ≈ 3` instead of the physical 1.8.
+  Both are translation invariant and need no `Σ q r` in the periodic cell;
+  see `mace_lr/nvalchemi/born.py`.
 - `efield` (V/Å) adds the force `F_i = Z_iᵀ E`; it implies `compute_born`.
   The field force is not the gradient of an energy, so `E_tot` is not
   conserved under a field: use a thermostat.
@@ -202,7 +215,9 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 - Born charges and fields need a one-layer model, and are refused together
   with `compute_virial` (field) and a charge filter. An independent check for
   any depth, by explicit autograd Jacobian on the batched model, is
-  `mace_lr.model.born.born_charges_reference`; the untracked experiment
+  `mace_lr.model.born.born_charges_reference(model, atoms, observable=...)`
+  (`"pair"`, `"flux"`, or `"exact"` = flux plus the projection's centroid
+  term, the full dipole derivative of an isolated system); the untracked experiment
   script `experiments/test_eval/eval_bec.py` compares Born tensors with DFT
   ([evaluation.md](evaluation.md)).
 

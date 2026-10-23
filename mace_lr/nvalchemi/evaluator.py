@@ -49,6 +49,7 @@ import torch
 from mace_lr.fitting.charge import PAULING_ELECTRONEGATIVITY, check_charge_filter
 from mace_lr.lr.cell import inverse_3x3
 from mace_lr.nvalchemi.born import (
+    check_born_observable,
     field_force,
     screening_factor,
 )
@@ -288,6 +289,17 @@ class DistributedEvaluator:
         ``q~ = sqrt(eps_inf) q``. The field force, built from ``Z``, scales with
         it; energies and field-free forces do not change.
 
+    born_observable
+        Which per-atom tensor ``results["born_charge"]`` (and the field force)
+        is built from: ``"flux"``, the derivative of the cell dipole with
+        respect to the atom's position -- the quantity DFPT reports and the
+        ``k -> 0`` limit of LES's periodic-polarization derivative -- or
+        ``"pair"`` (default, for continuity with deepmd-lr and earlier
+        results), the symmetrised pair response, which obeys the acoustic sum
+        rule by construction but discards half of the charge-flux response.
+        Compare with DFPT through ``"flux"`` and the physical ``eps_inf``;
+        see :mod:`mace_lr.nvalchemi.born`.
+
     charge_sign
         The energy is bilinear in the latent charges, so a trained head sits
         on one of two exactly degenerate sign branches, and on the flipped one
@@ -341,6 +353,7 @@ class DistributedEvaluator:
         total_charge: float = 0.0,
         head: Any = None,
         eps_inf: float = 1.0,
+        born_observable: str = "pair",
         memory_headroom: float | None = 0.8,
         charge_filter: Any = None,
         edge_padding: str = "compact",
@@ -488,6 +501,11 @@ class DistributedEvaluator:
         #: Validated here so a typo fails at construction, not mid-run.
         screening_factor(eps_inf)
         self.eps_inf = float(eps_inf)
+        #: Which per-atom Born tensor ``results['born_charge']`` holds: ``"flux"``,
+        #: the dipole derivative (DFPT's ``Z*``, LES's ``k -> 0`` limit), or
+        #: ``"pair"``, deepmd-lr's symmetrised pair response (default, historical).
+        #: See :mod:`mace_lr.nvalchemi.born`.
+        self.born_observable = check_born_observable(born_observable)
         #: Leave ``results`` as device tensors instead of the lazy numpy view.
         self.home = next(model.parameters()).device
         self.atype = np.asarray(atype, dtype=np.int64).reshape(-1)
@@ -997,6 +1015,7 @@ class DistributedEvaluator:
                     total_charge=self.total_charge,
                     total_charge_device=self._total_charge_dev,
                     eps_inf=self.eps_inf,
+                    born_observable=self.born_observable,
                     pbc=self.pbc,
                     long_range_energy=self.long_range_energy,
                     charge_filter=self.charge_filter,

@@ -1,8 +1,10 @@
 """Born effective charges from the MD engine.
 
 ``Z_i = q_i I + 1/2 sum_{e -> i} r_e (x) g_e - 1/2 sum_{e <- i} r_e (x) g_e``
-with ``g_e = d raw / d r_e`` from one VJP per partition (exact for one MACE
-layer). Pinned: the acoustic sum rule (``sum_i Z_i = Q I``), the dipole
+(``born_observable="pair"``) and the dipole derivative
+``Z_i = q_i I - sum_{e <- i} r_e (x) g_e`` (``"flux"``), with ``g_e = d raw /
+d r_e`` from one VJP per partition (exact for one MACE layer). Pinned: the
+flux tensor against central differences of the dipole, the acoustic sum rule (``sum_i Z_i = Q I``), the dipole
 pair formula assembled by hand from a finite-difference jacobian of the raw
 charges (deepmd-lr's check; this Z is by design not the dipole derivative),
 translation invariance, partitioned = serial, rotation
@@ -105,6 +107,65 @@ def test_matches_a_pairwise_assembly_from_finite_differences(model):
     assert np.abs(fast - slow).max() < 1e-7, np.abs(fast - slow).max()
 
 
+def test_flux_observable_is_the_dipole_derivative(model):
+    """``observable="flux"`` is the derivative of the dipole ``sum_j q_j r_j``.
+
+    On an isolated cluster the dipole is defined, and central differences of
+    it equal the ``"exact"`` reference tensor; the engine's flux tensor is the
+    same thing without the centroid term, whose per-atom size and acoustic
+    residual are pinned too. This also pins which end of a directed edge the
+    flux term attributes the response to (the pair form is blind to that).
+    """
+    from mace.tools import AtomicNumberTable
+
+    from mace_lr.model.born import born_charges_reference
+    from tests.engine_fixture import atoms_of
+    from tests.model_utils import to_batch
+
+    coord, atype, cell = cluster(n_mol=4, region=7.0)
+    out = born_of(model, coord, atype, cell, born_observable="flux")
+    engine, q = out["born_charge"], out["charge"]
+    atoms = _atoms_of(model, coord, atype, cell)
+    flux = born_charges_reference(model, atoms, observable="flux")
+    exact = born_charges_reference(model, atoms, observable="exact")
+    pair = born_charges_reference(model, atoms, observable="pair")
+    np.testing.assert_allclose(engine, flux, atol=1e-8)
+    z_table = AtomicNumberTable([1, 8])
+
+    def dipole(pos):
+        a = atoms_of(
+            torch.as_tensor(pos), torch.as_tensor(atype), torch.as_tensor(cell)
+        )
+        data = to_batch([a], r_max=6.0, z_table=z_table, device=DEVICE)
+        charge = model(data, compute_force=False)["charges"].detach().cpu().numpy()
+        return charge @ pos
+
+    n, h = len(coord), 1e-5
+    fd = np.zeros((n, 3, 3))
+    for i in range(n):
+        for b in range(3):
+            plus, minus = coord.copy(), coord.copy()
+            plus[i, b] += h
+            minus[i, b] -= h
+            fd[i, :, b] = (dipole(plus) - dipole(minus)) / (2 * h)
+    np.testing.assert_allclose(exact, fd, atol=1e-7)
+    # The flux tensor differs from the exact derivative by the centroid term
+    # alone, which sums to the flux tensor's acoustic residual.
+    centroid = exact - flux
+    np.testing.assert_allclose(
+        flux.sum(0), q.sum() * np.eye(3) - centroid.sum(0), atol=1e-10
+    )
+    np.testing.assert_allclose(exact.sum(0), q.sum() * np.eye(3), atol=1e-10)
+    # And the pair form is a different tensor: the discarded half is not zero.
+    assert np.abs(pair - flux).max() > 1e-3
+
+
+def test_engine_born_observable_is_validated(model):
+    coord, atype, cell = cluster()
+    with pytest.raises(ValueError, match="born_observable"):
+        born_of(model, coord, atype, cell, born_observable="dipole")
+
+
 def test_translation_invariance(model):
     coord, atype, cell = cluster()
     a = born_of(model, coord, atype, cell)["born_charge"]
@@ -113,11 +174,12 @@ def test_translation_invariance(model):
 
 
 @pytest.mark.parametrize("n", [2, 4])
-def test_partitioned_equals_serial(model, n):
+@pytest.mark.parametrize("observable", ["pair", "flux"])
+def test_partitioned_equals_serial(model, n, observable):
     coord, atype, cell = frame(n_mol=16, box=14.0)
     args = (coord[0].cpu().numpy(), atype[0].cpu().numpy(), cell[0].cpu().numpy())
-    one = born_of(model, *args)["born_charge"]
-    many = born_of(model, *args, n=n)["born_charge"]
+    one = born_of(model, *args, born_observable=observable)["born_charge"]
+    many = born_of(model, *args, n=n, born_observable=observable)["born_charge"]
     np.testing.assert_allclose(many, one, atol=1e-10)
 
 
@@ -136,7 +198,8 @@ def test_modes_give_the_same_tensor(model, mode):
     )  # fmt: skip
 
 
-def test_rotation_covariance(model):
+@pytest.mark.parametrize("observable", ["pair", "flux"])
+def test_rotation_covariance(model, observable):
     coord, atype, cell = cluster()
     rng = np.random.default_rng(0)
     q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
@@ -144,8 +207,8 @@ def test_rotation_covariance(model):
         q[:, 0] *= -1
     centre = cell.diagonal() / 2
     rotated = (coord - centre) @ q.T + centre
-    z = born_of(model, coord, atype, cell)["born_charge"]
-    zr = born_of(model, rotated, atype, cell)["born_charge"]
+    z = born_of(model, coord, atype, cell, born_observable=observable)["born_charge"]
+    zr = born_of(model, rotated, atype, cell, born_observable=observable)["born_charge"]
     np.testing.assert_allclose(zr, np.einsum("ab,ibc,dc->iad", q, z, q), atol=1e-8)
 
 
@@ -310,6 +373,12 @@ def test_explicit_jacobian_born_for_two_layers():
     born = born_charges_reference(two, atoms)
     assert born.shape == (len(atoms), 3, 3)
     np.testing.assert_allclose(born.sum(0), np.zeros((3, 3)), atol=1e-10)
+    exact = born_charges_reference(two, atoms, observable="exact")
+    np.testing.assert_allclose(exact.sum(0), np.zeros((3, 3)), atol=1e-10)
+    flux = born_charges_reference(two, atoms, observable="flux")
+    assert flux.shape == (len(atoms), 3, 3) and np.isfinite(flux).all()
+    with pytest.raises(ValueError, match="observable"):
+        born_charges_reference(two, atoms, observable="dipole")
     small = _atoms_of(two, coord, atype, np.eye(3) * 20.0)  # 2 x 12 A > 20 A
     with pytest.raises(ValueError, match="supercell"):
         born_charges_reference(two, small)

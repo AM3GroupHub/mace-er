@@ -12,10 +12,11 @@ definition) is the local, translation-invariant
 with ``q`` the projected charges and ``q~`` the raw ones (before the
 total-charge projection); it is not the derivative of ``sum_j q_j r_j``, which
 a periodic cell leaves undefined. The engine assembles it from one VJP per
-edge, exact for one interaction layer. Here the Jacobian is taken by autograd,
-one backward per atom: slow, independent of the engine's edge assembly, and
-valid for any depth as long as every pair interacts through one image, i.e.
-the receptive field ``num_interactions * r_max`` is below half the shortest
+edge, exact when the receptive field is one ``r_max``. Here the Jacobian is
+taken by autograd, one backward per atom: slow, independent of the engine's
+edge assembly, and valid for any depth as long as every pair interacts
+through one image, i.e. the receptive field ``receptive_hops * r_max``
+(:func:`mace_lr.model.locality.receptive_hops`) is below half the shortest
 cell height (refused otherwise: use a supercell).
 """
 
@@ -28,6 +29,7 @@ import numpy as np
 import torch
 
 from mace_lr.io import data_loader
+from mace_lr.model.locality import receptive_hops
 
 __all__ = ["born_charges_reference"]
 
@@ -73,7 +75,8 @@ def born_charges_reference(
         raise ValueError("rows_per_backward must be positive")
     device = next(model.parameters()).device
     r_max = float(model.r_max)
-    reach = int(model.num_interactions) * r_max
+    hops = receptive_hops(model)
+    reach = hops * r_max
     pbc = tuple(bool(p) for p in atoms.pbc)
     cell = np.asarray(atoms.cell.array, dtype=np.float64)
     if any(pbc):
@@ -85,8 +88,8 @@ def born_charges_reference(
         ]
         if 2.0 * reach >= min(heights):
             raise ValueError(
-                f"the receptive field {reach:.2f} A ({int(model.num_interactions)} x "
-                f"r_max {r_max}) reaches more than one image of a neighbour in this "
+                f"the receptive field {reach:.2f} A ({hops} x r_max {r_max}) "
+                "reaches more than one image of a neighbour in this "
                 f"cell (shortest periodic height {min(heights):.2f} A): the Born "
                 "tensor's pair vectors are then ambiguous. Use a supercell."
             )

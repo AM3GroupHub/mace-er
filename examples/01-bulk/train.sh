@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Joint short-range + long-range MACE on 20 frames of RPBE-D3 water (192 atoms,
-# 12.429 A cube) -- a smoke run, not a benchmark. Every flag is stock
-# mace_run_train except --model MACELR and --lr_arguments.
+# 12.429 A cube) -- a smoke run, not a benchmark. Two layers, the second a
+# strictly local block, so the receptive field stays one r_max and the model
+# partitions in the MD engine. Every flag is stock mace_run_train except
+# --model MACELR, --lr_arguments and --interaction LocalResidualInteractionBlock.
 set -euo pipefail
 cd "$(dirname "$0")"
 mace_lr_run_train \
@@ -13,6 +15,7 @@ mace_lr_run_train \
   --E0s average \
   --r_max 6.0 \
   --num_interactions 2 \
+  --interaction LocalResidualInteractionBlock \
   --num_channels 32 \
   --max_L 1 \
   --correlation 3 \

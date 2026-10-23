@@ -5,8 +5,9 @@ its own neighbour list; ``forward_graph`` returns per-node short-range
 energies (and, for MACELR, raw charges). Pinned: it equals the batched
 forward for 1 and 2 layers, two heads and a ``charge_head_map``; its
 gradient through the vectors gives the short-range forces of the
-ScaleShiftMACE twin; an edge longer than ``r_max`` is exactly inert; joint
-embeddings are refused.
+ScaleShiftMACE twin; an edge longer than ``r_max`` is exactly inert (also for
+the local block, which is smooth across ``r_max`` too); joint embeddings are
+refused.
 """
 
 from __future__ import annotations
@@ -49,10 +50,17 @@ def _data(device="cpu"):
     )
 
 
-@pytest.mark.parametrize("layers", [1, 2])
-def test_equals_the_batched_forward(device, layers):
+@pytest.mark.parametrize(
+    "layers,local", [(1, False), (2, False), (2, True)], ids=["1", "2", "2local"]
+)
+def test_equals_the_batched_forward(device, layers, local):
     model = make_model(
-        lr_arguments=LR, heads=HEADS, num_interactions=layers, device=device, **EXTRA
+        lr_arguments=LR,
+        heads=HEADS,
+        num_interactions=layers,
+        local=local,
+        device=device,
+        **EXTRA,
     )
     data = _data(device)
     ref = model(dict(data), compute_force=False)
@@ -118,8 +126,9 @@ def test_engine_respects_disabled_long_range_heads(device, head, heads_enabled):
         torch.testing.assert_close(out["energy"].sum(), reference["energy"].sum())
 
 
-def test_an_edge_beyond_r_max_is_exactly_inert():
-    model = make_model(num_interactions=1, **EXTRA)
+@pytest.mark.parametrize("local", [False, True], ids=["one_layer", "local"])
+def test_an_edge_beyond_r_max_is_exactly_inert(local):
+    model = make_model(num_interactions=2 if local else 1, local=local, **EXTRA)
     data = to_batch([water_box(4, 6.0, 0)])
     vectors = _edges(data)
     base = model.forward_graph(data["node_attrs"], data["edge_index"], vectors)
@@ -152,6 +161,33 @@ def test_a_zero_length_edge_is_not_finite():
     index = torch.cat([data["edge_index"], torch.zeros(2, 1, dtype=torch.long)], dim=1)
     out = model.forward_graph(data["node_attrs"], index, vec)
     assert not torch.isfinite(out["node_energy_sr"]).all()
+
+
+def test_local_block_is_smooth_at_r_max():
+    """An edge entering the cutoff from inside changes value and gradient smoothly."""
+    model = make_model(num_interactions=2, local=True, **EXTRA)
+    data = to_batch([water_box(4, 6.0, 0)])
+    index = torch.cat([data["edge_index"], torch.tensor([[0, 1], [1, 0]])], dim=1)
+    r_max = float(model.r_max)
+
+    def run(length):
+        extra = torch.tensor([[length, 0.0, 0.0], [-length, 0.0, 0.0]], dtype=DT)
+        vec = torch.cat([_edges(data), extra]).requires_grad_(True)
+        out = model.forward_graph(data["node_attrs"], index, vec)
+        (g,) = torch.autograd.grad(
+            out["node_energy_sr"].sum() + out["charges_raw"].sum(), vec
+        )
+        return out["node_energy_sr"].detach(), out["charges_raw"].detach(), g
+
+    inside, outside = run(r_max - 1e-4), run(r_max + 1e-4)
+    assert float((inside[0] - outside[0]).abs().max()) <= 1e-10
+    assert float((inside[1] - outside[1]).abs().max()) <= 1e-10
+    assert float((inside[2] - outside[2]).abs().max()) <= 1e-8
+    assert torch.all(outside[2][-2:] == 0)
+
+
+def test_local_block_declares_padding_inert():
+    assert padding_is_inert(modules.ScaleShiftMACE(**base_config(local=True)))
 
 
 def test_non_linear_block_padding_needs_apply_cutoff_false():

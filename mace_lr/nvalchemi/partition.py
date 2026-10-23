@@ -5,10 +5,11 @@
 Follows DistMLIP's design -- one process, several devices, an owned/halo split
 per partition -- rather than its code: DistMLIP's partitioner is a C extension
 emitting a graph format built for multi-layer message-passing networks, and a
-one-layer MACE (like deepmd-lr's DPA4C) is strictly one-hop. One halo of width
+one-layer MACE (like deepmd-lr's DPA4C), or one whose layers 2+ are
+``LocalResidualInteractionBlock``, is strictly one-hop. One halo of width
 ``rcut`` is all it needs, with no per-layer exchange, so a partitioner that
-emits edge graphs directly is both smaller and better matched. (A deeper
-MACE is refused on two or more partitions; see ``model_api``.)
+emits edge graphs directly is both smaller and better matched. (A MACE that
+sees further is refused on two or more partitions; see ``model_api``.)
 
 Two invariants make the assembled result exact rather than approximate.
 

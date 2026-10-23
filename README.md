@@ -16,6 +16,9 @@ What you get:
 
 - **`MACELR`**, a `ScaleShiftMACE` with a charge head and the long-range term
   — forces, virials and stress include the electrostatics;
+- **`LocalResidualInteractionBlock`** (`--interaction`), an interaction block
+  for layers 2+ that keeps the receptive field at one `r_max` at any depth
+  (Allegro / Vivace style locality in MACE's own blocks);
 - **`mace_lr_run_train`**, MACE's training CLI that also knows
   `--model MACELR` (every MACE flag still works: multi-head, fine-tuning,
   EMA/SWA, restarts);
@@ -26,8 +29,8 @@ What you get:
   `enable_cueq=True`), about 2× faster MD from a thousand atoms;
 - **`mace_lr.nvalchemi`**, a GPU molecular-dynamics engine (NVE, Langevin,
   Nosé–Hoover, NPT, FIRE and L-BFGS relaxation of atoms and cell, Born
-  charges and fields, multi-GPU
-  partitioning for one-layer models).
+  charges and fields, multi-GPU partitioning for models with a receptive
+  field of one `r_max`: one layer, or `--interaction LocalResidualInteractionBlock`).
 
 ## Install
 

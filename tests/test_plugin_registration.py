@@ -24,7 +24,7 @@ from mace.tools.scripts_utils import (
 import mace_lr.register as register
 from mace_lr.io import load_model
 from mace_lr.metrics import LongRangeMACELoss
-from mace_lr.model import MACELR
+from mace_lr.model import MACELR, LocalResidualInteractionBlock
 from tests.model_utils import (
     PME_LR,
     base_config,
@@ -134,6 +134,20 @@ class TestInstallation:
             ]
         )
         assert args.model == "MACELR"
+        local = parser.parse_args(
+            ["--name", "x", "--train_file", "x.xyz", "--interaction",
+             "LocalResidualInteractionBlock"]
+        )  # fmt: skip
+        assert local.interaction == "LocalResidualInteractionBlock"
+        assert (
+            modules.interaction_classes["LocalResidualInteractionBlock"]
+            is LocalResidualInteractionBlock
+        )
+        with pytest.raises(SystemExit):  # the first layer must stay a MACE block
+            parser.parse_args(
+                ["--name", "x", "--train_file", "x.xyz", "--interaction_first",
+                 "LocalResidualInteractionBlock"]
+            )  # fmt: skip
         args.lr_arguments = register.read_lr_arguments(args.lr_arguments)
         assert args.lr_arguments == {"reciprocal": {"alpha": 0.4}}
         args = register.alias_model_args(args)
@@ -225,14 +239,21 @@ class TestOptimizerGroups:
 
 
 class TestSerialisation:
-    def test_extract_config_round_trip(self, device):
+    @pytest.mark.parametrize("local", [False, True], ids=["stock", "local"])
+    def test_extract_config_round_trip(self, device, local):
         """Round trips: torch.save/load, extract_config_mace_model + load_state_dict, extract_model."""
-        model = make_model(device=device)
+        model = make_model(device=device, local=local)
         data = to_batch([water_box(4, 6.0, 0), rocksalt(reps=1, a=3.0)], device=device)
         out = model(data, compute_force=True, compute_stress=True)
         config = scripts_utils.extract_config_mace_model(model)
         assert "error" not in config and config["lr_arguments"] == model.lr_arguments
+        if local:
+            assert config["interaction_cls"] is LocalResidualInteractionBlock
+            assert config["interaction_cls_first"] is not LocalResidualInteractionBlock
         rebuilt = MACELR(**config).to(device)
+        assert (
+            isinstance(rebuilt.interactions[1], LocalResidualInteractionBlock) == local
+        )
         rebuilt.load_state_dict(model.state_dict())
         again = rebuilt(data, compute_force=True, compute_stress=True)
         for key in ("energy", "forces", "stress", "charges"):
@@ -286,6 +307,7 @@ class TestSerialisation:
             "mace_lr.fitting.charge.ChargeReadouts",
             "mace_lr.lr.term.IsolatedLongRangeEnergy",
             "mace_lr.lr.term.LongRangeEnergy",
+            "mace_lr.model.local_block.LocalResidualInteractionBlock",
             "mace_lr.model.lr_model.MACELR",
             "mace_lr.model.lr_model._check_lr_buffers",
         ):
@@ -311,7 +333,8 @@ class TestSerialisation:
         [{"type": "copy_readouts"}, {"type": "mlp", "neuron": [16]}],
         ids=["copy_readouts", "mlp"],
     )
-    def test_remove_pt_head_round_trip(self, device, charge_net):
+    @pytest.mark.parametrize("local", [False, True], ids=["stock", "local"])
+    def test_remove_pt_head_round_trip(self, device, charge_net, local):
         """A two-head MACELR reduces to a single-head MACELR with identical outputs."""
         heads = ("pt_head", "Default")
         lr = {
@@ -319,7 +342,7 @@ class TestSerialisation:
             "reciprocal": {"alpha": 0.5, "method": "reference"},
             "heads_enabled": {"pt_head": False},
         }
-        model = make_model(lr_arguments=lr, heads=heads, device=device)
+        model = make_model(lr_arguments=lr, heads=heads, device=device, local=local)
         frames = [water_box(4, 6.0, 0), rocksalt(reps=1, a=3.0)]
         data_two = to_batch(
             frames, heads=heads, head_names=["Default", "Default"], device=device

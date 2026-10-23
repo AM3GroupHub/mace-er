@@ -15,15 +15,19 @@ from tests.model_utils import make_model, make_short_range_model
 FORBIDDEN = ("atomic_energies", "scale", "shift", "embedding_readout.linear")
 
 
-def _added_keys(model, heads):
-    plain = make_short_range_model(heads=heads).state_dict()
+def _added_keys(model, heads, local=False):
+    plain = make_short_range_model(heads=heads, local=local).state_dict()
     return sorted(set(model.state_dict()) - set(plain))
 
 
 def test_added_keys_are_exactly_the_charge_head_and_four_buffers():
-    for heads in (("Default",), ("pt_head", "Default")):
-        model = make_model(heads=heads)
-        added = _added_keys(model, heads)
+    for heads, local in (
+        (("Default",), False),
+        (("pt_head", "Default"), False),
+        (("pt_head", "Default"), True),
+    ):
+        model = make_model(heads=heads, local=local)
+        added = _added_keys(model, heads, local)
         expected = sorted(
             [f"charge_readouts.{k}" for k in model.charge_readouts.state_dict()]
             + ["lr_alpha", "lr_q_prefactor", "lr_charge_envelope", "lr_covalent_radii"]
@@ -43,6 +47,18 @@ def test_added_keys_avoid_remove_pt_head_substrings():
         if key in ("lr_charge_envelope", "lr_covalent_radii"):
             continue
         assert model.state_dict()[key].dim() == 0, key
+
+
+def test_local_block_keys_avoid_remove_pt_head_substrings():
+    """The block's tensors are copied whole by ``remove_pt_head`` and decay-split by name."""
+    model = make_model(heads=("pt_head", "Default"), local=True)
+    keys = [k for k in model.state_dict() if k.startswith("interactions.1.")]
+    assert keys
+    for key in keys:
+        assert not any(bad in key for bad in FORBIDDEN + ("readouts",)), key
+    names = {k.split(".")[2] for k in keys}
+    assert "linear" in names and "ylm_block" in names
+    assert not any(n.endswith("linear") and n != "linear" for n in names)
 
 
 def test_readouts_keys_have_the_per_head_layout():

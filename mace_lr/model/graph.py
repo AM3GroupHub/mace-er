@@ -13,14 +13,20 @@ Edge convention (MACE's): messages flow from ``edge_index[0]`` (sender) to
 shift``. No edge may have zero length (Bessel, ZBL and the Agnesi transform
 divide by r); an edge longer than ``r_max`` contributes exactly nothing to
 value and gradient for the e3nn interaction blocks (polynomial cutoff, ZBL's
-own covalent cutoff), but not for ``RealAgnosticResidualNonLinearInteractionBlock``
-built with ``apply_cutoff=True`` (see :func:`padding_is_inert`).
+own covalent cutoff) and for :class:`~mace_lr.model.local_block.LocalResidualInteractionBlock`,
+but not for ``RealAgnosticResidualNonLinearInteractionBlock`` built with
+``apply_cutoff=True`` (see :func:`padding_is_inert`). Blocks that declare
+``takes_envelope`` (the local block) receive ``envelope=u(r)``, the cutoff
+envelope on the raw lengths, which stock ``ScaleShiftMACE.forward`` never
+passes: such models run only through this module.
 """
 
 from __future__ import annotations
 
 import torch
 from mace.tools.scatter import scatter_sum
+
+from mace_lr.model.locality import block_flag
 
 
 def short_range_block(
@@ -74,9 +80,20 @@ def short_range_block(
 
     node_es_list = [pair_node_energy]
     node_feats_list: list[torch.Tensor] = []
+    envelope = None
+    if any(block_flag(block, "takes_envelope") for block in model.interactions):
+        # u(r_ij) on the raw lengths, [n_edges, 1]: the op radial_embedding
+        # applies before the distance transform; with apply_cutoff=False it
+        # is `cutoff` already.
+        envelope = (
+            cutoff if cutoff is not None else model.radial_embedding.cutoff_fn(lengths)
+        )
     for i, (interaction, product) in enumerate(
         zip(model.interactions, model.products, strict=True)
     ):
+        extra = (
+            {"envelope": envelope} if block_flag(interaction, "takes_envelope") else {}
+        )
         node_feats, sc = interaction(
             node_attrs=node_attrs,
             node_feats=node_feats,
@@ -87,6 +104,7 @@ def short_range_block(
             first_layer=(i == 0),
             lammps_class=None,
             lammps_natoms=(0, 0),
+            **extra,
         )
         node_feats = product(node_feats=node_feats, sc=sc, node_attrs=node_attrs)
         node_feats_list.append(node_feats)
@@ -180,12 +198,23 @@ def forward_graph(
 def padding_is_inert(model: torch.nn.Module) -> bool:
     """Whether an edge longer than ``r_max`` contributes exactly nothing.
 
-    True for the e3nn interaction blocks (bias-free radial MLP times a cutoff
-    that is exactly zero beyond ``r_max``); false for the non-linear residual
-    block with ``apply_cutoff=True``, whose radial MLP has biases and whose
-    edge density leaks.
+    A block that declares ``padding_inert`` (see :mod:`mace_lr.model.locality`)
+    is taken at its word. Otherwise: true for the e3nn interaction blocks
+    (bias-free radial MLP times a cutoff that is exactly zero beyond
+    ``r_max``); false for the non-linear residual block with
+    ``apply_cutoff=True``, whose radial MLP has biases and whose edge density
+    leaks.
     """
-    names = {type(block).__name__ for block in model.interactions}
-    if "RealAgnosticResidualNonLinearInteractionBlock" in names:
-        return not bool(getattr(model, "apply_cutoff", True))
+    for block in model.interactions:
+        declared = block_flag(block, "padding_inert")
+        if declared is not None:
+            if not declared:
+                return False
+            continue
+        if type(
+            block
+        ).__name__ == "RealAgnosticResidualNonLinearInteractionBlock" and bool(
+            getattr(model, "apply_cutoff", True)
+        ):
+            return False
     return True

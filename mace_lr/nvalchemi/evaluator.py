@@ -189,8 +189,9 @@ class DistributedEvaluator:
         :class:`~mace_lr.nvalchemi.model_api.EngineModel` wrapping one),
         already on its home device. It is never changed, so several
         evaluators, and ASE calculators, may share it. Two or more devices
-        (partitions), Born charges and a field need a one-layer model
-        (``num_interactions == 1``); one device takes any depth.
+        (partitions), Born charges and a field need a receptive field of one
+        ``r_max`` (``EngineModel.receptive_hops == 1``: one layer, or local
+        blocks for layers 2+); one device takes any depth.
     atype
         Atom types: indices into the model's ``atomic_numbers`` (sorted), i.e.
         into ``EngineModel.get_type_map()``.

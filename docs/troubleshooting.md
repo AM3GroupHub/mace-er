@@ -47,8 +47,8 @@ wrong. The message names the fix; this page says why.
 
 | message (abridged) | why | what to do |
 |---|---|---|
-| `this model has N interaction layers … partitioned engine builds a halo of one r_max` | the halo covers one cutoff; a deeper MACE sees further | one device, or a one-layer model |
-| `Born charges and an external field need a one-layer model` | the Born tensor uses one VJP per edge, exact only for one hop | a one-layer model |
+| `this model's receptive field is N x r_max … partitioned engine builds a halo of one r_max` | the halo covers one cutoff; stock blocks at layers 2+ see further | one device, or `--num_interactions 1` / `--interaction LocalResidualInteractionBlock` |
+| `Born charges and an external field need a receptive field of one r_max` | the Born tensor uses one VJP per edge, exact only for one hop | a one-layer model, or local blocks for layers 2+ |
 | `charge_filter cannot be combined with Born charges` | the Born tensor is built from unfiltered charges | `charge_filter=False` |
 | `atom i is … outside the cell along the open axis` | past the face the long-range sum puts the atom across the vacuum | more vacuum (`read_structure(..., vacuum=30.0)`) |
 | `RelaxationError: … energy rose` / `topology` / `not converged` | the relaxation went somewhere the model should not go | pre-relax with a classical force field; `check=False` to accept |

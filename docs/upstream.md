@@ -12,6 +12,8 @@ upstream defects found along the way. Paths are relative to the installed
 |---|---|---|
 | `--model` choices extended with `MACELR` (argparse, wrapper CLI) | `tools/arg_parser.py:134-146` | add `"MACELR"` to the `choices` list |
 | `--lr_arguments` (YAML/JSON file or inline JSON) | `tools/arg_parser.py:423` (`--les_arguments`) | sibling argument |
+| `--interaction` choices extended with `LocalResidualInteractionBlock` (argparse, wrapper CLI) | `tools/arg_parser.py:201-213` | add the name to the `choices` list |
+| `mace.modules.interaction_classes` gains `LocalResidualInteractionBlock` (`register.install_core`) | `modules/__init__.py:58-65` | add the entry (the block itself would be `modules/blocks.py`) |
 | `_build_model` returns `MACELR` for `MACELES`/`FoundationMACELES` when `args.lr_arguments` is set | `tools/model_script_utils.py:269-273, 333-354` | a `MACELR` / `FoundationMACELR` branch |
 | foundation-fine-tuning gate accepts the alias | `tools/model_script_utils.py:79-83` (literal list), `116-118` (rename) | add `"MACELR"` to the list; rename to `FoundationMACELR` |
 | vendored `extract_config_mace_model` (+ `lr_arguments` in the config) | `tools/scripts_utils.py:227-229` (class-name early return), body `227-325` | add `"MACELR"` and serialise `lr_arguments` |

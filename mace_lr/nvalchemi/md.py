@@ -335,6 +335,13 @@ def _fingerprint(evaluator: Any, masses: np.ndarray, fixed: Any = ()) -> dict:
         "num_interactions": int(getattr(evaluator.model, "num_interactions", 1)),
         "compute_virial": bool(evaluator.compute_virial),
     }
+    hops = int(
+        getattr(evaluator.model, "receptive_hops", fingerprint["num_interactions"])
+    )
+    if hops != fingerprint["num_interactions"]:
+        # A local stack (layers 2+ strictly local): recorded only when it
+        # differs from the depth, so older checkpoints still restore.
+        fingerprint["receptive_hops"] = hops
     pbc = [bool(p) for p in getattr(evaluator, "pbc", (True, True, True))]
     if not all(pbc):
         # The boundary is physics, as the field is: a slab sums its images

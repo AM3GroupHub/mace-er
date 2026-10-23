@@ -122,14 +122,29 @@ changed after training, in the calculator or the MD engine.
 In simulation the calculator and the MD engine enlarge a fixed mesh for
 bigger cells automatically (never coarser than `1/(2α)`).
 
-## One interaction layer (strictly local models)
+## A receptive field of one `r_max` (strictly local models)
 
-`--num_interactions 1` gives a strictly local MACE whose receptive field is
-`r_max`; it is what the multi-GPU MD engine can partition, and what Born
-charges need. Recommended with it: `--pair_repulsion` (ZBL) and
-`--distance_transform Agnesi`, `charge_net: {type: mlp}`, and
-`--model ScaleShiftMACE` (not `MACE`) for the short-range comparison model.
-`--use_last_readout_only` with one layer is refused (it leaves no readout).
+A strictly local MACE, whose receptive field is `r_max`, is what the
+multi-GPU MD engine can partition and what Born charges need. Two ways:
+
+* `--num_interactions 1`: one interaction layer. Recommended with it:
+  `--pair_repulsion` (ZBL) and `--distance_transform Agnesi`,
+  `charge_net: {type: mlp}`, and `--model ScaleShiftMACE` (not `MACE`) for
+  the short-range comparison model. `--use_last_readout_only` with one layer
+  is refused (it leaves no readout).
+* `--num_interactions N --interaction LocalResidualInteractionBlock`: MACE's
+  first layer followed by N-1 *local* blocks. Stock MACE widens the field by
+  one cutoff per layer because each layer reads its neighbours' learned
+  features; the local block (Allegro / Vivace style) lets a neighbour
+  contribute only its species and the edge geometry, and refines the centre's
+  own features through their projections onto each edge direction, so depth
+  adds body order and non-linearity without hops. Energy and charge heads,
+  the envelope and the long-range term are unchanged. Use `--max_L 1` or
+  higher (with scalar-only hidden irreps the local layers see no angles).
+  `--interaction_first` must stay a MACE block. Such a model runs only through
+  `MACELR` (not a plain `ScaleShiftMACE` built with the block), and foundation
+  fine-tuning from or into a model with local blocks is refused for now.
+  `mace_lr.model.receptive_hops(model)` reports the field in units of `r_max`.
 
 ## Several levels of theory (multi-head)
 

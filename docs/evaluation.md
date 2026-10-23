@@ -5,11 +5,14 @@
 ```python
 from mace_lr.ase import LongRangeCalculator
 
-atoms.info["charge"] = 0.0          # or "total_charge"; default 0
+atoms.info["charge"] = 0.0  # or "total_charge"; default 0
 atoms.calc = LongRangeCalculator(model_paths="water.model", device="cuda")
-atoms.get_potential_energy(); atoms.get_forces(); atoms.get_stress()
-atoms.calc.results["charges"]             # projected latent charges, e
-atoms.calc.results["energy_long_range"]   # and energy_short_range, charges_raw, node_lr_energy
+atoms.get_potential_energy()
+atoms.get_forces()
+atoms.get_stress()
+atoms.calc.results["charges"]  # projected latent charges, e
+# also energy_short_range, energy_long_range, charges_raw, node_lr_energy
+atoms.calc.results["energy_long_range"]
 ```
 
 It is MACE's `MACECalculator` (all its arguments work: `head=`,
@@ -120,24 +123,18 @@ bounded, and that nothing is NaN. Exit status 1 on any failure. Run it on
 every model meant for MD: the charge head is the first thing to misbehave on
 geometries it never saw.
 
-## `scripts/eval_bec.py`: Born charges against DFT
+## Born charges against DFT
 
-```bash
-python scripts/eval_bec.py --model water.model --configs H2O_BEC.xyz \
-  --fit_configs H2O_RPBE-D3_valid_BEC.xyz --eps_inf 3.108 --json bec.json
-```
-
-Evaluates the engine's Born tensors (`compute_born`, on the conventional
-sign branch) and compares them with the `BEC` column of the xyz (DFT, `(N, 9)`
-row-major) as `Z~ = √ε∞ Z`, deepmd-lr's protocol: `--fit_configs` (the
-validation set) fits `√ε∞` by least squares and the test set is evaluated at
-that value; `--eps_inf` values are reported too. Prints MAE / RMSE over all
-components, diagonal and off-diagonal, the isotropic charge per element and
-the acoustic sum rule. The engine needs a receptive field of one `r_max`
-(one layer, or local blocks for layers 2+); for any depth,
-`mace_lr.model.born.born_charges_reference(model, atoms)` takes the explicit
-autograd Jacobian instead (slow, and the cell must be larger than twice
-`receptive_hops × r_max`).
+The comparison of the engine's Born tensors with a DFT `BEC` column is not
+part of the package: it is the untracked experiment script
+`experiments/test_eval/eval_bec.py` (deepmd-lr's `test_eval` protocol:
+`--fit_configs` fits `√ε∞` on the validation set by least squares, the test
+set is evaluated at that value, `--eps_inf` values are reported too, and
+`--arrays` writes the tensors for parity plots). It uses the engine's
+`compute_born` on the conventional sign branch, which needs a receptive field
+of one `r_max` (one layer, or local blocks for layers 2+); for any depth, `mace_lr.model.born.born_charges_reference(model,
+atoms)` takes the explicit autograd Jacobian instead (slow, and the cell must
+be larger than twice `receptive_hops × r_max`).
 
 ## Python access
 
@@ -145,9 +142,10 @@ autograd Jacobian instead (slow, and the cell must be larger than twice
 import torch, mace_lr
 from mace_lr.model import MACELR
 
-model = torch.load("water.model", weights_only=False).to("cuda")   # .to(): see troubleshooting.md
+# .to(): see troubleshooting.md
+model = torch.load("water.model", weights_only=False).to("cuda")
 out = model(batch, compute_force=True, compute_stress=True)
 out["energy"], out["forces"], out["charges"], out["energy_long_range"]
-model.set_long_range(method="ewald", accuracy=1e-8)   # runtime settings
-model.set_charge_filter(False)                         # simulation-time override
+model.set_long_range(method="ewald", accuracy=1e-8)  # runtime settings
+model.set_charge_filter(False)  # simulation-time override
 ```

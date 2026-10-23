@@ -655,6 +655,13 @@ class DistributedEvaluator:
         """Standard masses for this system, in amu."""
         return atomic_masses(self.model, self.atype)
 
+    def clear_results(self) -> None:
+        """Discard a failed evaluation without rebinding the shared force buffer."""
+        self.results.clear()
+        self.virial = None
+        self._virial_dev = None
+        self.forces.fill_(float("nan"))
+
     def set_compute_virial(self, flag: bool) -> None:
         """Switch the virial on or off for the evaluations that follow.
 

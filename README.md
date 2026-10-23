@@ -28,15 +28,15 @@ What you get:
 - optional NVIDIA cuEquivariance kernels (`--enable_cueq True`,
   `enable_cueq=True`), about 2× faster MD from a thousand atoms;
 - **`mace_lr.nvalchemi`**, a GPU molecular-dynamics engine (NVE, Langevin,
-  Nosé–Hoover, NPT, FIRE relaxation, Born charges and fields, multi-GPU
-  partitioning for models with a receptive field of one `r_max`: one layer,
-  or `--interaction LocalResidualInteractionBlock`).
+  Nosé–Hoover, NPT, FIRE and L-BFGS relaxation of atoms and cell, Born
+  charges and fields, multi-GPU partitioning for models with a receptive
+  field of one `r_max`: one layer, or `--interaction LocalResidualInteractionBlock`).
 
 ## Install
 
 ```bash
 conda activate mace          # an env with mace-torch 0.3.15 and a CUDA torch
-pip install "nvalchemi-toolkit-ops==0.4.1" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest
+pip install "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest
 pip install -e . --no-deps
 python scripts/env_smoke.py --device cuda
 ```
@@ -80,7 +80,9 @@ Langevin(ev, atoms, 0.5 * units.fs, temperature_K=300, friction=0.01 / units.fs)
 ```
 
 A complete small example (20 water frames, about a minute on one GPU) is in
-[examples/01-bulk](examples/01-bulk/README.md).
+[examples/01-bulk](examples/01-bulk/README.md); the three-stage SR → LR → FT
+curriculum that trains the charge head from energies and forces alone is
+[examples/02-sr-lr-ft](examples/02-sr-lr-ft/README.md).
 
 ## Documentation
 

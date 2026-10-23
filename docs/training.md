@@ -168,6 +168,18 @@ match the foundation's. Adding charges to a short-range foundation starts a
 fresh charge head — use `charge_scale: 0.01` so it does not disturb the
 trained energies at the first step.
 
+### Charge head only (a curriculum stage)
+
+`--train_charge_head_only` freezes everything except the charge head
+(`charge_readouts`): the short-range model, E0, scale and shift keep the
+foundation's values and leave the optimizer, so only the latent charges learn,
+from the energy/force residual the long-range term has to explain. It needs
+`--model MACELR` and `--foundation_model` (a `ScaleShiftMACE`, or a MACELR whose
+charge head is then transferred). A joint fine-tune at a small learning rate
+can follow, with the stage's `.model` as the next `--foundation_model`.
+[examples/02-sr-lr-ft](../examples/02-sr-lr-ft/README.md) runs the whole
+SR → LR → FT sequence on the 20-frame water set.
+
 ## Charge filter
 
 ```yaml

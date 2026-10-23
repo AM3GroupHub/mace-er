@@ -5,7 +5,7 @@ Source: deepmd-lr ``dev-md`` @ ``3967793``, ``deepmd_lr/nvalchemi``. A
 GPU-direct neighbour list (:mod:`.nlist`), domain partitioning with one halo
 (:mod:`.partition`; two or more partitions need a one-layer model), the
 evaluator and driver (one backward per partition), ASE-style integrators
-(:mod:`.md`), FIRE optimisers (:mod:`.optimize`) and :class:`Thermo`.
+(:mod:`.md`), FIRE and L-BFGS relaxations (:mod:`.optimize`) and :class:`Thermo`.
 
     from mace_lr.nvalchemi import Langevin, build_evaluator, read_structure
 
@@ -38,6 +38,7 @@ from mace_lr.nvalchemi.model_api import EngineModel, as_engine_model, load_model
 from mace_lr.nvalchemi.optimize import (
     FIRE,
     FIRE2,
+    LBFGS,
     RelaxationError,
 )
 from mace_lr.nvalchemi.partition import (
@@ -57,6 +58,7 @@ __all__ = [
     "EngineModel",
     "FIRE",
     "FIRE2",
+    "LBFGS",
     "Langevin",
     "MDInstabilityError",
     "MTKNPH",

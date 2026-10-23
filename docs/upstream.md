@@ -100,8 +100,9 @@ grad, `d/d(cell)` and `d/d(positions)` of the PME *charge gradient*
 relative off finite differences, while the reverse order used in training
 (`d/dq` of the position and strain gradients) is exact to 1e-10;
 `spline_order ≥ 7` silently returns `−E_self`;
-`ewald_reciprocal_space` double backward is wrong for a non-uniform per-atom
-cotangent (40 % error) while per-system cotangents are exact; a shuffled
+`ewald_reciprocal_space` double backward was wrong for a non-uniform per-atom
+cotangent (40 % error) while per-system cotangents were exact (fixed in
+0.5.0, which mace-lr now requires); a shuffled
 (non-contiguous) `batch_idx` is silently wrong for Ewald; a zero cell returns
 NaN silently; no `torch.vmap` batching rules are registered for any
 `nvalchemiops::*` op, and on CUDA `torch.vmap` over Hessian rows of the

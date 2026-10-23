@@ -246,38 +246,54 @@ def get_params_options(
     """
     options = _ORIGINALS["get_params_options"](args, model)
     charge_readouts = getattr(model, "charge_readouts", None)
-    if charge_readouts is not None:
-        factors = json.loads(getattr(args, "lr_params_factors", "{}") or "{}")
-        options["params"].append(
-            {
-                "name": "charge_readouts",
-                "params": list(charge_readouts.parameters()),
-                "weight_decay": 0.0,
-                "lr": factors.get("charge_readouts_lr_factor", 1.0) * args.lr,
-            }
+    head_only = getattr(args, "train_charge_head_only", False)
+    if charge_readouts is None:
+        if head_only:
+            raise ValueError("--train_charge_head_only needs a MACELR (a charge head)")
+        return options
+
+    head_params = list(charge_readouts.parameters())
+    factors = json.loads(getattr(args, "lr_params_factors", "{}") or "{}")
+    group = {
+        "name": "charge_readouts",
+        "params": head_params,
+        "weight_decay": 0.0,
+        "lr": factors.get("charge_readouts_lr_factor", 1.0) * args.lr,
+    }
+    if head_only:
+        # Explicitly enable the head, even on a model loaded for inference.
+        head = {id(p) for p in head_params}
+        for p in model.parameters():
+            p.requires_grad_(id(p) in head)
+        options["params"] = [group]
+        n_head = sum(p.numel() for p in head_params)
+        n_all = sum(p.numel() for p in model.parameters())
+        logging.info(
+            f"--train_charge_head_only: training the charge head ({n_head} parameters), "
+            f"the other {n_all - n_head} are frozen"
         )
-        seen: dict[int, int] = {}
-        for group in options["params"]:
-            group["params"] = list(group["params"])
-            for p in group["params"]:
-                seen[id(p)] = seen.get(id(p), 0) + 1
-        names = {id(p): n for n, p in model.named_parameters()}
-        missing = {id(p) for p in model.parameters()} - set(seen)
-        duplicated = [k for k, v in seen.items() if v > 1]
-        ours = {id(p) for p in charge_readouts.parameters()}
-        if duplicated or (missing & ours):
-            raise RuntimeError(
-                "optimizer parameter groups do not cover the model exactly once: missing "
-                f"{sorted(names[i] for i in missing)}, duplicated {sorted(names[i] for i in duplicated)}"
-            )
-        if missing:
-            # Stock MACE behaviour, e.g. load_foundations_elements turns
-            # radial_embedding.bessel_fn.bessel_weights into a Parameter that
-            # no group lists, so it keeps the foundation's values.
-            logging.info(
-                "parameters outside every optimizer group (as in stock MACE, not trained): "
-                f"{sorted(names[i] for i in missing)}"
-            )
+        return options
+
+    options["params"].append(group)
+    seen: dict[int, int] = {}
+    for group in options["params"]:
+        group["params"] = list(group["params"])
+        for p in group["params"]:
+            seen[id(p)] = seen.get(id(p), 0) + 1
+    names = {id(p): n for n, p in model.named_parameters()}
+    missing = set(names) - set(seen)
+    duplicated = [k for k, v in seen.items() if v > 1]
+    if duplicated or (missing & {id(p) for p in head_params}):
+        raise RuntimeError(
+            "optimizer parameter groups do not cover the model exactly once: missing "
+            f"{sorted(names[i] for i in missing)}, duplicated {sorted(names[i] for i in duplicated)}"
+        )
+    if missing:
+        # Stock MACE leaves a foundation model's bessel_weights unoptimised.
+        logging.info(
+            "parameters outside every optimizer group (as in stock MACE, not trained): "
+            f"{sorted(names[i] for i in missing)}"
+        )
     return options
 
 
@@ -587,6 +603,14 @@ def extend_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParse
             type=str,
             default=None,
             help="long_range block for MACELR: path to a YAML/JSON file, or inline JSON",
+        )
+    if "--train_charge_head_only" not in parser._option_string_actions:  # noqa: SLF001
+        parser.add_argument(
+            "--train_charge_head_only",
+            action="store_true",
+            help="MACELR fine-tuning stage: freeze every parameter except the charge "
+            "head (charge_readouts), which learns from the energy/force residual; "
+            "needs --foundation_model",
         )
     if "--charge_shift_weight" not in parser._option_string_actions:  # noqa: SLF001
         parser.add_argument(

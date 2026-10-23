@@ -199,6 +199,44 @@ class TestOptimizerGroups:
         ]
         assert max(moved) > 0.0
 
+    @pytest.mark.parametrize("frozen", [False, True])
+    def test_train_charge_head_only_freezes_everything_else(self, device, frozen):
+        """One optimizer group, the charge head; no other parameter moves."""
+        model = make_model(device=device)
+        if frozen:
+            model.requires_grad_(False)  # load_model returns an inference model
+        options = scripts_utils.get_params_options(
+            _train_args(train_charge_head_only=True), model
+        )
+        assert [g["name"] for g in options["params"]] == ["charge_readouts"]
+        head = {id(p) for p in model.charge_readouts.parameters()}
+        for name, p in model.named_parameters():
+            assert p.requires_grad == (id(p) in head), name
+        optimizer = torch.optim.Adam(**options)
+        before = {n: p.detach().clone() for n, p in model.named_parameters()}
+        data = to_batch([water_box(4, 6.0, 0)], device=device)
+        model.train()
+        out = model(data, training=True, compute_force=True)
+        loss = out["energy"].sum() + (out["forces"] ** 2).sum()
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        moved = {
+            n: float((p.detach() - before[n]).abs().max())
+            for n, p in model.named_parameters()
+        }
+        assert (
+            max(v for n, v in moved.items() if n.startswith("charge_readouts.")) > 0.0
+        )
+        assert all(
+            v == 0.0 for n, v in moved.items() if not n.startswith("charge_readouts.")
+        )
+        with pytest.raises(ValueError, match="charge head"):
+            scripts_utils.get_params_options(
+                _train_args(train_charge_head_only=True),
+                make_short_range_model(device=device),
+            )
+
 
 class TestSerialisation:
     @pytest.mark.parametrize("local", [False, True], ids=["stock", "local"])

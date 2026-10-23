@@ -7,7 +7,7 @@ they are.
 
 ```bash
 conda activate mace
-pip install "nvalchemi-toolkit-ops==0.4.1" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest pytest-xdist
+pip install "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest pytest-xdist
 pip install -e . --no-deps
 pip check
 ```
@@ -20,8 +20,8 @@ pip should not try to re-resolve a CUDA `torch` wheel it did not install.
 | package | version | why |
 |---|---|---|
 | `mace-torch` | 0.3.15 exactly | mace-lr hooks into named functions of this release; `import mace_lr` refuses other versions |
-| `nvalchemi-toolkit-ops` | ≥ 0.4.1, < 0.5 | 0.3.x has no electrostatics package, cannot double-backward (no force training) and silently drops the reciprocal sum at spline orders 5–6 |
-| `warp-lang` | 1.17.0 | needed by nvalchemi-toolkit-ops 0.4.1; runs on CUDA 13 drivers |
+| `nvalchemi-toolkit-ops` | ≥ 0.5.0, < 0.6 | 0.5.0 brings the L-BFGS and coupled coordinate-cell kernels the relaxations run on, and a row-convention `stress_to_cell_force`; 0.3.x has no electrostatics package, cannot double-backward (no force training) and silently drops the reciprocal sum at spline orders 5–6 |
+| `warp-lang` | 1.17.0 | nvalchemi-toolkit-ops 0.5.0 needs ≥ 1.16; runs on CUDA 13 drivers |
 | `torch-pme` | 0.5.0 | tests only: an independent Ewald/PME cross-check |
 
 ## Optional: cuEquivariance
@@ -54,7 +54,7 @@ seconds with an empty cache).
 ## Importing
 
 ```python
-import mace_lr          # registers MACELR with MACE (import it before loading a .model)
+import mace_lr  # registers MACELR with MACE (import it before loading a .model)
 from mace_lr.model import MACELR
 ```
 

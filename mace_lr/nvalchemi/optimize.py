@@ -460,7 +460,6 @@ class _Relaxation(_Stage):
             self._reset()
             f0 = self._evaluate()
             valid = True
-            n = th.n_atoms
             e0, v0 = self._enthalpy(), self.evaluator.volume
             bonds0 = _covalent_bonds(self.atoms) if self.check else None
             self._record(f0)
@@ -476,17 +475,8 @@ class _Relaxation(_Stage):
                 # One scalar readback per step: the energy already is a host
                 # float, and a quasi-Newton restart would kick a converged
                 # structure by ``maxstep`` if it were stepped once more.
-                released = (e0 - self._enthalpy()) / n
-                if f > max(10.0 * f0, 50.0) or released > 2.0:
-                    diverged = (
-                        f"max|F| reached {f:.3g} eV/A and the energy "
-                        f"fell {released:.3g} eV/atom"
-                    )
-                    break
-                # A cluster has no cell (volume 0): nothing to watch there.
-                grown = self.evaluator.volume / v0 if v0 > 0.0 else 1.0
-                if not 0.5 < grown < 2.0:
-                    diverged = f"the cell volume changed {grown:.3g}-fold"
+                diverged = self._divergence(f, f0, e0, v0)
+                if diverged:
                     break
                 self.converged = self._converged(f, fmax, smax)
                 if self.nsteps % self.loginterval == 0:
@@ -508,6 +498,36 @@ class _Relaxation(_Stage):
         f1 = self.fmax()
         if self._last_recorded != self.nsteps:
             self._record(f1)
+        self._verdict(diverged, f1, fmax, smax, e0, bonds0)
+
+    def _divergence(self, f: float, f0: float, e0: float, v0: float) -> str | None:
+        """Why the step just taken diverged, or None: the largest force ``f``
+        grown tenfold from ``f0`` (and past 50 eV/A), more than 2 eV/atom
+        released since ``e0``, or the volume changed twofold from ``v0``."""
+        released = (e0 - self._enthalpy()) / self.thermo.n_atoms
+        if f > max(10.0 * f0, 50.0) or released > 2.0:
+            return (
+                f"max|F| reached {f:.3g} eV/A and the energy "
+                f"fell {released:.3g} eV/atom"
+            )
+        # A cluster has no cell (volume 0): nothing to watch there.
+        grown = self.evaluator.volume / v0 if v0 > 0.0 else 1.0
+        if not 0.5 < grown < 2.0:
+            return f"the cell volume changed {grown:.3g}-fold"
+        return None
+
+    def _verdict(
+        self,
+        diverged: str | None,
+        f1: float,
+        fmax: float,
+        smax: float,
+        e0: float,
+        bonds0: set | None,
+    ) -> None:
+        """Refuse a divergence and, with ``check``, a run that did not
+        converge, raised the energy (with the cell, enthalpy) from ``e0`` or
+        changed the covalent topology from ``bonds0``."""
         if diverged:
             why = (
                 "the model holds no equilibrium near this density at this pressure"

@@ -361,6 +361,69 @@ class DistributedEvaluator:
         report_terms: bool = False,
         charge_sign: float | str = "auto",
     ) -> None:
+        self._parse_options(devices, charge_sign, skin, memory_headroom)
+        model = as_engine_model(model, head)
+        _check_options(model, edge_padding, response_mode)
+        self.edge_padding = edge_padding
+        self.response_mode = response_mode
+        self.report_terms = bool(report_terms)
+        self._cell_host = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+        self._cell_host_stale = False
+        #: Bumped by every cell change, host or device path, so that a
+        #: :class:`~mace_lr.nvalchemi.thermo.Thermo` can tell whether the
+        #: cell is still the one it set without comparing host copies.
+        self.cell_version = 0
+        self._skin_stale = False
+        self.pbc = _checked_pbc(pbc)
+        #: No periodic axis: the isolated sum, one device, no virial.
+        self.isolated = not any(self.pbc)
+        self._set_model(model, long_range, devices)
+        self._set_physics(
+            compute_virial, compute_born, efield, total_charge, charge_filter, eps_inf
+        )
+        #: The model's device: the results are assembled and the forces kept here.
+        self.home = next(model.parameters()).device
+        self.atype = np.asarray(atype, dtype=np.int64).reshape(-1)
+        n_types = len(model.get_type_map())
+        if self.atype.size and (self.atype.min() < 0 or self.atype.max() >= n_types):
+            raise ValueError(
+                f"atype must index the model's type map {model.get_type_map()}, got "
+                f"values {sorted(set(self.atype.tolist()))}"
+            )
+        self._sign_atoms = self._charge_sign_atoms()
+        model.check_supported(len(self.devices), born=self.compute_born)
+        self._set_device_buffers()
+        self._set_halo(skin, memory_headroom, repartition_every)
+
+        # One deepcopy per non-home device, held for the life of the driver
+        # rather than rebuilt per call.
+        self._replicas = device_replicas(model, self.devices)
+        self._partitions = None
+        self._reference_positions = None
+        self._calls_since_rebuild = 0
+        #: The halo the current partitions were built with, and the cell and
+        #: per-atom fold images they were built in (see :meth:`_needs_rebuild`).
+        self._halo_skin = 0.0
+        self._images = None
+        self._reach = 0.0
+
+        self.rebuild_count = 0
+        #: Completed evaluations. Several MD objects may share this evaluator,
+        #: one after another, and all of them view the same forces buffer; a
+        #: Thermo compares this count with the one it saw at its own last
+        #: evaluation to know whether the forces are still its own.
+        self.calls = 0
+        self.results: dict[str, Any] = {}
+        self.virial: np.ndarray | None = None
+        self._virial_dev: torch.Tensor | None = None
+        self.forces = torch.zeros(
+            (len(self.atype), 3), dtype=torch.float64, device=self.home
+        )
+
+    def _parse_options(
+        self, devices: list[Any], charge_sign: Any, skin: Any, memory_headroom: Any
+    ) -> None:
+        """Refuse malformed options before anything is built; keep the sign."""
         if not devices:
             raise ValueError("DistributedEvaluator needs at least one device")
         if isinstance(charge_sign, str):
@@ -389,21 +452,11 @@ class DistributedEvaluator:
                 f"memory_headroom must be in (0, 1], got {memory_headroom}"
             )
 
-        model = as_engine_model(model, head)
-        _check_options(model, edge_padding, response_mode)
-        self.edge_padding = edge_padding
-        self.response_mode = response_mode
-        self.report_terms = bool(report_terms)
-        self._cell_host = np.asarray(cell, dtype=np.float64).reshape(3, 3)
-        self._cell_host_stale = False
-        #: Bumped by every cell change, host or device path, so that a
-        #: :class:`~mace_lr.nvalchemi.thermo.Thermo` can tell whether the
-        #: cell is still the one it set without comparing host copies.
-        self.cell_version = 0
-        self._skin_stale = False
-        self.pbc = _checked_pbc(pbc)
-        #: No periodic axis: the isolated sum, one device, no virial.
-        self.isolated = not any(self.pbc)
+    def _set_model(
+        self, model: Any, long_range: dict | None, devices: list[Any]
+    ) -> None:
+        """The long-range term for this cell and boundary, the model, and the
+        devices it runs on."""
         # The term holds no weights, so this evaluator builds its own: its pbc
         # picks the 3D or the slab sum, its cell the PME mesh. The mesh is
         # fixed here for the life of the driver, so the small cell changes of
@@ -454,7 +507,19 @@ class DistributedEvaluator:
                 "a cluster (pbc all False) runs on one device: its long-range "
                 "sum runs over every pair and does not partition"
             )
-        self.repartition_every = repartition_every
+
+    def _set_physics(
+        self,
+        compute_virial: bool,
+        compute_born: bool,
+        efield: Any,
+        total_charge: float,
+        charge_filter: Any,
+        eps_inf: float,
+    ) -> None:
+        """What an evaluation computes besides energy and forces, and for which
+        total charge, field, filter and screening."""
+        model = self.model
         self.compute_virial = bool(compute_virial)
         if self.isolated and self.compute_virial:
             raise ValueError(_VIRIAL_ISOLATED)
@@ -504,38 +569,33 @@ class DistributedEvaluator:
         #: Validated here so a typo fails at construction, not mid-run.
         screening_factor(eps_inf)
         self.eps_inf = float(eps_inf)
-        #: The model's device: the results are assembled and the forces kept here.
-        self.home = next(model.parameters()).device
-        self.atype = np.asarray(atype, dtype=np.int64).reshape(-1)
-        n_types = len(model.get_type_map())
-        if self.atype.size and (self.atype.min() < 0 or self.atype.max() >= n_types):
-            raise ValueError(
-                f"atype must index the model's type map {model.get_type_map()}, got "
-                f"values {sorted(set(self.atype.tolist()))}"
-            )
-        # Atoms of the most electronegative element present: the "auto" sign
-        # is read off their mean charge at the first evaluation (device only).
-        self._sign_atoms: torch.Tensor | None = None
+
+    def _charge_sign_atoms(self) -> torch.Tensor | None:
+        """Atoms of the most electronegative element present: the ``"auto"``
+        sign is read off their mean charge at the first evaluation (device
+        only). None when there is no sign to choose."""
         present = sorted(set(self.atype.tolist()))
         # A net charge pins the branch: the projection onto Q breaks the q -> -q
         # symmetry, so "auto" flips nothing there.
-        if (
+        if not (
             self.charge_sign_setting == "auto"
-            and model.has_long_range
+            and self.model.has_long_range
             and len(present) >= 2
             and self.total_charge == 0.0
         ):
-            type_map = model.get_type_map()
-            target = max(
-                present,
-                key=lambda t: PAULING_ELECTRONEGATIVITY.get(
-                    ase.data.atomic_numbers[type_map[t]], 0.0
-                ),
-            )
-            self._sign_atoms = torch.as_tensor(
-                np.flatnonzero(self.atype == target), device=self.home
-            )
-        model.check_supported(len(self.devices), born=self.compute_born)
+            return None
+        type_map = self.model.get_type_map()
+        target = max(
+            present,
+            key=lambda t: PAULING_ELECTRONEGATIVITY.get(
+                ase.data.atomic_numbers[type_map[t]], 0.0
+            ),
+        )
+        return torch.as_tensor(np.flatnonzero(self.atype == target), device=self.home)
+
+    def _set_device_buffers(self) -> None:
+        """What a step reads on the home device: the total charge, the types,
+        the cell and its inverse, and the pinned ring the cell goes up through."""
         self._total_charge_dev = torch.full(
             (1,), self.total_charge, dtype=torch.float64, device=self.home
         )
@@ -561,13 +621,22 @@ class DistributedEvaluator:
         if self.long_range_energy is not None:
             # The k-vectors follow the cell, which only `set_cell` changes.
             self.long_range_energy.set_k_vectors(self._cell_dev)
+
+    def _set_halo(
+        self,
+        skin: float | str,
+        memory_headroom: float | None,
+        repartition_every: int | None,
+    ) -> None:
+        """The halo skin, its memory ceiling and probe, and the rebuild period."""
+        self.repartition_every = repartition_every
         #: Whether the caller asked for the geometry rule. Kept because the
         #: rule reads the cell, and `set_cell` can replace it mid-run: under a
         #: barostat a contraction would otherwise keep a skin that no longer
         #: honours the halo bound, and an expansion would keep one too small
         #: to buy the rebuild reduction it was chosen for.
         self._skin_is_auto = isinstance(skin, str)
-        self._rcut = float(model.get_rcut())
+        self._rcut = float(self.model.get_rcut())
         #: A ceiling the geometry rule may not exceed, lowered every time a
         #: device runs out of memory. Infinite until that happens, so a run
         #: that fits pays nothing for this.
@@ -596,31 +665,6 @@ class DistributedEvaluator:
         )
         if self._probe_pending:
             self.skin = min(self.skin, MIN_AUTO_SKIN)
-
-        # One deepcopy per non-home device, held for the life of the driver
-        # rather than rebuilt per call.
-        self._replicas = device_replicas(model, self.devices)
-        self._partitions = None
-        self._reference_positions = None
-        self._calls_since_rebuild = 0
-        #: The halo the current partitions were built with, and the cell and
-        #: per-atom fold images they were built in (see :meth:`_needs_rebuild`).
-        self._halo_skin = 0.0
-        self._images = None
-        self._reach = 0.0
-
-        self.rebuild_count = 0
-        #: Completed evaluations. Several MD objects may share this evaluator,
-        #: one after another, and all of them view the same forces buffer; a
-        #: Thermo compares this count with the one it saw at its own last
-        #: evaluation to know whether the forces are still its own.
-        self.calls = 0
-        self.results: dict[str, Any] = {}
-        self.virial: np.ndarray | None = None
-        self._virial_dev: torch.Tensor | None = None
-        self.forces = torch.zeros(
-            (len(self.atype), 3), dtype=torch.float64, device=self.home
-        )
 
     @property
     def n_atoms(self) -> int:

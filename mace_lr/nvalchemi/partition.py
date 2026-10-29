@@ -36,7 +36,7 @@ from dataclasses import (
 from itertools import (
     product,
 )
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
@@ -548,21 +548,43 @@ def partition_system(
         )
 
     inverse = np.linalg.inv(cell)
-    # Fold every atom into the cell on periodic axes. Integrators never wrap,
-    # so atoms that leave through opposite faces end up many cells apart, and
-    # the +-ceil(halo/width) images below only bridge a spread of about one
-    # halo: built from the raw coordinates, the halo would lose neighbours.
-    # Everything is built from the folded positions, and the nodes are
-    # expressed back relative to the coordinates handed in -- `owned_shift`
-    # and `ghost_shift` -- so callers keep integrating unwrapped positions and
-    # nothing else changes.
+    coord, image = _fold(coord, cell, inverse, pbc)
+    frac = coord @ inverse
+    owner = _owners(frac, cell, pbc, rcut, n_partitions)
+    images = _images(coord, cell, inverse, pbc, rcut + skin)
+    return [
+        _block(np.flatnonzero(owner == p), coord, frac, image, cell, images)
+        for p in range(n_partitions)
+    ]
+
+
+def _fold(
+    coord: np.ndarray, cell: np.ndarray, inverse: np.ndarray, pbc
+) -> tuple[np.ndarray, np.ndarray]:
+    """``coord`` folded into the cell on the periodic axes, and the integer
+    lattice image each atom was folded by.
+
+    Integrators never wrap, so atoms that leave through opposite faces end up
+    many cells apart, and the +-ceil(halo/width) images of :func:`_images`
+    only bridge a spread of about one halo: built from the raw coordinates,
+    the halo would lose neighbours. Everything is built from the folded
+    positions, and the nodes are expressed back relative to the coordinates
+    handed in -- `owned_shift` and `ghost_shift` -- so callers keep
+    integrating unwrapped positions and nothing else changes.
+    """
     image = np.where(
         np.asarray(pbc, dtype=bool), np.floor(coord @ inverse), 0.0
     ).astype(np.int64)
     fold = image @ cell
-    coord = coord - fold
-    # Assign owners on a grid of blocks, `decomposition_grid` pieces per axis.
-    frac = coord @ inverse
+    return coord - fold, image
+
+
+def _owners(
+    frac: np.ndarray, cell: np.ndarray, pbc, rcut: float, n_partitions: int
+) -> np.ndarray:
+    """The block that owns each atom, on a grid of blocks with
+    :func:`decomposition_grid` pieces per axis."""
+    n_atoms = len(frac)
     keys = np.empty_like(frac)
     for axis in range(3):
         key = frac[:, axis]
@@ -599,16 +621,37 @@ def partition_system(
     owner = np.empty(n_atoms, dtype=int)
     for p, members in enumerate(groups):
         owner[members] = p
+    return owner
 
-    # Every periodic image that could reach into some partition. A single
-    # partition needs them too: it owns every atom, but its subgraph is built
-    # non-periodically, so its ghosts are the only interactions across the
-    # boundary.
-    halo = rcut + skin
+
+class _Images(NamedTuple):
+    """Every periodic image that could reach into some block: image ``i`` is
+    atom ``atom[i]`` (``i % n_atoms``) under lattice shift
+    ``shifts[i // n_atoms]``."""
+
+    shifts: np.ndarray
+    positions: np.ndarray
+    atom: np.ndarray
+    frac: np.ndarray
+    #: How far a Euclidean step of the halo can move each fractional coordinate.
+    reach: np.ndarray
+    #: The nearest-neighbour query's upper bound: the halo, one ulp up.
+    bound: float
+
+
+def _images(
+    coord: np.ndarray, cell: np.ndarray, inverse: np.ndarray, pbc, halo: float
+) -> _Images:
+    """The images within ``halo`` of the cell (folded ``coord``).
+
+    A single partition needs them too: it owns every atom, but its subgraph
+    is built non-periodically, so its ghosts are the only interactions across
+    the boundary.
+    """
+    n_atoms = len(coord)
     shifts = _image_shifts(cell, pbc, halo)
     offsets = shifts @ cell
     images = (coord[None, :, :] + offsets[:, None, :]).reshape(-1, 3)
-    # Image `i` is atom `i % n_atoms` under lattice shift `shifts[i // n_atoms]`.
     image_atom = np.tile(np.arange(n_atoms), len(shifts))
     # Fractional coordinates of every image, and how far a Euclidean step of
     # `halo` can move each fractional coordinate: the distance between the
@@ -617,49 +660,56 @@ def partition_system(
     # `halo / width_j` in f_j.
     image_frac = images @ inverse
     reach = halo / _perpendicular_widths(cell)
-    # Upper bound handed to the nearest-neighbour query. `query` keeps only
-    # distances strictly below its bound, so nudge it by one ulp: the halo is
-    # a closed ball, and an image at exactly `halo` is a ghost.
+    # `query` keeps only distances strictly below its bound, so nudge it by
+    # one ulp: the halo is a closed ball, and an image at exactly `halo` is a
+    # ghost.
     bound = np.nextafter(halo, np.inf)
+    return _Images(shifts, images, image_atom, image_frac, reach, bound)
 
-    partitions = []
-    for p in range(n_partitions):
-        owned = np.flatnonzero(owner == p)
-        # Anything within `halo` of an owned atom is needed to complete that
-        # atom's neighbour shell. Two passes, both without Python-level
-        # neighbour lists, which at 1e5 atoms are millions of list objects:
-        #   1. keep images inside the owned atoms' fractional bounding box
-        #      grown by `reach` -- a superset, by the bound above;
-        #   2. of those, keep the ones whose NEAREST owned atom is within
-        #      `halo`, which is exactly the set a ball query would return.
-        lo = frac[owned].min(axis=0) - reach
-        hi = frac[owned].max(axis=0) + reach
-        boxed = np.flatnonzero(np.all((image_frac >= lo) & (image_frac <= hi), axis=1))
-        if len(owned) and len(boxed):
-            nearest, _ = cKDTree(coord[owned]).query(
-                images[boxed], k=1, distance_upper_bound=bound, workers=-1
-            )
-            candidates = boxed[np.isfinite(nearest)]
-        else:
-            candidates = np.empty(0, dtype=int)
-        # Drop the owned atoms' own unshifted copies; a shifted copy of an
-        # owned atom is a legitimate ghost when the cell is small.
-        is_self = np.isin(image_atom[candidates], owned) & np.all(
-            shifts[candidates // n_atoms] == 0, axis=1
+
+def _block(
+    owned: np.ndarray,
+    coord: np.ndarray,
+    frac: np.ndarray,
+    image: np.ndarray,
+    cell: np.ndarray,
+    images: _Images,
+) -> Partition:
+    """The partition of the ``owned`` atoms, with every image within the halo
+    of one of them as a ghost."""
+    n_atoms = len(coord)
+    # Anything within `halo` of an owned atom is needed to complete that
+    # atom's neighbour shell. Two passes, both without Python-level
+    # neighbour lists, which at 1e5 atoms are millions of list objects:
+    #   1. keep images inside the owned atoms' fractional bounding box
+    #      grown by `reach` -- a superset, by the bound in `_images`;
+    #   2. of those, keep the ones whose NEAREST owned atom is within
+    #      `halo`, which is exactly the set a ball query would return.
+    lo = frac[owned].min(axis=0) - images.reach
+    hi = frac[owned].max(axis=0) + images.reach
+    boxed = np.flatnonzero(np.all((images.frac >= lo) & (images.frac <= hi), axis=1))
+    if len(owned) and len(boxed):
+        nearest, _ = cKDTree(coord[owned]).query(
+            images.positions[boxed], k=1, distance_upper_bound=images.bound, workers=-1
         )
-        ghosts = candidates[~is_self]
-        # Relative to the coordinates handed in, not the folded ones, and as
-        # integer lattice vectors, so a deformed cell can re-express them.
-        ghost_image = shifts[ghosts // n_atoms] - image[image_atom[ghosts]]
-        owned_image = -image[owned]
-        partitions.append(
-            Partition(
-                owned=owned,
-                ghost=image_atom[ghosts],
-                ghost_shift=ghost_image @ cell,
-                owned_shift=owned_image @ cell,
-                ghost_image=ghost_image,
-                owned_image=owned_image,
-            )
-        )
-    return partitions
+        candidates = boxed[np.isfinite(nearest)]
+    else:
+        candidates = np.empty(0, dtype=int)
+    # Drop the owned atoms' own unshifted copies; a shifted copy of an
+    # owned atom is a legitimate ghost when the cell is small.
+    is_self = np.isin(images.atom[candidates], owned) & np.all(
+        images.shifts[candidates // n_atoms] == 0, axis=1
+    )
+    ghosts = candidates[~is_self]
+    # Relative to the coordinates handed in, not the folded ones, and as
+    # integer lattice vectors, so a deformed cell can re-express them.
+    ghost_image = images.shifts[ghosts // n_atoms] - image[images.atom[ghosts]]
+    owned_image = -image[owned]
+    return Partition(
+        owned=owned,
+        ghost=images.atom[ghosts],
+        ghost_shift=ghost_image @ cell,
+        owned_shift=owned_image @ cell,
+        ghost_image=ghost_image,
+        owned_image=owned_image,
+    )

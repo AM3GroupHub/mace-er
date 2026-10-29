@@ -233,8 +233,8 @@ class _Relaxation:
             getattr(evaluator, "pbc", (True, True, True))
         ):
             raise ValueError(
-                "relax_cell moves the cell, and a slab's open axis is not a "
-                "periodic length a stress can act on; relax the positions only"
+                "relax_cell moves the cell, and an open axis is not a periodic "
+                "length a stress can act on; relax the positions only"
             )
         fixed = _fixed_atoms(atoms)
         if relax_cell is not None and len(fixed):

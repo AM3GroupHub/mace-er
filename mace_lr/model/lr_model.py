@@ -68,6 +68,10 @@ RUNTIME_KEYS = (
     "slab_open_axis_length",
     "max_isolated_atoms",
     "mesh_follow_cell",
+    "isolated_kernel",
+    # The MD engine's isolated term only: the dtype its all-pairs kernel runs
+    # in (default: the model's). Refused by the batched model's term.
+    "isolated_dtype",
 )
 
 
@@ -409,17 +413,18 @@ class MACELR(ScaleShiftMACE):
         """The MD engine's long-range term for one system (``mace_lr.lr.system``).
 
         ``alpha``, method and spline order are the model's; ``pbc`` picks the
-        3D sum or a slab (Yeh-Berkowitz on the real cell); the cell sets the
-        PME mesh, never coarser than ``1/(2 alpha)``. ``settings`` overrides
-        the model's ``reciprocal`` block (alpha may not change).
+        3D sum, a slab (Yeh-Berkowitz on the real cell) or, with no periodic
+        axis, the direct isolated sum (in the model's dtype unless
+        ``settings["isolated_dtype"]`` says otherwise); the cell sets the PME
+        mesh, never coarser than ``1/(2 alpha)``. ``settings`` overrides the
+        model's ``reciprocal`` block (alpha may not change).
         """
-        from mace_lr.lr.system import (  # noqa: PLC0415
-            SystemLongRangeEnergy,
-            system_reciprocal,
-        )
+        from mace_lr.lr.system import system_long_range_energy  # noqa: PLC0415
 
         block = self._runtime_reciprocal(settings or {})
-        return SystemLongRangeEnergy(**system_reciprocal(block, cell, pbc))
+        return system_long_range_energy(
+            block, cell, pbc, default_kernel_dtype=next(self.parameters()).dtype
+        )
 
     @property
     def effective_charge_filter(self) -> tuple[float, float] | None:

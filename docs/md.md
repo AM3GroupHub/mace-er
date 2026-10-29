@@ -54,6 +54,7 @@ it. Useful keywords:
 | `enable_cueq` | run the model with cuEquivariance kernels ([below](#cuequivariance)) |
 | `charge_sign` | `"auto"` (default) reports charges and Born tensors on the chemically conventional sign branch; `+1`/`-1` fix it ([below](#born-charges-and-an-external-field)) |
 | `skin`, `repartition_every`, `memory_headroom` | halo control for several partitions (defaults are measured, see below) |
+| `vacuum` | a cluster's box margin on every side, default 20 Å (`build_evaluator` only; the box is the neighbour list's, see [Clusters](#clusters-and-molecules)) |
 
 The selected head respects the model's `heads_enabled` settings; a disabled
 head (including `pt_head` by default) runs with short-range energy and forces
@@ -216,6 +217,29 @@ vacuum to at least 20 Å (`vacuum=`), centres the slab and keeps the cell
 right-handed. The evaluator then uses the slab sum. Atoms must stay inside the
 cell along the open axis; one that leaves is reported with its index.
 
+## Clusters and molecules
+
+A structure with no periodic axis (`pbc F F F`: a molecule, a cluster, a
+droplet) runs on the direct isolated sum, `½ Σ_{i≠j} q_i q_j erf(α r_ij)/r_ij`,
+the same quantity the periodic term converges onto as 1/L³
+([systems.md](systems.md)), with no mesh and no images. `read_structure` and
+`build_evaluator` box the cluster first: an axis-aligned bounding box with
+`vacuum` (default 20 Å) on every side, the cluster centred in it, which is the
+cell the evaluator and the MD classes agree on. The box serves only the
+neighbour list, so `vacuum` is not a convergence parameter, and an atom that
+later leaves it (an evaporating molecule) is simply clamped into an edge cell
+of the cell list, which keeps the search complete; nothing is reported.
+
+The sum runs on the chunked all-pairs kernel of `mace_lr.lr.isolated`
+(`SystemIsolatedEnergy`): O(chunk N) memory, one fused reduction per block
+under `torch.compile` on CUDA (a few seconds once per process and system
+size), in the model's dtype. A float32 model pays about 8 ms forward and
+37 ms backward per step at 27,000 atoms on a GB10 (0.4 s in float64);
+`long_range={"isolated_dtype": "float64"}` asks for the precise sum. One
+device only (the sum does not partition), no virial (`compute_virial` and the
+barostats are refused: there is no cell to strain), Born charges and a field
+as for a bulk cell. A wire (one periodic axis) is still refused.
+
 ## Cost and memory
 
 e3nn MACE is heavier per atom than compressed descriptor models. Measured on
@@ -256,7 +280,6 @@ thousand atoms the kernels halve the step. Two-layer models gain more (up to
 
 ## Not provided
 
-LAMMPS (see [installation.md](installation.md)); molecules and clusters
-(`pbc` with two or three open axes) — use the ASE calculator; a short-range-only
-export of a MACELR model (its short-range part learned only the screened
-remainder of the Coulomb interaction).
+LAMMPS (see [installation.md](installation.md)); wires (`pbc` with exactly one
+periodic axis); a short-range-only export of a MACELR model (its short-range
+part learned only the screened remainder of the Coulomb interaction).

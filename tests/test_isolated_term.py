@@ -16,7 +16,13 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.lr import IsolatedLongRangeEnergy, LongRangeEnergy, build_long_range_energy
+from mace_lr.lr import (
+    IsolatedLongRangeEnergy,
+    LongRangeEnergy,
+    build_long_range_energy,
+    isolated_erf_energy_chunked,
+)
+from mace_lr.lr.reference.ewald_torch import isolated_erf_energy_per_atom
 from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
 
 DT = torch.float64
@@ -189,17 +195,30 @@ class TestPhysics:
         assert float(masked[8:].abs().max()) == 0.0
         assert torch.allclose(masked[:8], term(c0, q0), atol=1e-14)
 
-    def test_too_many_isolated_atoms_are_refused(self, device):
+    def test_the_dense_kernel_refuses_too_many_atoms_and_auto_switches(self, device):
         pos, q = cluster(n=12, device=device)
+        dummy = torch.eye(3, dtype=DT, device=device) * 44.0
         with pytest.raises(ValueError, match="max_isolated_atoms"):
-            IsolatedLongRangeEnergy(alpha=ALPHA, max_isolated_atoms=10)(pos, q)
+            IsolatedLongRangeEnergy(
+                alpha=ALPHA, max_isolated_atoms=10, isolated_kernel="dense"
+            )(pos, q)
         with pytest.raises(ValueError, match="max_isolated_atoms"):
-            LongRangeEnergy(alpha=ALPHA, method="reference", max_isolated_atoms=10)(
-                pos,
-                q,
-                torch.eye(3, dtype=DT, device=device) * 44.0,
-                pbc=isolated_pbc(1, device),
-            )
+            LongRangeEnergy(
+                alpha=ALPHA,
+                method="reference",
+                max_isolated_atoms=10,
+                isolated_kernel="dense",
+            )(pos, q, dummy, pbc=isolated_pbc(1, device))
+        # "auto" (the default) takes the chunked kernel beyond the cap instead
+        dense = IsolatedLongRangeEnergy(alpha=ALPHA)(pos, q)
+        beyond = IsolatedLongRangeEnergy(alpha=ALPHA, max_isolated_atoms=10)(pos, q)
+        assert torch.allclose(beyond, dense, atol=1e-12)
+        dispatched = LongRangeEnergy(
+            alpha=ALPHA, method="reference", max_isolated_atoms=10
+        )(pos, q, dummy, pbc=isolated_pbc(1, device))
+        assert torch.allclose(dispatched, dense, atol=1e-12)
+        with pytest.raises(ValueError, match="isolated_kernel"):
+            IsolatedLongRangeEnergy(alpha=ALPHA, isolated_kernel="sparse")
 
 
 class TestDifferentiability:
@@ -297,3 +316,109 @@ class TestConfiguration:
     def test_needs_cell_distinguishes_the_two(self):
         assert IsolatedLongRangeEnergy(alpha=0.4).needs_cell is False
         assert LongRangeEnergy(alpha=0.4, method="reference").needs_cell is True
+
+
+class TestChunkedKernel:
+    """``isolated_erf_energy_chunked`` (mace_lr.lr.isolated) is the dense kernel's
+    equal: energies and both first derivatives under any cotangent, the series
+    branch, batching, in blocks that exercise the tail; no second derivatives."""
+
+    @staticmethod
+    def grads(fn, pos, q, w, **kw):
+        p = pos.clone().requires_grad_(True)
+        c = q.clone().requires_grad_(True)
+        e = fn(p, c, ALPHA, **kw)
+        dr, dq = torch.autograd.grad((e * w).sum(), (p, c))
+        return e.detach(), dq, dr
+
+    def test_matches_the_dense_kernel_with_any_cotangent(self, device):
+        pos, q = cluster(n=37, spread=9.0, seed=4, device=device)
+        pos[1] = pos[0] + 1e-4  # a near-coincident pair: the series branch
+        rng = np.random.default_rng(5)
+        w = torch.tensor(rng.normal(size=37), dtype=DT, device=device)
+        dense = self.grads(isolated_erf_energy_per_atom, pos, q, w)
+        chunked = self.grads(
+            isolated_erf_energy_chunked, pos, q, w, chunk=16, compile=False
+        )
+        for a, b in zip(dense, chunked, strict=True):
+            assert torch.allclose(a, b, atol=1e-13, rtol=0)
+
+    def test_batches_keep_graphs_apart(self, device):
+        c0, q0 = cluster(seed=1, device=device)
+        c1, q1 = cluster(seed=2, n=5, device=device)
+        batch = torch.cat(
+            [
+                torch.zeros(8, dtype=torch.long, device=device),
+                torch.ones(5, dtype=torch.long, device=device),
+            ]
+        )
+        pos, q = torch.cat([c0, c1]), torch.cat([q0, q1])
+        w = torch.ones(13, dtype=DT, device=device)
+        dense = self.grads(isolated_erf_energy_per_atom, pos, q, w, batch=batch)
+        chunked = self.grads(
+            isolated_erf_energy_chunked, pos, q, w, batch=batch, chunk=4, compile=False
+        )
+        for a, b in zip(dense, chunked, strict=True):
+            assert torch.allclose(a, b, atol=1e-13, rtol=0)
+
+    def test_gradcheck_passes_and_double_backward_is_refused(self, device):
+        pos, q = cluster(n=5, seed=6, device=device)
+        inputs = (pos.clone().requires_grad_(True), q.clone().requires_grad_(True))
+
+        def fn(p, c):
+            return isolated_erf_energy_chunked(p, c, ALPHA, chunk=2, compile=False)
+
+        assert torch.autograd.gradcheck(fn, inputs, eps=1e-6, atol=1e-6)
+        (grad,) = torch.autograd.grad(fn(*inputs).sum(), inputs[0], create_graph=True)
+        with pytest.raises(RuntimeError):
+            torch.autograd.grad(grad.pow(2).sum(), inputs[1])
+
+    def test_coincident_atoms_stay_finite(self, device):
+        pos2 = torch.zeros((2, 3), dtype=DT, device=device)
+        q2 = torch.tensor([1.0, -1.0], dtype=DT, device=device)
+        leaf = pos2.clone().requires_grad_(True)
+        e = isolated_erf_energy_chunked(leaf, q2, ALPHA, compile=False)
+        assert float(e.sum()) == pytest.approx(
+            -(2 * ALPHA / math.sqrt(math.pi)), rel=1e-12
+        )
+        (g,) = torch.autograd.grad(e.sum(), leaf)
+        assert torch.isfinite(g).all()
+
+    def test_the_terms_dispatch_to_it(self, device):
+        pos, q = cluster(n=12, device=device)
+        dense = IsolatedLongRangeEnergy(alpha=ALPHA)(pos, q)
+        chunked = IsolatedLongRangeEnergy(alpha=ALPHA, isolated_kernel="chunked")
+        assert torch.allclose(dense, chunked(pos, q), atol=1e-12)
+        restored = build_long_range_energy(chunked.serialize())
+        assert restored.isolated_kernel == "chunked"
+        periodic = LongRangeEnergy(
+            alpha=ALPHA, method="reference", isolated_kernel="chunked"
+        )
+        assert periodic.serialize()["isolated_kernel"] == "chunked"
+        assert (
+            "isolated_kernel"
+            not in LongRangeEnergy(alpha=ALPHA, method="reference").serialize()
+        )
+
+    @pytest.mark.gpu
+    def test_a_large_cluster_matches_dense_and_float32_is_close(self):
+        device = "cuda"
+        n = 6000
+        rng = np.random.default_rng(8)
+        pos = torch.tensor(rng.uniform(0.0, 40.0, size=(n, 3)), dtype=DT, device=device)
+        q = rng.normal(size=n)
+        q = torch.tensor(q - q.mean(), dtype=DT, device=device)
+        w = torch.ones(n, dtype=DT, device=device)
+        dense = self.grads(isolated_erf_energy_per_atom, pos, q, w)
+        compiled = self.grads(isolated_erf_energy_chunked, pos, q, w, compile=True)
+        eager = self.grads(isolated_erf_energy_chunked, pos, q, w, compile=False)
+        for a, b in zip(dense, compiled, strict=True):
+            assert torch.allclose(a, b, atol=1e-10, rtol=0)
+        for a, b in zip(compiled, eager, strict=True):
+            assert torch.allclose(a, b, atol=1e-10, rtol=0)
+        single = self.grads(
+            isolated_erf_energy_chunked, pos.float(), q.float(), w.float(), compile=True
+        )
+        assert float((single[0].double() - dense[0]).abs().max()) < 2e-5
+        assert float((single[1].double() - dense[1]).abs().max()) < 5e-5
+        assert float((single[2].double() - dense[2]).abs().max()) < 2e-5

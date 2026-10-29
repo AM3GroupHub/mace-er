@@ -176,3 +176,15 @@ def test_loads_a_pickled_model_from_disk(device, tmp_path):
         models=[model], device=device, default_dtype="float64"
     ).get_potential_energy(atoms)
     assert abs(calc.get_potential_energy(atoms) - reference) <= 1e-10
+
+
+def test_the_chunked_isolated_kernel_matches_the_dense_one(device):
+    dense, _ = _calc(device)
+    chunked, _ = _calc(device, long_range={"isolated_kernel": "chunked"})
+    mol = water_cluster(4, seed=1)
+    e_dense = dense.get_potential_energy(mol.copy())
+    f_dense = dense.get_forces(mol.copy())
+    e_chunked = chunked.get_potential_energy(mol.copy())
+    f_chunked = chunked.get_forces(mol.copy())
+    assert abs(e_dense - e_chunked) <= 1e-10
+    np.testing.assert_allclose(f_dense, f_chunked, atol=1e-10)

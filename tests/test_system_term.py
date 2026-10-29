@@ -184,3 +184,93 @@ def test_system_reciprocal_preserves_accuracy():
     term = SystemLongRangeEnergy(**settings)
     expected = LongRangeEnergy(alpha=0.6, method="ewald", accuracy=1e-12)
     assert term.k_cutoff == pytest.approx(expected.k_cutoff)
+
+
+def test_system_reciprocal_for_a_cluster():
+    from mace_lr.lr.system import SystemIsolatedEnergy, system_long_range_energy
+
+    settings = {
+        "alpha": 0.6,
+        "method": "pme",
+        "mesh_dimensions": [16, 16, 16],
+        "spline_order": 6,
+        "isolated": "erf",
+        "max_isolated_atoms": 10,
+    }
+    cell = np.eye(3) * 60.0
+    out = system_reciprocal(settings, cell, [False] * 3)
+    assert out == {"method": "isolated", "alpha": 0.6, "pbc": [False, False, False]}
+    term = system_long_range_energy(
+        settings, cell, [False] * 3, default_kernel_dtype=torch.float32
+    )
+    assert isinstance(term, SystemIsolatedEnergy)
+    assert term.kernel_dtype is torch.float32 and term.mesh_dimensions is None
+    assert term.pbc == (False, False, False) and term.needs_cell is False
+    explicit = system_long_range_energy(
+        {**settings, "isolated_dtype": "float64"},
+        cell,
+        [False] * 3,
+        default_kernel_dtype=torch.float32,
+    )
+    assert explicit.kernel_dtype is torch.float64
+    assert (
+        SystemIsolatedEnergy.deserialize(explicit.serialize()).kernel_dtype
+        is torch.float64
+    )
+    with pytest.raises(ValueError, match="isolated_dtype"):
+        system_reciprocal({**settings, "isolated_dtype": "float64"}, cell, [True] * 3)
+    with pytest.raises(ValueError, match="wire"):
+        system_reciprocal(settings, cell, [True, False, False])
+    with pytest.raises(ValueError, match="clusters"):
+        system_reciprocal({"alpha": 0.4, "method": "isolated"}, cell, [True] * 3)
+    with pytest.raises(TypeError, match="unexpected"):
+        SystemIsolatedEnergy(alpha=0.4, mesh_dimensions=[8, 8, 8])
+
+
+def test_the_isolated_system_term_matches_the_training_term(device):
+    from mace_lr.lr import IsolatedLongRangeEnergy
+    from mace_lr.lr.system import SystemIsolatedEnergy
+
+    rng = np.random.default_rng(3)
+    pos = torch.tensor(
+        rng.uniform(0.0, 8.0, size=(2, 9, 3)), dtype=torch.float64, device=device
+    )
+    q = rng.normal(size=(2, 9))
+    q = torch.tensor(
+        q - q.mean(axis=1, keepdims=True), dtype=torch.float64, device=device
+    )
+    system = SystemIsolatedEnergy(alpha=0.5)(pos, q, None)
+    assert system.shape == (2, 9, 1)
+    train = IsolatedLongRangeEnergy(alpha=0.5)
+    for f in range(2):
+        assert torch.allclose(system[f, :, 0], train(pos[f], q[f]), atol=1e-12)
+    mask = torch.ones((2, 9), dtype=torch.bool, device=device)
+    mask[1, 7:] = False
+    masked = SystemIsolatedEnergy(alpha=0.5)(pos, q, None, mask=mask)
+    assert float(masked[1, 7:].abs().max()) == 0.0
+    assert torch.allclose(masked[1, :7, 0], train(pos[1, :7], q[1, :7]), atol=1e-12)
+    single = SystemIsolatedEnergy(alpha=0.5, kernel_dtype="float32")(pos, q, None)
+    assert single.dtype == torch.float64
+    assert float((single - system).abs().max()) < 1e-5
+
+
+def test_long_range_energy_for_a_cluster():
+    from mace_lr.lr.system import SystemIsolatedEnergy
+
+    model = make_model(
+        lr_arguments={
+            "reciprocal": {"alpha": 0.6, "method": "pme", "mesh_dimensions": [8, 8, 8]}
+        }
+    )
+    cell = np.eye(3) * 50.0
+    term = model.long_range_energy_for(cell, [False] * 3)
+    assert isinstance(term, SystemIsolatedEnergy)
+    assert term.alpha == 0.6 and term.kernel_dtype is next(model.parameters()).dtype
+    single = model.long_range_energy_for(
+        cell, [False] * 3, {"isolated_dtype": "float32"}
+    )
+    assert single.kernel_dtype is torch.float32
+    with pytest.raises(ValueError, match="isolated_dtype"):
+        model.long_range_energy_for(
+            np.eye(3) * 12.0, [True] * 3, {"isolated_dtype": "float32"}
+        )

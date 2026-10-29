@@ -80,6 +80,7 @@ from typing import Any
 
 import torch
 
+from mace_lr.lr.isolated import isolated_erf_energy_chunked
 from mace_lr.lr.reference.ewald_torch import (
     batched_reciprocal_energy_per_atom,
     isolated_erf_energy_per_atom,
@@ -134,8 +135,48 @@ _EWALD_ONLY = ("k_cutoff", "accuracy")
 #: How graphs without any periodic axis are treated.
 ISOLATED_MODES = ("erf", "refuse")
 
-#: Dense O(N^2) isolated kernel: refuse batches larger than this.
+#: Which kernel evaluates the isolated sum: the dense definition (any
+#: derivative order, (N, N, 3) intermediates), the chunked one
+#: (:mod:`mace_lr.lr.isolated`: O(chunk N) memory, first derivatives only),
+#: or dense up to ``max_isolated_atoms`` and chunked beyond.
+ISOLATED_KERNELS = ("auto", "dense", "chunked")
+
+#: Largest batch the dense O(N^2) isolated kernel takes (``isolated_kernel``).
 DEFAULT_MAX_ISOLATED_ATOMS = 5000
+
+
+def isolated_energy_per_atom(
+    positions: torch.Tensor,
+    charges: torch.Tensor,
+    alpha: float,
+    batch: torch.Tensor | None,
+    kernel: str = "auto",
+    max_dense_atoms: int = DEFAULT_MAX_ISOLATED_ATOMS,
+) -> torch.Tensor:
+    """The isolated erf sum in e^2/A, ``(N,)``, by the kernel ``isolated_kernel`` names.
+
+    ``"dense"`` is the definition
+    (:func:`~mace_lr.lr.reference.ewald_torch.isolated_erf_energy_per_atom`)
+    and refuses more than ``max_dense_atoms`` atoms; ``"chunked"`` is
+    :func:`~mace_lr.lr.isolated.isolated_erf_energy_chunked`; ``"auto"`` is
+    dense up to ``max_dense_atoms`` and chunked beyond, so Hessians and force
+    training keep their double backward on small clusters while a droplet
+    still evaluates.
+    """
+    n = positions.shape[0]
+    if kernel == "auto":
+        kernel = "dense" if n <= max_dense_atoms else "chunked"
+    if kernel == "dense":
+        if n > max_dense_atoms:
+            raise ValueError(
+                f"{n} isolated atoms in one batch exceed max_isolated_atoms="
+                f"{max_dense_atoms} for the dense O(N^2) kernel; set "
+                "isolated_kernel: chunked (first derivatives only) or raise "
+                "max_isolated_atoms"
+            )
+        return isolated_erf_energy_per_atom(positions, charges, alpha, batch=batch)
+    return isolated_erf_energy_chunked(positions, charges, alpha, batch=batch)
+
 
 #: Warn when the vacuum of a slab is thinner than this multiple of the largest
 #: in-plane cell length (Yeh-Berkowitz residual ~ exp(-2 pi L_vac / L_par)).
@@ -303,7 +344,13 @@ class LongRangeEnergy(torch.nn.Module):
         Length, in A, substituted for the open-axis cell row of slab graphs
         before the sum (MACE inflates that row for its neighbour list).
     max_isolated_atoms
-        Refuse more isolated atoms than this in one batch (dense O(N^2)).
+        Largest batch of isolated atoms the dense O(N^2) kernel takes.
+    isolated_kernel
+        ``"auto"`` (default): the dense kernel up to ``max_isolated_atoms``
+        atoms, the chunked one (:mod:`mace_lr.lr.isolated`) beyond;
+        ``"dense"`` refuses larger batches; ``"chunked"`` always blocks.
+        Only the dense kernel has second derivatives (Hessians, force
+        training).
     """
 
     #: The periodic term is only defined with a cell (parity with deepmd-lr).
@@ -324,6 +371,7 @@ class LongRangeEnergy(torch.nn.Module):
         slab_open_axis_length: float | None = None,
         max_isolated_atoms: int = DEFAULT_MAX_ISOLATED_ATOMS,
         mesh_follow_cell: bool = False,
+        isolated_kernel: str = "auto",
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -332,8 +380,9 @@ class LongRangeEnergy(torch.nn.Module):
                 f"unexpected long-range parameters: {sorted(kwargs)}. Supported: "
                 f"alpha, method, {', '.join(_PME_ONLY)}, {', '.join(_EWALD_ONLY)}, "
                 "slab_correction, pbc, isolated, slab_open_axis_length, "
-                "max_isolated_atoms. Note `rcut` does not exist: this term computes "
-                "only the reciprocal-space half of the Ewald sum."
+                "max_isolated_atoms, isolated_kernel, mesh_follow_cell. Note `rcut` "
+                "does not exist: this term computes only the reciprocal-space half "
+                "of the Ewald sum."
             )
         resolved = check_reciprocal_settings(
             method,
@@ -390,6 +439,10 @@ class LongRangeEnergy(torch.nn.Module):
             raise ValueError(
                 f"max_isolated_atoms must be >= 1, got {max_isolated_atoms}"
             )
+        if isolated_kernel not in ISOLATED_KERNELS:
+            raise ValueError(
+                f"isolated_kernel must be one of {ISOLATED_KERNELS}, got {isolated_kernel!r}"
+            )
 
         self.alpha = alpha
         self.method = method
@@ -406,10 +459,12 @@ class LongRangeEnergy(torch.nn.Module):
         )
         self.max_isolated_atoms = int(max_isolated_atoms)
         self.mesh_follow_cell = bool(mesh_follow_cell)
+        self.isolated_kernel = str(isolated_kernel)
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         # Models saved before mesh_follow_cell existed keep their mesh.
         state.setdefault("mesh_follow_cell", False)
+        state.setdefault("isolated_kernel", "auto")
         super().__setstate__(state)
 
     # ------------------------------------------------------------------ config
@@ -452,6 +507,8 @@ class LongRangeEnergy(torch.nn.Module):
             data["slab_open_axis_length"] = self.slab_open_axis_length
         if self.max_isolated_atoms != DEFAULT_MAX_ISOLATED_ATOMS:
             data["max_isolated_atoms"] = self.max_isolated_atoms
+        if self.isolated_kernel != "auto":
+            data["isolated_kernel"] = self.isolated_kernel
         return data
 
     @classmethod
@@ -802,21 +859,20 @@ class LongRangeEnergy(torch.nn.Module):
                     ).to(e_p.dtype)
             out = out.index_add(0, atom_idx, e_p.to(out.dtype))
 
-        # ---- isolated graphs: dense erf kernel ---------------------------------
+        # ---- isolated graphs: the direct erf sum -------------------------------
         if bool(kinds["isolated"].any()):
             atom_idx = kinds["isolated"][batch].nonzero(as_tuple=True)[0]
-            if atom_idx.numel() > self.max_isolated_atoms:
-                raise ValueError(
-                    f"{atom_idx.numel()} isolated atoms in one batch exceed "
-                    f"max_isolated_atoms={self.max_isolated_atoms}; the isolated term is a "
-                    "dense O(N^2) kernel."
-                )
             q_i = charges[atom_idx]
             b_i = batch[atom_idx]
             if graph_mask is not None:
                 q_i = q_i * enabled_all[b_i].to(q_i.dtype)
-            e_i = isolated_erf_energy_per_atom(
-                positions[atom_idx], q_i, self.alpha, batch=b_i
+            e_i = isolated_energy_per_atom(
+                positions[atom_idx],
+                q_i,
+                self.alpha,
+                b_i,
+                kernel=self.isolated_kernel,
+                max_dense_atoms=self.max_isolated_atoms,
             )
             out = out.index_add(0, atom_idx, e_i.to(out.dtype))
 
@@ -860,6 +916,7 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
         isolated: str = "erf",
         slab_open_axis_length: float | None = None,
         max_isolated_atoms: int = DEFAULT_MAX_ISOLATED_ATOMS,
+        isolated_kernel: str = "auto",
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -887,9 +944,10 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
         if supplied:
             raise ValueError(
                 f"{sorted(supplied)} do not apply to method='isolated', which takes "
-                "only `alpha` (and max_isolated_atoms). Meshes, k-vector cutoffs, "
-                "`slab_correction` and `pbc` all describe a sum over periodic images; "
-                "an isolated system has none, so these would be silently ignored."
+                "only `alpha` (and max_isolated_atoms, isolated_kernel). Meshes, "
+                "k-vector cutoffs, `slab_correction` and `pbc` all describe a sum over "
+                "periodic images; an isolated system has none, so these would be "
+                "silently ignored."
             )
         if isolated != "erf":
             raise ValueError("method='isolated' implies isolated='erf'")
@@ -899,9 +957,20 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
             raise ValueError(
                 f"max_isolated_atoms must be >= 1, got {max_isolated_atoms}"
             )
+        if isolated_kernel not in ISOLATED_KERNELS:
+            raise ValueError(
+                f"isolated_kernel must be one of {ISOLATED_KERNELS}, got {isolated_kernel!r}"
+            )
         self.alpha = float(alpha)
         self.method = self.METHOD
         self.max_isolated_atoms = int(max_isolated_atoms)
+        self.isolated_kernel = str(isolated_kernel)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # Models saved before isolated_kernel existed: the dense kernel for
+        # small graphs, as before, and the chunked one beyond the cap.
+        state.setdefault("isolated_kernel", "auto")
+        super().__setstate__(state)
 
     def extra_repr(self) -> str:
         return f"method='{self.METHOD}', alpha={self.alpha}"
@@ -910,6 +979,8 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
         data = {"alpha": self.alpha, "method": self.METHOD}
         if self.max_isolated_atoms != DEFAULT_MAX_ISOLATED_ATOMS:
             data["max_isolated_atoms"] = self.max_isolated_atoms
+        if self.isolated_kernel != "auto":
+            data["isolated_kernel"] = self.isolated_kernel
         return data
 
     @classmethod
@@ -937,10 +1008,6 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
             raise ValueError(
                 f"charges must have shape (N,) = ({n_atoms},), got {tuple(charges.shape)}"
             )
-        if n_atoms > self.max_isolated_atoms:
-            raise ValueError(
-                f"{n_atoms} isolated atoms exceed max_isolated_atoms={self.max_isolated_atoms}"
-            )
         if batch is None:
             batch = torch.zeros(n_atoms, dtype=torch.long, device=positions.device)
         batch = batch.to(torch.long)
@@ -948,8 +1015,13 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
             charges = charges * graph_mask.to(
                 device=positions.device, dtype=torch.bool
             )[batch].to(charges.dtype)
-        energy = isolated_erf_energy_per_atom(
-            positions, charges, self.alpha, batch=batch
+        energy = isolated_energy_per_atom(
+            positions,
+            charges,
+            self.alpha,
+            batch,
+            kernel=self.isolated_kernel,
+            max_dense_atoms=self.max_isolated_atoms,
         )
         return energy * COULOMB_CONSTANT_EV_A
 

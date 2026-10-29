@@ -13,7 +13,7 @@ wrong. The message names the fix; this page says why.
 | `--charge_shift_weight needs --model MACELR` | only MACELR has charges | |
 | `--use_last_readout_only True with --num_interactions 1` | one layer and that flag leave no readout at all | drop the flag |
 | `charge_net.neuron[-1]=… must equal the energy readout MLP width` | multi-head `mlp` charge heads are sliced with the energy readouts' width | match `neuron[-1]` to `--MLP_irreps` |
-| `--enable_cueq` / `--enable_oeq` refused | not supported for MACELR yet | train without |
+| `MACELR does not support --enable_oeq` / `--only_cueq is not supported` | not supported for MACELR ([training.md](training.md#cuequivariance)) | `--enable_cueq True`, or train without |
 | `a simulation-time charge filter override is set` | training with an override would train one model and save another | put the filter in `long_range.charge_filter` |
 | `slab graph … fills …% of its open axis` | the slab correction needs vacuum | increase `slab_open_axis_length` |
 | `2D-periodic … needs slab_correction: true` | a slab summed as a 3D crystal interacts with its images through the vacuum | set `slab_correction: true` |

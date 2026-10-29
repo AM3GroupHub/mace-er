@@ -109,19 +109,9 @@ changed after training, in the calculator or the MD engine.
 
 ## Choosing α and the mesh
 
-1. **α from the cutoff**: `erfc(α · r_max) ≲ 1e-3` with MACE's per-layer
-   `r_max` — 6 Å → 0.40, 5 Å → 0.48, 4 Å → 0.60. Above 1e-3 a warning is
-   issued, above 1e-2 the setting is refused (override with
-   `allow_unsafe_alpha: true`).
-2. **Mesh from α**: spacing `h ≤ 1/(2α)` (1.25 Å at α = 0.4). For training
-   cells of one size, fix `mesh_dimensions` to `ceil(L / h)`, e.g. 10³ for a
-   12.43 Å water box.
-3. **Validate the mesh** with the explicit sum on that very mesh (the PME
-   error is not monotonic in the mesh size):
-   `mace_lr_diagnose --check-mesh` ([evaluation.md](evaluation.md)).
-
-In simulation the calculator and the MD engine enlarge a fixed mesh for
-bigger cells automatically (never coarser than `1/(2α)`).
+α follows from the cutoff, the PME mesh from α, and
+`mace_lr_diagnose --check-mesh` validates the mesh; the rules and the
+numbers are in [conventions.md](conventions.md#choosing-α-and-the-mesh).
 
 ## A receptive field of one `r_max` (strictly local models)
 
@@ -229,8 +219,9 @@ foundation weights loaded) as usual, converted, and trained; the saved
 pickling in cuequivariance-torch 0.12 — which the calculator and the MD
 engine convert back on loading (`enable_cueq=True`). Checkpoints keep the
 cuEquivariance layout: restart them with `--enable_cueq True` as well.
-Results are the same to round-off. `--only_cueq` and `--enable_oeq` are
-refused for MACELR.
+Results are the same to round-off. `--only_cueq` and `--enable_oeq`
+(OpenEquivariance) are refused for MACELR: use `--enable_cueq True`, or
+train without.
 
 ## Restarts
 

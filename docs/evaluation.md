@@ -95,15 +95,16 @@ Reports:
 ## Born charges against DFT
 
 The comparison of the engine's Born tensors with a DFT `BEC` column is not
-part of the package: it is the untracked experiment script
+part of the repository: it is a local, git-ignored experiment script,
 `experiments/test_eval/eval_bec.py` (deepmd-lr's `test_eval` protocol:
 `--fit_configs` fits `√ε∞` on the validation set by least squares, the test
 set is evaluated at that value, `--eps_inf` values are reported too, and
 `--arrays` writes the tensors for parity plots). It uses the engine's
 `compute_born` on the conventional sign branch, which needs a receptive field
-of one `r_max` (one layer, or local blocks for layers 2+); for any depth, `mace_lr.model.born.born_charges_reference(model,
-atoms)` takes the explicit autograd Jacobian instead (slow, and the cell must
-be larger than twice `receptive_hops × r_max`).
+of one `r_max` (one layer, or local blocks for layers 2+); for any depth,
+`mace_lr.model.born.born_charges_reference(model, atoms)` takes the explicit
+autograd Jacobian of the batched model instead, an independent check (slow,
+and the cell must be larger than twice `receptive_hops × r_max`).
 
 ## Python access
 

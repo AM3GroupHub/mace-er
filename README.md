@@ -27,21 +27,24 @@ What you get:
 - an ASE calculator, evaluation and diagnostic tools;
 - optional NVIDIA cuEquivariance kernels (`--enable_cueq True`,
   `enable_cueq=True`), about 2× faster MD from a thousand atoms;
-- **`mace_lr.nvalchemi`**, a GPU molecular-dynamics engine (NVE, Langevin,
-  Nosé–Hoover, NPT, FIRE and L-BFGS relaxation of atoms and cell, Born
-  charges and fields, multi-GPU partitioning for models with a receptive
-  field of one `r_max`: one layer, or `--interaction LocalResidualInteractionBlock`).
+- **`mace_lr.nvalchemi`**, a GPU molecular-dynamics engine for bulk cells,
+  slabs and clusters (NVE, Langevin, Nosé–Hoover, NPT, FIRE and L-BFGS
+  relaxation of atoms and cell, Born charges and fields, multi-GPU
+  partitioning for models with a receptive field of one `r_max`: one layer,
+  or `--interaction LocalResidualInteractionBlock`).
 
 ## Install
 
+In an environment that already has `mace-torch==0.3.15` and a CUDA `torch`:
+
 ```bash
-conda activate mace          # an env with mace-torch 0.3.15 and a CUDA torch
-pip install "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest
+pip install "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0"
 pip install -e . --no-deps
 python scripts/env_smoke.py --device cuda
 ```
 
-Details and the reasons for each pin: [docs/installation.md](docs/installation.md).
+The test packages, the optional cuEquivariance kernels and the reasons for
+each pin: [docs/installation.md](docs/installation.md).
 
 ## Quick start
 
@@ -89,11 +92,11 @@ curriculum that trains the charge head from energies and forces alone is
 | | |
 |---|---|
 | [Installation](docs/installation.md) | environment, pins, smoke test |
-| [Training](docs/training.md) | the `long_range` block, CLI flags, charge heads, α and the mesh, multi-head, fine-tuning, charge filter, neutrality penalty, what to watch |
+| [Training](docs/training.md) | the `long_range` block, CLI flags, charge heads, multi-head, fine-tuning, charge filter, neutrality penalty, what to watch |
 | [Systems](docs/systems.md) | bulk cells, slabs, molecules and charged systems |
 | [Evaluation and diagnostics](docs/evaluation.md) | the ASE calculator, `mace_lr_eval_configs`, `mace_lr_diagnose` |
 | [Molecular dynamics](docs/md.md) | the GPU engine: integrators, relaxation, multi-GPU, Born charges and fields, checkpoints |
-| [Conventions](docs/conventions.md) | the energy split, units, the Coulomb constant, stress sign, numerical caveats |
+| [Conventions](docs/conventions.md) | the energy split, units, the Coulomb constant, choosing α and the mesh, stress sign, numerical caveats |
 | [Troubleshooting](docs/troubleshooting.md) | errors and refusals you may meet, and why |
 | [Development](docs/development.md) | tests, package layout, how the plugin hooks into MACE |
 | [Upstream map](docs/upstream.md) | every hook into mace-torch 0.3.15 and the upstream defects found on the way |

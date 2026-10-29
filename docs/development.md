@@ -8,20 +8,22 @@ pytest -q --device cpu    # CPU only
 pytest -q --runslow       # also the slow physics tests (NVE drift, CLI runs)
 ```
 
-float64 is the reference dtype of every test. Two tests are expected
-failures that pin known nvalchemiops defects; they turn into failures
-when upstream fixes them. One test checks the wall-clock cost of the
+float64 is the reference dtype of every test. No test is marked as an
+expected failure: known nvalchemiops defects are pinned by tests that pass
+while the defect is there and fail (or skip) once upstream fixes it
+(`test_pme_physics`, and a tolerance band in `test_lr_term`). One test
+(`test_lr_term.py::TestTiming`) checks the wall-clock cost of the
 long-range term and fails on a GPU shared with another job.
 
 | area | tests |
 |---|---|
 | environment, the nvalchemiops engine | `test_env`, `test_pme_physics` |
 | the long-range term | `test_lr_term`, `test_isolated_term`, `test_argcheck`, `test_system_term` |
-| the model | `test_charge_head`, `test_joint_model`, `test_pbc_dispatch`, `test_one_layer`, `test_graph_forward` |
+| the model | `test_charge_head`, `test_charge_envelope`, `test_joint_model`, `test_pbc_dispatch`, `test_one_layer`, `test_locality`, `test_graph_forward`, `test_hessian` |
 | registration with MACE | `test_plugin_registration`, `test_state_dict_keys`, `test_finetune_charge_head`, `test_charge_head_map` |
 | training features | `test_charge_filter`, `test_neutrality_loss`, `test_mesh_follow`, `test_training_smoke` |
 | tools | `test_ase_calculator`, `test_cli_tools`, `test_md_conservation` |
-| the MD engine | `test_nlist`, `test_nvalchemi`, `test_born`, `test_md`, `test_thermo`, `test_sync` |
+| the MD engine | `test_nlist`, `test_nvalchemi`, `test_born`, `test_md`, `test_optimize`, `test_thermo`, `test_sync` |
 | cuEquivariance | `test_cueq` (skipped without the packages) |
 
 ## Package layout
@@ -32,7 +34,8 @@ mace_lr/
               local_block.py (the strictly local block), locality.py (receptive_hops)
   fitting/    the charge head, projection, charge filter
   lr/         the long-range term: term.py (training, per-graph dispatch),
-              system.py (MD, one system, no host reads), reference/ (pure torch)
+              system.py (MD, one system, no host reads), isolated.py (the
+              chunked isolated sum), reference/ (pure torch)
   cli/        mace_lr_run_train, _eval_configs, _diagnose
   nvalchemi/  the GPU MD engine (neighbour list, partitioning, evaluator, integrators)
   ase.py      LongRangeCalculator

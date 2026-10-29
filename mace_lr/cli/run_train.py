@@ -98,7 +98,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
     args = prepare_args(args)
-    from mace.cli.run_train import run  # noqa: PLC0415  (after install_cli rebinding)
+    # Not at the top: importing this module (prepare_args, say) should not
+    # pull in MACE's heavy training CLI.
+    from mace.cli.run_train import run  # noqa: PLC0415
 
     run(args)
     if getattr(args, "mace_lr_cueq", False):

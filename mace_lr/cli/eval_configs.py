@@ -15,9 +15,15 @@ import argparse
 
 import ase.io
 import numpy as np
+import torch
 from mace.tools import torch_tools
 
-from mace_lr.io import data_loader, load_model
+from mace_lr.cli._common import (
+    add_device_options,
+    add_loader_options,
+    load,
+    read_frames,
+)
 from mace_lr.model import MACELR
 from mace_lr.register import read_lr_arguments
 
@@ -29,20 +35,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--configs", help="path to XYZ configurations", required=True)
     parser.add_argument("--model", help="path to model", required=True)
     parser.add_argument("--output", help="output path", required=True)
-    parser.add_argument("--device", type=str, choices=["cpu", "cuda"], default="cpu")
-    parser.add_argument(
-        "--default_dtype", type=str, choices=["float32", "float64"], default="float64"
-    )
-    parser.add_argument("--batch_size", type=int, default=16)
+    add_device_options(parser, batch_size=16)
     parser.add_argument("--compute_stress", action="store_true", default=False)
     parser.add_argument("--return_node_energies", action="store_true", default=False)
     parser.add_argument("--info_prefix", type=str, default="MACE_")
-    parser.add_argument("--head", type=str, default=None)
-    parser.add_argument(
-        "--total_charge_key",
-        type=str,
-        default="total_charge",
-        help="atoms.info key holding the total charge",
+    add_loader_options(
+        parser, total_charge_help="atoms.info key holding the total charge"
     )
     parser.add_argument(
         "--charges_key",
@@ -78,33 +76,31 @@ def parse_charge_filter(spec: str):
     return tuple(float(x) for x in spec.replace("[", "").replace("]", "").split(","))
 
 
-def run(args: argparse.Namespace) -> list:
-    torch_tools.set_default_dtype(args.default_dtype)
-    device = torch_tools.init_device(args.device)
-    model = load_model(args.model, device=args.device, dtype=args.default_dtype)
-    if args.long_range:
-        if not isinstance(model, MACELR):
-            raise ValueError("--long_range only applies to a MACELR model")
-        model.set_long_range(**read_lr_arguments(args.long_range))
-    if getattr(args, "mesh_follow_cell", False):
-        if not isinstance(model, MACELR):
-            raise ValueError("--mesh_follow_cell only applies to a MACELR model")
-        if model.lr_settings.reciprocal.get("method") == "pme":
-            model.set_long_range(mesh_follow_cell=True)
-    if getattr(args, "charge_filter", None):
-        if not isinstance(model, MACELR):
-            raise ValueError("--charge_filter only applies to a MACELR model")
-        model.set_charge_filter(parse_charge_filter(args.charge_filter))
+def _per_frame(values: torch.Tensor, splits: np.ndarray) -> list[np.ndarray]:
+    """A batch's per-atom ``values``, one array per frame."""
+    return np.split(torch_tools.to_numpy(values), splits, axis=0)[:-1]
 
-    atoms_list = ase.io.read(args.configs, index=":")
-    loader = data_loader(
-        model,
-        atoms_list,
-        head=args.head,
-        total_charge_key=args.total_charge_key,
-        charges_key=args.charges_key,
-        batch_size=args.batch_size,
-    )
+
+def run(args: argparse.Namespace) -> list:
+    model, device = load(args)
+    long_range = args.long_range
+    mesh_follow_cell = getattr(args, "mesh_follow_cell", False)
+    charge_filter = getattr(args, "charge_filter", None)
+    for flag, value in (
+        ("--long_range", long_range),
+        ("--mesh_follow_cell", mesh_follow_cell),
+        ("--charge_filter", charge_filter),
+    ):
+        if value and not isinstance(model, MACELR):
+            raise ValueError(f"{flag} only applies to a MACELR model")
+    if long_range:
+        model.set_long_range(**read_lr_arguments(long_range))
+    if mesh_follow_cell and model.lr_settings.reciprocal.get("method") == "pme":
+        model.set_long_range(mesh_follow_cell=True)
+    if charge_filter:
+        model.set_charge_filter(parse_charge_filter(charge_filter))
+
+    atoms_list, loader = read_frames(args, model, ":", charges_key=args.charges_key)
 
     energies, forces_all, stresses = [], [], []
     extras = {
@@ -116,22 +112,16 @@ def run(args: argparse.Namespace) -> list:
         out = model(batch.to_dict(), compute_stress=args.compute_stress)
         energies.append(torch_tools.to_numpy(out["energy"]))
         splits = batch.ptr[1:].cpu().numpy()
-        forces_all.extend(
-            np.split(torch_tools.to_numpy(out["forces"]), splits, axis=0)[:-1]
-        )
+        forces_all.extend(_per_frame(out["forces"], splits))
         if args.compute_stress:
             stresses.append(torch_tools.to_numpy(out["stress"]))
         for key in ("energy_long_range", "energy_short_range"):
             if out.get(key) is not None:
                 extras[key].append(torch_tools.to_numpy(out[key]))
         if out.get("charges") is not None:
-            extras["charges"].extend(
-                np.split(torch_tools.to_numpy(out["charges"]), splits, axis=0)[:-1]
-            )
+            extras["charges"].extend(_per_frame(out["charges"], splits))
         if args.return_node_energies:
-            extras["node_energy"].extend(
-                np.split(torch_tools.to_numpy(out["node_energy"]), splits, axis=0)[:-1]
-            )
+            extras["node_energy"].extend(_per_frame(out["node_energy"], splits))
 
     energies = np.concatenate(energies)
     assert len(atoms_list) == len(energies) == len(forces_all)

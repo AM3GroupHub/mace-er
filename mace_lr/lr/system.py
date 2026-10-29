@@ -30,30 +30,27 @@ picks): the direct erf sum over every pair on the chunked kernel of
 
 from __future__ import annotations
 
+import functools
 import math
 from typing import Any
 
 import numpy as np
 import torch
-from nvalchemiops.torch.interactions.electrostatics.ewald import (
-    ewald_reciprocal_space,
-)
-from nvalchemiops.torch.interactions.electrostatics.k_vectors import (
-    generate_k_vectors_ewald_summation,
-)
-from nvalchemiops.torch.interactions.electrostatics.pme import (
-    pme_reciprocal_space,
-)
-from nvalchemiops.torch.interactions.electrostatics.slab import (
-    compute_slab_correction,
-)
 
 from mace_lr.lr.cell import inverse_3x3
 from mace_lr.lr.isolated import DEFAULT_CHUNK, isolated_erf_energy_chunked
 from mace_lr.lr.term import (
+    BATCH_SETTINGS,
     DEFAULT_ACCURACY,
     DEFAULT_ALPHA,
     DEFAULT_SPLINE_ORDER,
+    SUM_SETTINGS,
+    _check_pbc_pairing,
+    _ewald_per_atom,
+    _pme_per_atom,
+    _refuse_unknown,
+    _require_nvalchemiops,
+    _slab_per_atom,
     check_reciprocal_settings,
     default_mesh_spacing,
     follow_cell_mesh,
@@ -85,6 +82,29 @@ def _check_inputs(coord: torch.Tensor, charge: torch.Tensor) -> None:
 METHODS = ("pme", "ewald")
 
 
+@functools.cache
+def _pbc_on(pbc: tuple[bool, bool, bool], device: torch.device) -> torch.Tensor:
+    """The periodicity flags as a device tensor, uploaded once per device.
+
+    Building them from the Python tuple at every call is a pageable
+    host-to-device copy, which blocks the host until the device has
+    drained -- one of the per-step synchronisations the MD engine removes.
+    """
+    return torch.tensor(pbc, dtype=torch.bool, device=device)
+
+
+@functools.cache
+def _miller_grid(
+    mesh: tuple[int, int, int], device: torch.device, dtype: torch.dtype
+) -> torch.Tensor:
+    """The ``(nx, ny, nz // 2 + 1, 3)`` Miller indices of a PME mesh (rfft layout)."""
+    nx, ny, nz = mesh
+    kx = torch.fft.fftfreq(nx, d=1.0, device=device, dtype=dtype) * nx
+    ky = torch.fft.fftfreq(ny, d=1.0, device=device, dtype=dtype) * ny
+    kz = torch.fft.rfftfreq(nz, d=1.0, device=device, dtype=dtype) * nz
+    return torch.stack(torch.meshgrid(kx, ky, kz, indexing="ij"), dim=-1)
+
+
 class SystemLongRangeEnergy(torch.nn.Module):
     r"""Per-atom reciprocal-space electrostatic energy, in eV.
 
@@ -92,7 +112,7 @@ class SystemLongRangeEnergy(torch.nn.Module):
     ----------
     alpha
         Ewald splitting parameter in inverse angstrom. Not arbitrary here --
-        see the module docstring.
+        see :mod:`mace_lr.lr.term`.
     mesh_spacing
         Reciprocal-mesh spacing in angstrom; the mesh is
         ``ceil(cell_length / mesh_spacing)``. This makes the mesh a *step
@@ -103,9 +123,9 @@ class SystemLongRangeEnergy(torch.nn.Module):
         whenever the cell can change (NPT, or any strain derivative): a
         spacing-derived mesh jumps a whole grid point as a cell length crosses
         a multiple of the spacing, which makes the energy discontinuous there.
-        The jump is small but real -- it moved a virial by 2% in testing.
     spline_order
-        B-spline interpolation order; must not exceed :data:`MAX_SPLINE_ORDER`.
+        B-spline interpolation order; must not exceed
+        :data:`~mace_lr.lr.term.MAX_SPLINE_ORDER`.
     """
 
     def __init__(
@@ -122,17 +142,7 @@ class SystemLongRangeEnergy(torch.nn.Module):
         **kwargs: Any,
     ) -> None:
         super().__init__()
-        # Reject unknown keys rather than absorb them. This term used to take
-        # a real-space `rcut`; dropping the real-space half made it
-        # meaningless, and a permissive **kwargs silently accepted stale
-        # configs that then ran with different physics than they asked for.
-        if kwargs:
-            raise TypeError(
-                f"unexpected long-range parameters: {sorted(kwargs)}. Supported: "
-                "alpha, method, mesh_spacing, mesh_dimensions, spline_order, "
-                "k_cutoff, accuracy, slab_correction, pbc. Note there is no `rcut`: "
-                "this term computes only the reciprocal-space half of the Ewald sum."
-            )
+        _refuse_unknown(kwargs, SUM_SETTINGS)
         resolved = check_reciprocal_settings(
             method,
             alpha,
@@ -143,31 +153,14 @@ class SystemLongRangeEnergy(torch.nn.Module):
             accuracy=accuracy,
             methods=METHODS,
         )
-        alpha = resolved["alpha"]
-        mesh_spacing = resolved["mesh_spacing"]
-        mesh_dimensions = resolved["mesh_dimensions"]
-        spline_order = resolved["spline_order"]
-        k_cutoff = resolved["k_cutoff"]
+        _require_nvalchemiops(method)
+        pbc = _check_pbc_pairing(
+            (True, True, True) if pbc is None else pbc,
+            slab_correction,
+            allow_isolated=False,
+        )
 
-        if pbc is None:
-            pbc = (True, True, True)
-        pbc = tuple(bool(p) for p in pbc)
-        if len(pbc) != 3:
-            raise ValueError(f"pbc must have three entries, got {pbc}")
-        if slab_correction and sum(pbc) != 2:
-            raise ValueError(
-                "slab_correction expects exactly one non-periodic axis, but "
-                f"pbc={pbc}. Set pbc with False on the slab normal, e.g. "
-                "[true, true, false] for a slab stacked along z."
-            )
-        if not slab_correction and sum(pbc) != 3:
-            raise ValueError(
-                f"pbc={pbc} marks a non-periodic axis but slab_correction is "
-                "off. Running a plain 3D sum on a slab leaves each image "
-                "interacting through the vacuum; set slab_correction: true."
-            )
-
-        self.alpha = float(alpha)
+        self.alpha = resolved["alpha"]
         self.method = method
         self.slab_correction = slab_correction
         self.pbc = pbc
@@ -178,10 +171,10 @@ class SystemLongRangeEnergy(torch.nn.Module):
         #: PME k-vectors fixed by :meth:`set_k_vectors`, or None to generate
         #: them at every call.
         self._k_cache: tuple[torch.Tensor, torch.Tensor] | None = None
-        self.mesh_spacing = mesh_spacing
-        self.mesh_dimensions = mesh_dimensions
-        self.spline_order = int(spline_order)
-        self.k_cutoff = None if k_cutoff is None else float(k_cutoff)
+        self.mesh_spacing = resolved["mesh_spacing"]
+        self.mesh_dimensions = resolved["mesh_dimensions"]
+        self.spline_order = resolved["spline_order"]
+        self.k_cutoff = resolved["k_cutoff"]
 
     #: This term is only defined under periodic boundary conditions.
     needs_cell = True
@@ -217,21 +210,6 @@ class SystemLongRangeEnergy(torch.nn.Module):
     def deserialize(cls, data: dict[str, Any]) -> SystemLongRangeEnergy:
         return cls(**data)
 
-    def _pbc_on(self, device) -> torch.Tensor:
-        """The periodicity flags as a device tensor, uploaded once per device.
-
-        Building them from the Python tuple at every call is a pageable
-        host-to-device copy, which blocks the host until the device has
-        drained -- one of the per-step synchronisations the MD engine removes.
-        """
-        cache = self.__dict__.setdefault("_pbc_cache", {})
-        key = str(torch.device(device))
-        pbc = cache.get(key)
-        if pbc is None:
-            pbc = torch.tensor(self.pbc, dtype=torch.bool, device=device)
-            cache[key] = pbc
-        return pbc
-
     def set_k_vectors(self, cell: torch.Tensor | None) -> None:
         """Fix the PME k-vectors for ``cell`` until the next call.
 
@@ -262,17 +240,7 @@ class SystemLongRangeEnergy(torch.nn.Module):
         with ``H`` rows as lattice vectors and ``h`` the Miller indices.
         """
         mesh = tuple(int(m) for m in self._mesh(cell))
-        key = (mesh, str(cell.device), cell.dtype)
-        cache = self.__dict__.setdefault("_miller_cache", {})
-        grid = cache.get(key)
-        if grid is None:
-            nx, ny, nz = mesh
-            kx = torch.fft.fftfreq(nx, d=1.0, device=cell.device, dtype=cell.dtype) * nx
-            ky = torch.fft.fftfreq(ny, d=1.0, device=cell.device, dtype=cell.dtype) * ny
-            kz = torch.fft.rfftfreq(nz, d=1.0, device=cell.device, dtype=cell.dtype)
-            kz = kz * nz
-            grid = torch.stack(torch.meshgrid(kx, ky, kz, indexing="ij"), dim=-1)
-            cache[key] = grid
+        grid = _miller_grid(mesh, cell.device, cell.dtype)
         reciprocal = 2.0 * math.pi * inverse_3x3(cell.reshape(3, 3))
         k_vectors = grid @ reciprocal.transpose(0, 1)
         k_squared = (k_vectors * k_vectors).sum(-1)
@@ -355,58 +323,34 @@ class SystemLongRangeEnergy(torch.nn.Module):
         batch_idx = torch.repeat_interleave(
             torch.arange(nf, dtype=torch.int32, device=coord.device), nloc
         )
-        pbc = self._pbc_on(coord.device)
+        pbc = _pbc_on(self.pbc, coord.device)
 
         # Both backends return the k-space sum MINUS the Ewald self term,
         # which is what we want: the bare k-space sum counts each Gaussian
         # interacting with itself, an artifact of the smearing rather than a
-        # physical interaction. See the module docstring.
+        # physical interaction (see mace_lr.lr.term).
         if self.method == "pme":
             cached = self._k_cache
-            energy = pme_reciprocal_space(
+            energy = _pme_per_atom(
                 positions,
                 charges,
                 cell,
-                alpha=self.alpha,
-                mesh_dimensions=self._mesh(cell),
-                spline_order=self.spline_order,
-                batch_idx=batch_idx,
-                energy_reduction="atom",
+                self.alpha,
+                self._mesh(cell),
+                self.spline_order,
+                batch_idx,
                 k_vectors=None if cached is None else cached[0],
                 k_squared=None if cached is None else cached[1],
             )
         else:
-            # The explicit sum wants alpha per system as a tensor, not a
-            # float, and its own k-vector set for this cell.
-            alpha = torch.full(
-                (nf,), self.alpha, dtype=coord.dtype, device=coord.device
-            )
-            # Keep the reciprocal vectors connected to the strained cell.
-            # Treating them as fixed Cartesian metadata gives correct energies
-            # and position forces but an unphysical cell derivative/virial.
-            # The integer Miller bounds are still discrete setup metadata; the
-            # returned Cartesian vectors themselves must deform with the cell.
-            k_vectors = generate_k_vectors_ewald_summation(cell, self.k_cutoff)
-            energy = ewald_reciprocal_space(
-                positions,
-                charges,
-                cell,
-                k_vectors,
-                alpha,
-                batch_idx=batch_idx,
-                energy_reduction="atom",
+            energy = _ewald_per_atom(
+                positions, charges, cell, self.alpha, self.k_cutoff, batch_idx, nf
             )
         if self.slab_correction:
             # Yeh-Berkowitz: cancels the interaction between a slab and its
-            # periodic images across the vacuum. Added to the 3D result, as
-            # nvalchemiops' own docstring prescribes.
-            energy = energy + compute_slab_correction(
-                positions,
-                charges,
-                cell,
-                pbc.expand(nf, 3),
-                batch_idx=batch_idx,
-                energy_reduction="atom",
+            # periodic images across the vacuum.
+            energy = energy + _slab_per_atom(
+                positions, charges, cell, pbc.expand(nf, 3), batch_idx
             )
 
         return energy.reshape(nf, nloc, 1)
@@ -604,9 +548,8 @@ def system_reciprocal(settings: dict[str, Any], cell: Any, pbc: Any) -> dict[str
     method is ``isolated`` runs on clusters only. One periodic axis (a wire)
     is refused, as is ``isolated_dtype`` on a periodic system.
     """
-    raw = dict(settings)
-    kernel_dtype = raw.pop("isolated_dtype", None)
-    settings = normalise_settings(raw)
+    kernel_dtype = settings.get("isolated_dtype")
+    settings = normalise_settings(settings)
     method = settings.get("method", "pme")
     periodic = [bool(p) for p in np.broadcast_to(np.asarray(pbc, dtype=bool), (3,))]
     if not any(periodic) or method == "isolated":
@@ -669,20 +612,13 @@ def system_long_range_energy(
     return SystemLongRangeEnergy(**out)
 
 
-#: Keys of a MACELR ``reciprocal`` block that describe how the training term
-#: handles batches, not the sum itself; the engine drops them.
-_TRAINING_ONLY = (
-    "isolated",
-    "slab_open_axis_length",
-    "max_isolated_atoms",
-    "mesh_follow_cell",
-    "isolated_kernel",
-)
-
-
 def normalise_settings(settings: dict[str, Any]) -> dict[str, Any]:
-    """A MACELR model's resolved ``reciprocal`` dict, as this class takes it."""
-    out = {k: v for k, v in dict(settings).items() if k not in _TRAINING_ONLY}
+    """A MACELR model's resolved ``reciprocal`` dict, as this class takes it.
+
+    The training term's batch handling (:data:`~mace_lr.lr.term.BATCH_SETTINGS`)
+    and the isolated term's ``isolated_dtype`` are dropped.
+    """
+    out = {k: v for k, v in dict(settings).items() if k not in BATCH_SETTINGS}
     out.pop("isolated_dtype", None)
     if out.get("method", "pme") == "reference":
         out["method"] = "ewald"

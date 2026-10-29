@@ -48,9 +48,9 @@ from the returned PME energy at the ~1e-7-relative level
 (docs/conventions.md); tight finite-difference checks use ``ewald`` or
 ``reference``.
 
-The self term stays subtracted (deepmd-lr's convention since 2026-09-07): the
-bare k-sum counts each Gaussian interacting with itself, positive-definite in
-``q²`` and biasing charges toward zero.
+The self term stays subtracted (deepmd-lr's convention): the bare k-sum
+counts each Gaussian interacting with itself, positive-definite in ``q²`` and
+biasing charges toward zero.
 
 Slabs
 -----
@@ -112,7 +112,7 @@ except ImportError:  # pragma: no cover - exercised only in a bare environment
 #:
 #: At order >= 7 ``pme_reciprocal_space`` silently drops the entire
 #: reciprocal-space sum and returns minus the self-energy term alone, raising
-#: nothing (and 0.3.x did the same at 5-6). A hard ceiling, not a tunable.
+#: nothing. A hard ceiling, not a tunable.
 MAX_SPLINE_ORDER = 6
 
 #: Default B-spline order: the highest that is correct.
@@ -131,6 +131,25 @@ METHODS = ("pme", "ewald", "reference")
 #: to the other raises rather than being silently ignored.
 _PME_ONLY = ("mesh_spacing", "mesh_dimensions", "spline_order")
 _EWALD_ONLY = ("k_cutoff", "accuracy")
+
+#: The reciprocal settings that describe the sum itself; the MD engine's term
+#: (:mod:`mace_lr.lr.system`) takes these too.
+SUM_SETTINGS = ("alpha", "method", *_PME_ONLY, *_EWALD_ONLY, "slab_correction", "pbc")
+
+#: The settings that say how the training term treats a batch (graphs without
+#: a periodic axis, the slab's open axis, a mesh that follows the cell); the
+#: engine drops them.
+BATCH_SETTINGS = (
+    "isolated",
+    "slab_open_axis_length",
+    "max_isolated_atoms",
+    "mesh_follow_cell",
+    "isolated_kernel",
+)
+
+#: The settings that belong to one family of methods (``mesh_follow_cell`` is
+#: PME's too): what switching the method at runtime drops.
+METHOD_SETTINGS = (*_PME_ONLY, "mesh_follow_cell", *_EWALD_ONLY)
 
 #: How graphs without any periodic axis are treated.
 ISOLATED_MODES = ("erf", "refuse")
@@ -302,6 +321,173 @@ def _require_nvalchemiops(method: str) -> None:
         )
 
 
+def _refuse_unknown(kwargs: dict[str, Any], supported: tuple[str, ...]) -> None:
+    """Refuse unknown settings rather than absorb them.
+
+    A permissive ``**kwargs`` would run a stale config with physics other than
+    it asked for; ``rcut`` is the usual one.
+    """
+    if kwargs:
+        raise TypeError(
+            f"unexpected long-range parameters: {sorted(kwargs)}. Supported: "
+            f"{', '.join(supported)}. Note `rcut` does not exist: this term "
+            "computes only the reciprocal-space half of the Ewald sum."
+        )
+
+
+def _check_pbc_pairing(
+    pbc: Any, slab_correction: bool, *, allow_isolated: bool = True
+) -> tuple[bool, bool, bool]:
+    """``pbc`` as three bools, refused unless it pairs with ``slab_correction``.
+
+    One open axis needs the slab correction and the slab correction needs one
+    open axis; a wire (one periodic axis) is refused. ``allow_isolated=False``
+    (the engine's periodic term) also refuses no periodic axis.
+    """
+    pbc = tuple(bool(p) for p in pbc)
+    if len(pbc) != 3:
+        raise ValueError(f"pbc must have three entries, got {pbc}")
+    n_periodic = sum(pbc)
+    if slab_correction and n_periodic != 2:
+        raise ValueError(
+            "slab_correction expects exactly one non-periodic axis, but "
+            f"pbc={pbc}. Set pbc with False on the slab normal, e.g. "
+            "[true, true, false] for a slab stacked along z."
+        )
+    if not slab_correction and (
+        n_periodic == 2 or (not allow_isolated and n_periodic != 3)
+    ):
+        raise ValueError(
+            f"pbc={pbc} marks a non-periodic axis but slab_correction is off. "
+            "Running a plain 3D sum on a slab leaves each image interacting "
+            "through the vacuum; set slab_correction: true."
+        )
+    if n_periodic == 1:
+        raise NotImplementedError("1D-periodic (wire) systems are not supported")
+    return pbc
+
+
+def _check_isolated_kernel(max_isolated_atoms: int, isolated_kernel: str) -> None:
+    if max_isolated_atoms < 1:
+        raise ValueError(f"max_isolated_atoms must be >= 1, got {max_isolated_atoms}")
+    if isolated_kernel not in ISOLATED_KERNELS:
+        raise ValueError(
+            f"isolated_kernel must be one of {ISOLATED_KERNELS}, got {isolated_kernel!r}"
+        )
+
+
+def _check_atoms(positions: torch.Tensor, charges: torch.Tensor) -> int:
+    """The number of atoms; positions must be ``(N, 3)`` and charges ``(N,)``."""
+    if positions.ndim != 2 or positions.shape[1] != 3:
+        raise ValueError(
+            f"positions must have shape (N, 3), got {tuple(positions.shape)}"
+        )
+    n_atoms = positions.shape[0]
+    if charges.shape != (n_atoms,):
+        raise ValueError(
+            f"charges must have shape (N,) = ({n_atoms},), got {tuple(charges.shape)}"
+        )
+    return n_atoms
+
+
+def _isolated_sum(
+    term: torch.nn.Module,
+    positions: torch.Tensor,
+    charges: torch.Tensor,
+    batch: torch.Tensor,
+    graph_mask: torch.Tensor | None,
+) -> torch.Tensor:
+    """``term``'s isolated erf sum, e^2/A per atom (its ``alpha`` and kernel).
+
+    ``graph_mask`` (``(B,)`` bool, or None) zeroes the charges of disabled
+    graphs, which removes them exactly.
+    """
+    if graph_mask is not None:
+        charges = charges * graph_mask[batch].to(charges.dtype)
+    return isolated_energy_per_atom(
+        positions,
+        charges,
+        term.alpha,
+        batch,
+        kernel=term.isolated_kernel,
+        max_dense_atoms=term.max_isolated_atoms,
+    )
+
+
+# ---------------------------------------------------------------------- kernels
+# The nvalchemiops calls, shared by the training term and the MD engine's
+# term. Each returns e^2/A per atom for the charges it is given, minus the
+# self term (and the background of a charged cell) where that applies;
+# ``batch_idx`` is int32.
+
+
+def _pme_per_atom(
+    positions: torch.Tensor,
+    charges: torch.Tensor,
+    cell: torch.Tensor,
+    alpha: float,
+    mesh: tuple[int, int, int],
+    spline_order: int,
+    batch_idx: torch.Tensor,
+    k_vectors: torch.Tensor | None = None,
+    k_squared: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """The PME sum; ``k_vectors``/``k_squared`` are generated per call unless given."""
+    return pme_reciprocal_space(
+        positions,
+        charges,
+        cell,
+        alpha=alpha,
+        mesh_dimensions=mesh,
+        spline_order=spline_order,
+        batch_idx=batch_idx,
+        energy_reduction="atom",
+        k_vectors=k_vectors,
+        k_squared=k_squared,
+    )
+
+
+def _ewald_per_atom(
+    positions: torch.Tensor,
+    charges: torch.Tensor,
+    cell: torch.Tensor,
+    alpha: float,
+    k_cutoff: float,
+    batch_idx: torch.Tensor,
+    num_graphs: int,
+) -> torch.Tensor:
+    """The explicit k-sum (``alpha`` per graph as a tensor, as nvalchemiops wants it)."""
+    alpha_per_graph = torch.full(
+        (num_graphs,), alpha, dtype=positions.dtype, device=positions.device
+    )
+    # The k-vectors are generated from the (possibly strained) cell at every
+    # call: k-vectors detached from the cell give correct energies and forces
+    # but a wrong cell derivative, i.e. virial.
+    k_vectors = generate_k_vectors_ewald_summation(cell, k_cutoff)
+    return ewald_reciprocal_space(
+        positions,
+        charges,
+        cell,
+        k_vectors,
+        alpha_per_graph,
+        batch_idx=batch_idx,
+        energy_reduction="atom",
+    )
+
+
+def _slab_per_atom(
+    positions: torch.Tensor,
+    charges: torch.Tensor,
+    cell: torch.Tensor,
+    pbc: torch.Tensor,
+    batch_idx: torch.Tensor,
+) -> torch.Tensor:
+    """The Yeh-Berkowitz slab correction, added to the 3D sum as nvalchemiops prescribes."""
+    return compute_slab_correction(
+        positions, charges, cell, pbc, batch_idx=batch_idx, energy_reduction="atom"
+    )
+
+
 class LongRangeEnergy(torch.nn.Module):
     r"""Per-atom reciprocal-space electrostatic energy, in eV.
 
@@ -375,15 +561,7 @@ class LongRangeEnergy(torch.nn.Module):
         **kwargs: Any,
     ) -> None:
         super().__init__()
-        if kwargs:
-            raise TypeError(
-                f"unexpected long-range parameters: {sorted(kwargs)}. Supported: "
-                f"alpha, method, {', '.join(_PME_ONLY)}, {', '.join(_EWALD_ONLY)}, "
-                "slab_correction, pbc, isolated, slab_open_axis_length, "
-                "max_isolated_atoms, isolated_kernel, mesh_follow_cell. Note `rcut` "
-                "does not exist: this term computes only the reciprocal-space half "
-                "of the Ewald sum."
-            )
+        _refuse_unknown(kwargs, (*SUM_SETTINGS, *BATCH_SETTINGS))
         resolved = check_reciprocal_settings(
             method,
             alpha,
@@ -396,32 +574,8 @@ class LongRangeEnergy(torch.nn.Module):
         )
         if method in ("pme", "ewald"):
             _require_nvalchemiops(method)
-        alpha = resolved["alpha"]
-        mesh_spacing = resolved["mesh_spacing"]
-        mesh_dimensions = resolved["mesh_dimensions"]
-        spline_order = resolved["spline_order"]
-        k_cutoff = resolved["k_cutoff"]
-
         if pbc is not None:
-            pbc = tuple(bool(p) for p in pbc)
-            if len(pbc) != 3:
-                raise ValueError(f"pbc must have three entries, got {pbc}")
-            if slab_correction and sum(pbc) != 2:
-                raise ValueError(
-                    "slab_correction expects exactly one non-periodic axis, but "
-                    f"pbc={pbc}. Set pbc with False on the slab normal, e.g. "
-                    "[true, true, false] for a slab stacked along z."
-                )
-            if not slab_correction and sum(pbc) == 2:
-                raise ValueError(
-                    f"pbc={pbc} marks a non-periodic axis but slab_correction is off. "
-                    "Running a plain 3D sum on a slab leaves each image interacting "
-                    "through the vacuum; set slab_correction: true."
-                )
-            if sum(pbc) == 1:
-                raise NotImplementedError(
-                    "1D-periodic (wire) systems are not supported"
-                )
+            pbc = _check_pbc_pairing(pbc, slab_correction)
         if isolated not in ISOLATED_MODES:
             raise ValueError(
                 f"isolated must be one of {ISOLATED_MODES}, got {isolated!r}"
@@ -435,23 +589,16 @@ class LongRangeEnergy(torch.nn.Module):
                 raise ValueError(
                     f"slab_open_axis_length must be positive, got {slab_open_axis_length}"
                 )
-        if max_isolated_atoms < 1:
-            raise ValueError(
-                f"max_isolated_atoms must be >= 1, got {max_isolated_atoms}"
-            )
-        if isolated_kernel not in ISOLATED_KERNELS:
-            raise ValueError(
-                f"isolated_kernel must be one of {ISOLATED_KERNELS}, got {isolated_kernel!r}"
-            )
+        _check_isolated_kernel(max_isolated_atoms, isolated_kernel)
 
-        self.alpha = alpha
+        self.alpha = resolved["alpha"]
         self.method = method
         self.slab_correction = bool(slab_correction)
         self.pbc = pbc
-        self.mesh_spacing = None if mesh_spacing is None else float(mesh_spacing)
-        self.mesh_dimensions = mesh_dimensions
-        self.spline_order = int(spline_order)
-        self.k_cutoff = None if k_cutoff is None else float(k_cutoff)
+        self.mesh_spacing = resolved["mesh_spacing"]
+        self.mesh_dimensions = resolved["mesh_dimensions"]
+        self.spline_order = resolved["spline_order"]
+        self.k_cutoff = resolved["k_cutoff"]
         self.accuracy = float(accuracy)
         self.isolated = isolated
         self.slab_open_axis_length = (
@@ -608,7 +755,7 @@ class LongRangeEnergy(torch.nn.Module):
                     f"{SLAB_VACUUM_RATIO} x the in-plane length {l_par:.1f} A; the "
                     "Yeh-Berkowitz residual scales as exp(-2 pi L_vac / L_par) -- "
                     "lengthen the open axis (slab_open_axis_length).",
-                    stacklevel=3,
+                    stacklevel=4,  # the caller of forward
                 )
         return positions, cell
 
@@ -633,40 +780,29 @@ class LongRangeEnergy(torch.nn.Module):
                 num_graphs,
             )
         if self.method == "ewald":
-            alpha = torch.full(
-                (num_graphs,),
-                self.alpha,
-                dtype=positions.dtype,
-                device=positions.device,
-            )
-            # k-vectors regenerated from the (possibly strained) cell on every
-            # call: detached k-vectors give correct forces but a wrong virial.
-            k_vectors = generate_k_vectors_ewald_summation(cell, self.k_cutoff)
-            energy = ewald_reciprocal_space(
+            return _ewald_per_atom(
                 positions,
                 charges,
                 cell,
-                k_vectors,
-                alpha,
-                batch_idx=batch_i32,
-                energy_reduction="atom",
-            )
-            return energy.to(positions.dtype)
+                self.alpha,
+                self.k_cutoff,
+                batch_i32,
+                num_graphs,
+            ).to(positions.dtype)
         # PME: one call per distinct mesh (fixed mesh or identical cells -> one call).
         meshes = [self.mesh_for_cell(cell[g]) for g in range(num_graphs)]
         groups: dict[tuple[int, int, int], list[int]] = {}
         for g, mesh in enumerate(meshes):
             groups.setdefault(mesh, []).append(g)
         if len(groups) == 1:
-            return pme_reciprocal_space(
+            return _pme_per_atom(
                 positions,
                 charges,
                 cell,
-                alpha=self.alpha,
-                mesh_dimensions=meshes[0],
-                spline_order=self.spline_order,
-                batch_idx=batch_i32,
-                energy_reduction="atom",
+                self.alpha,
+                meshes[0],
+                self.spline_order,
+                batch_i32,
             )
         out = torch.zeros_like(charges)
         for mesh, graph_ids in groups.items():
@@ -679,53 +815,61 @@ class LongRangeEnergy(torch.nn.Module):
             )
             remap[gid] = torch.arange(len(graph_ids), device=positions.device)
             sub_batch = remap[batch_long[atom_idx]].to(torch.int32).contiguous()
-            energy = pme_reciprocal_space(
+            energy = _pme_per_atom(
                 positions[atom_idx],
                 charges[atom_idx],
                 cell[gid],
-                alpha=self.alpha,
-                mesh_dimensions=mesh,
-                spline_order=self.spline_order,
-                batch_idx=sub_batch,
-                energy_reduction="atom",
+                self.alpha,
+                mesh,
+                self.spline_order,
+                sub_batch,
             )
             out = out.index_add(0, atom_idx, energy)
         return out
 
-    # ---------------------------------------------------------------- forward
-    def forward(
+    def _add_slab_correction(
+        self,
+        energy: torch.Tensor,
+        positions: torch.Tensor,
+        charges: torch.Tensor,
+        cell: torch.Tensor,
+        pbc: torch.Tensor,
+        batch_long: torch.Tensor,
+        is_slab: torch.Tensor,
+    ) -> torch.Tensor:
+        """``energy`` plus the Yeh-Berkowitz term of the slab graphs (re-indexed graphs)."""
+        charges = charges * is_slab[batch_long].to(charges.dtype)
+        if self.method != "reference":
+            batch_i32 = batch_long.to(torch.int32).contiguous()
+            correction = _slab_per_atom(positions, charges, cell, pbc, batch_i32)
+            return energy + correction.to(energy.dtype)
+        for g in is_slab.nonzero(as_tuple=True)[0].tolist():
+            idx = (batch_long == g).nonzero(as_tuple=True)[0]
+            open_axis = int((~pbc[g]).to(torch.long).argmax())
+            energy = energy.index_add(
+                0,
+                idx,
+                slab_correction_per_atom(
+                    positions[idx], charges[idx], cell[g], open_axis
+                ),
+            )
+        return energy
+
+    def _check_batch(
         self,
         positions: torch.Tensor,
         charges: torch.Tensor,
         cell: torch.Tensor | None,
-        batch: torch.Tensor | None = None,
-        pbc: torch.Tensor | None = None,
-        graph_mask: torch.Tensor | None = None,
-        num_graphs: int | None = None,
-    ) -> torch.Tensor:
-        """Per-atom long-range electrostatic energy, eV, shape ``(N,)``.
+        batch: torch.Tensor | None,
+        pbc: torch.Tensor | None,
+        graph_mask: torch.Tensor | None,
+        num_graphs: int | None,
+    ) -> tuple[Any, ...]:
+        """Validate one forward's inputs and fill in their defaults.
 
-        Parameters
-        ----------
-        positions
-            ``(N, 3)`` A -- the tensor forces and virials are taken against
-            (the strained ``data["positions"]`` inside MACE).
-        charges
-            ``(N,)`` e, already projected to each graph's total charge.
-        cell
-            ``(B, 3, 3)`` or MACE's ``(3B, 3)``, rows are lattice vectors; the
-            strained cell when a virial is wanted. Required.
-        batch
-            ``(N,)`` int64 graph index per atom, nondecreasing (MACE's
-            ``data["batch"]``). Defaults to a single graph.
-        pbc
-            ``(B, 3)`` bool per-graph periodicity (MACE's ``data["pbc"]``).
-            Defaults to fully periodic.
-        graph_mask
-            Optional ``(B,)`` bool; ``False`` disables the term for a graph
-            exactly (zero energy, zero gradients).
-        num_graphs
-            Number of graphs; defaults to ``cell.shape[0]``.
+        Returns ``(cell (B, 3, 3), batch (N,) int64, pbc (B, 3) bool,
+        graph_mask (B,) bool or None, num_graphs, kinds)``, ``kinds`` from
+        :func:`classify_pbc`; graphs this term cannot sum are refused.
         """
         if cell is None:
             raise ValueError(
@@ -734,15 +878,7 @@ class LongRangeEnergy(torch.nn.Module):
                 "cell pass pbc=[False, False, False] and a dummy cell, and the "
                 "isolated erf(alpha r)/r sum is used instead."
             )
-        if positions.ndim != 2 or positions.shape[1] != 3:
-            raise ValueError(
-                f"positions must have shape (N, 3), got {tuple(positions.shape)}"
-            )
-        n_atoms = positions.shape[0]
-        if charges.shape != (n_atoms,):
-            raise ValueError(
-                f"charges must have shape (N,) = ({n_atoms},), got {tuple(charges.shape)}"
-            )
+        n_atoms = _check_atoms(positions, charges)
         cell = cell.reshape(-1, 3, 3)
         if num_graphs is None:
             num_graphs = cell.shape[0]
@@ -779,11 +915,6 @@ class LongRangeEnergy(torch.nn.Module):
             graph_mask = graph_mask.to(device=device, dtype=torch.bool)
             if graph_mask.shape != (num_graphs,):
                 raise ValueError(f"graph_mask must have shape ({num_graphs},)")
-        enabled_all = (
-            torch.ones(num_graphs, dtype=torch.bool, device=device)
-            if graph_mask is None
-            else graph_mask
-        )
 
         kinds = classify_pbc(pbc)
         if bool(kinds["wire"].any()):
@@ -802,80 +933,129 @@ class LongRangeEnergy(torch.nn.Module):
                 "a graph has no periodic axis and isolated='refuse'; set isolated: erf "
                 "to use the direct erf(alpha r)/r sum for such graphs."
             )
+        return cell, batch, pbc, graph_mask, num_graphs, kinds
 
-        out = torch.zeros(n_atoms, dtype=positions.dtype, device=device)
+    def _periodic_and_slab(
+        self,
+        positions: torch.Tensor,
+        charges: torch.Tensor,
+        cell: torch.Tensor,
+        batch: torch.Tensor,
+        pbc: torch.Tensor,
+        graph_mask: torch.Tensor | None,
+        sel_graphs: torch.Tensor,
+        slab: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The graphs ``sel_graphs`` (periodic, or slabs: ``slab``), gathered and
+        re-indexed into one kernel call.
 
-        # ---- periodic and slab graphs: one batched nvalchemiops call ----------
-        sel_graphs = kinds["periodic"] | kinds["slab"]
-        if bool(sel_graphs.any()):
-            gid = sel_graphs.nonzero(as_tuple=True)[0]
-            atom_idx = sel_graphs[batch].nonzero(as_tuple=True)[0]
-            remap = torch.full((num_graphs,), -1, dtype=torch.long, device=device)
-            remap[gid] = torch.arange(gid.numel(), device=device)
-            batch_p = remap[batch[atom_idx]]
-            pos_p = positions[atom_idx]
-            q_p = charges[atom_idx]
-            cell_p = cell[gid]
-            pbc_p = pbc[gid]
-            enabled = enabled_all[gid]
-            is_slab = kinds["slab"][gid]
-            if not bool(enabled.all()):
-                q_p = q_p * enabled[batch_p].to(q_p.dtype)
-                eye = torch.eye(3, dtype=cell_p.dtype, device=device).expand_as(cell_p)
-                cell_p = torch.where(enabled[:, None, None], cell_p, eye)
-            if bool(is_slab.any()):
-                pos_p, cell_p = self._prepare_slabs(
-                    pos_p, cell_p, pbc_p, batch_p, is_slab, enabled
-                )
-            volume = torch.linalg.det(cell_p.detach()).abs()
-            if bool((volume[enabled] <= 1e-12).any()):
-                raise ValueError(
-                    "the long-range term requires a non-degenerate cell, but a periodic "
-                    "graph has zero volume. A collapsed or unset cell cannot define "
-                    "periodic images (nvalchemiops would return NaN silently)."
-                )
-            e_p = self._periodic_energy(pos_p, q_p, cell_p, batch_p, gid.numel())
-            if bool(is_slab.any()):
-                q_slab = q_p * is_slab[batch_p].to(q_p.dtype)
-                if self.method == "reference":
-                    for g in is_slab.nonzero(as_tuple=True)[0].tolist():
-                        idx = (batch_p == g).nonzero(as_tuple=True)[0]
-                        open_axis = int((~pbc_p[g]).to(torch.long).argmax())
-                        e_p = e_p.index_add(
-                            0,
-                            idx,
-                            slab_correction_per_atom(
-                                pos_p[idx], q_slab[idx], cell_p[g], open_axis
-                            ),
-                        )
-                else:
-                    e_p = e_p + compute_slab_correction(
-                        pos_p,
-                        q_slab,
-                        cell_p,
-                        pbc_p,
-                        batch_idx=batch_p.to(torch.int32).contiguous(),
-                        energy_reduction="atom",
-                    ).to(e_p.dtype)
-            out = out.index_add(0, atom_idx, e_p.to(out.dtype))
+        Returns their atoms' indices and their per-atom energies, e^2/A.
+        Disabled graphs get zero charges and an identity cell.
+        """
+        device = positions.device
+        num_graphs = sel_graphs.shape[0]
+        gid = sel_graphs.nonzero(as_tuple=True)[0]
+        atom_idx = sel_graphs[batch].nonzero(as_tuple=True)[0]
+        remap = torch.full((num_graphs,), -1, dtype=torch.long, device=device)
+        remap[gid] = torch.arange(gid.numel(), device=device)
+        batch_p = remap[batch[atom_idx]]
+        pos_p = positions[atom_idx]
+        q_p = charges[atom_idx]
+        cell_p = cell[gid]
+        pbc_p = pbc[gid]
+        enabled_all = (
+            torch.ones(num_graphs, dtype=torch.bool, device=device)
+            if graph_mask is None
+            else graph_mask
+        )
+        enabled = enabled_all[gid]
+        is_slab = slab[gid]
+        if not bool(enabled.all()):
+            q_p = q_p * enabled[batch_p].to(q_p.dtype)
+            eye = torch.eye(3, dtype=cell_p.dtype, device=device).expand_as(cell_p)
+            cell_p = torch.where(enabled[:, None, None], cell_p, eye)
+        if bool(is_slab.any()):
+            pos_p, cell_p = self._prepare_slabs(
+                pos_p, cell_p, pbc_p, batch_p, is_slab, enabled
+            )
+        volume = torch.linalg.det(cell_p.detach()).abs()
+        if bool((volume[enabled] <= 1e-12).any()):
+            raise ValueError(
+                "the long-range term requires a non-degenerate cell, but a periodic "
+                "graph has zero volume. A collapsed or unset cell cannot define "
+                "periodic images (nvalchemiops would return NaN silently)."
+            )
+        e_p = self._periodic_energy(pos_p, q_p, cell_p, batch_p, gid.numel())
+        if bool(is_slab.any()):
+            e_p = self._add_slab_correction(
+                e_p, pos_p, q_p, cell_p, pbc_p, batch_p, is_slab
+            )
+        return atom_idx, e_p
 
-        # ---- isolated graphs: the direct erf sum -------------------------------
+    # ---------------------------------------------------------------- forward
+    def forward(
+        self,
+        positions: torch.Tensor,
+        charges: torch.Tensor,
+        cell: torch.Tensor | None,
+        batch: torch.Tensor | None = None,
+        pbc: torch.Tensor | None = None,
+        graph_mask: torch.Tensor | None = None,
+        num_graphs: int | None = None,
+    ) -> torch.Tensor:
+        """Per-atom long-range electrostatic energy, eV, shape ``(N,)``.
+
+        Parameters
+        ----------
+        positions
+            ``(N, 3)`` A -- the tensor forces and virials are taken against
+            (the strained ``data["positions"]`` inside MACE).
+        charges
+            ``(N,)`` e, already projected to each graph's total charge.
+        cell
+            ``(B, 3, 3)`` or MACE's ``(3B, 3)``, rows are lattice vectors; the
+            strained cell when a virial is wanted. Required.
+        batch
+            ``(N,)`` int64 graph index per atom, nondecreasing (MACE's
+            ``data["batch"]``). Defaults to a single graph.
+        pbc
+            ``(B, 3)`` bool per-graph periodicity (MACE's ``data["pbc"]``).
+            Defaults to fully periodic.
+        graph_mask
+            Optional ``(B,)`` bool; ``False`` disables the term for a graph
+            exactly (zero energy, zero gradients).
+        num_graphs
+            Number of graphs; defaults to ``cell.shape[0]``.
+        """
+        cell, batch, pbc, graph_mask, num_graphs, kinds = self._check_batch(
+            positions, charges, cell, batch, pbc, graph_mask, num_graphs
+        )
+        out = torch.zeros(
+            positions.shape[0], dtype=positions.dtype, device=positions.device
+        )
+        periodic = kinds["periodic"] | kinds["slab"]
+        if bool(periodic.any()):
+            atom_idx, energy = self._periodic_and_slab(
+                positions,
+                charges,
+                cell,
+                batch,
+                pbc,
+                graph_mask,
+                periodic,
+                kinds["slab"],
+            )
+            out = out.index_add(0, atom_idx, energy.to(out.dtype))
         if bool(kinds["isolated"].any()):
             atom_idx = kinds["isolated"][batch].nonzero(as_tuple=True)[0]
-            q_i = charges[atom_idx]
-            b_i = batch[atom_idx]
-            if graph_mask is not None:
-                q_i = q_i * enabled_all[b_i].to(q_i.dtype)
-            e_i = isolated_energy_per_atom(
+            energy = _isolated_sum(
+                self,
                 positions[atom_idx],
-                q_i,
-                self.alpha,
-                b_i,
-                kernel=self.isolated_kernel,
-                max_dense_atoms=self.max_isolated_atoms,
+                charges[atom_idx],
+                batch[atom_idx],
+                graph_mask,
             )
-            out = out.index_add(0, atom_idx, e_i.to(out.dtype))
-
+            out = out.index_add(0, atom_idx, energy.to(out.dtype))
         return out * COULOMB_CONSTANT_EV_A
 
 
@@ -953,14 +1133,7 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
             raise ValueError("method='isolated' implies isolated='erf'")
         if alpha is None or not (float(alpha) > 0.0):
             raise ValueError(f"alpha must be positive, got {alpha}")
-        if max_isolated_atoms < 1:
-            raise ValueError(
-                f"max_isolated_atoms must be >= 1, got {max_isolated_atoms}"
-            )
-        if isolated_kernel not in ISOLATED_KERNELS:
-            raise ValueError(
-                f"isolated_kernel must be one of {ISOLATED_KERNELS}, got {isolated_kernel!r}"
-            )
+        _check_isolated_kernel(max_isolated_atoms, isolated_kernel)
         self.alpha = float(alpha)
         self.method = self.METHOD
         self.max_isolated_atoms = int(max_isolated_atoms)
@@ -999,30 +1172,13 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
     ) -> torch.Tensor:
         """Per-atom energy, eV, ``(N,)``. ``cell`` and ``pbc`` are ignored."""
         del cell, pbc
-        if positions.ndim != 2 or positions.shape[1] != 3:
-            raise ValueError(
-                f"positions must have shape (N, 3), got {tuple(positions.shape)}"
-            )
-        n_atoms = positions.shape[0]
-        if charges.shape != (n_atoms,):
-            raise ValueError(
-                f"charges must have shape (N,) = ({n_atoms},), got {tuple(charges.shape)}"
-            )
+        n_atoms = _check_atoms(positions, charges)
         if batch is None:
             batch = torch.zeros(n_atoms, dtype=torch.long, device=positions.device)
         batch = batch.to(torch.long)
         if graph_mask is not None:
-            charges = charges * graph_mask.to(
-                device=positions.device, dtype=torch.bool
-            )[batch].to(charges.dtype)
-        energy = isolated_energy_per_atom(
-            positions,
-            charges,
-            self.alpha,
-            batch,
-            kernel=self.isolated_kernel,
-            max_dense_atoms=self.max_isolated_atoms,
-        )
+            graph_mask = graph_mask.to(device=positions.device, dtype=torch.bool)
+        energy = _isolated_sum(self, positions, charges, batch, graph_mask)
         return energy * COULOMB_CONSTANT_EV_A
 
 

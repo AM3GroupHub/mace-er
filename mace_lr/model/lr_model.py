@@ -51,24 +51,15 @@ from mace_lr.fitting.charge import (
     filter_charges,
     projection_shift,
 )
+from mace_lr.lr.term import BATCH_SETTINGS, METHOD_SETTINGS, SUM_SETTINGS
 from mace_lr.model.graph import graph_e0, short_range_block
 from mace_lr.model.hessian import lr_hessians
 
-#: Runtime-swappable reciprocal settings (the term holds no parameters).
+#: Runtime-swappable reciprocal settings (the term holds no parameters):
+#: every setting but ``alpha``.
 RUNTIME_KEYS = (
-    "method",
-    "mesh_spacing",
-    "mesh_dimensions",
-    "spline_order",
-    "k_cutoff",
-    "accuracy",
-    "slab_correction",
-    "pbc",
-    "isolated",
-    "slab_open_axis_length",
-    "max_isolated_atoms",
-    "mesh_follow_cell",
-    "isolated_kernel",
+    *(key for key in SUM_SETTINGS if key != "alpha"),
+    *BATCH_SETTINGS,
     # The MD engine's isolated term only: the dtype its all-pairs kernel runs
     # in (default: the model's). Refused by the batched model's term.
     "isolated_dtype",
@@ -198,7 +189,7 @@ class MACELR(ScaleShiftMACE):
             )
         super().__init__(**kwargs)
         settings = LongRangeSettings.from_dict(
-            lr_arguments or {}, r_max=float(self.r_max.item()), heads=list(self.heads)
+            lr_arguments or {}, r_max=float(self.r_max.item())
         )
         settings.validate_heads(
             list(self.heads),
@@ -301,14 +292,7 @@ class MACELR(ScaleShiftMACE):
         reciprocal = dict(self.lr_settings.reciprocal)
         if reciprocal.get("method") != runtime.get("method", reciprocal.get("method")):
             # switching method: drop the other method's knobs so the term does not refuse them
-            for key in (
-                "mesh_spacing",
-                "mesh_dimensions",
-                "mesh_follow_cell",
-                "spline_order",
-                "k_cutoff",
-                "accuracy",
-            ):
+            for key in METHOD_SETTINGS:
                 reciprocal.pop(key, None)
         if "accuracy" in runtime and "k_cutoff" not in runtime:
             # Saved settings contain the resolved cutoff. A new accuracy

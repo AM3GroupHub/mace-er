@@ -11,20 +11,13 @@ from mace_lr.argcheck import ChargeNetSettings
 from mace_lr.fitting.charge import charge_envelope
 from mace_lr.io import load_model
 from mace_lr.model import MACELR
-from tests.model_utils import (
-    REFERENCE_LR,
-    fd_forces,
-    make_model,
-    to_batch,
-    water_box,
-)
+from tests.model_utils import fd_forces, lr_args, make_model, to_batch, water_box
 
 
 def lr(envelope=(0.5, 0.8), charge_scale=0.1, **charge_net):
-    return {
-        "charge_net": {"type": "mlp", "neuron": [16], "charge_scale": charge_scale, "envelope": None if envelope is None else list(envelope), **charge_net},
-        "reciprocal": dict(REFERENCE_LR["reciprocal"]),
-    }  # fmt: skip
+    return lr_args(
+        {"type": "mlp", "neuron": [16], "charge_scale": charge_scale, "envelope": None if envelope is None else list(envelope), **charge_net}
+    )  # fmt: skip
 
 
 def edges_of(data):
@@ -252,10 +245,8 @@ def test_state_dict_and_config_round_trip(device, tmp_path):
     not torch.cuda.is_available(), reason="the evaluator runs on the GPU"
 )
 def test_engine_matches_the_batched_model_with_an_envelope():
-    from mace.tools import AtomicNumberTable
-
     from mace_lr.nvalchemi import DistributedEvaluator
-    from tests.engine_fixture import DEVICE, LONG_RANGE, atoms_of, build, frame
+    from tests.engine_fixture import DEVICE, LONG_RANGE, build, engine_batch, frame_np
 
     args = {
         **LONG_RANGE,
@@ -266,37 +257,28 @@ def test_engine_matches_the_batched_model_with_an_envelope():
         },
     }
     model = build(lr_arguments=args)
-    coord, atype, cell = frame()
-    coord = coord.clone()
+    pos, numbers, cell = frame_np()
     # push one H onto its O: inside the switching window
-    numbers = atype[0].cpu().numpy()
     o = int(np.argmax(numbers))  # the first O (type 1)
     hs = np.where(numbers == 0)[0]
-    pos = coord[0].cpu().numpy()
     d = np.linalg.norm(pos[hs] - pos[o], axis=1)
     h = int(hs[np.argmin(d)])
     v = pos[h] - pos[o]
     pos[h] = pos[o] + v / np.linalg.norm(v) * 0.97 * 0.65
-    coord[0] = torch.as_tensor(pos, dtype=coord.dtype, device=coord.device)
-    data = to_batch(
-        [atoms_of(coord, atype, cell)],
-        r_max=6.0,
-        device=DEVICE,
-        z_table=AtomicNumberTable([1, 8]),
-    )
+    data = engine_batch(pos, numbers, cell)
     ref = model(data, compute_force=True)
     w = model.envelope_factors(*edges_of(data))
     assert 0.01 < float(w[h]) < 0.99
     ev = DistributedEvaluator(
         model,
-        atype[0].cpu().numpy(),
-        cell[0].cpu().numpy(),
+        numbers,
+        cell,
         devices=[DEVICE],
         memory_headroom=None,
         compute_born=True,
         charge_sign=1.0,
     )
-    energy, forces = ev(coord[0])
+    energy, forces = ev(torch.as_tensor(pos, device=DEVICE))
     assert energy == pytest.approx(ref["energy"].item(), abs=1e-9)
     torch.testing.assert_close(forces, ref["forces"], rtol=0, atol=1e-9)
     np.testing.assert_allclose(

@@ -12,101 +12,27 @@ from __future__ import annotations
 
 import glob
 import json
-import os
 import subprocess
-import sys
 
 import ase.io
 import pytest
 import torch
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXAMPLE = os.path.join(REPO, "examples", "01-bulk")
-WATER20 = os.path.join(EXAMPLE, "water_20frames.xyz")
-LR_YAML = os.path.join(EXAMPLE, "long_range.yaml")
-PY = sys.executable
-
-COMMON = [
-    "--E0s",
-    "average",
-    "--r_max",
-    "6.0",
-    "--num_interactions",
-    "2",
-    "--num_channels",
-    "32",
-    "--max_L",
-    "1",
-    "--correlation",
-    "3",
-    "--batch_size",
-    "4",
-    "--loss",
-    "stress",
-    "--seed",
-    "1",
-    "--valid_fraction",
-    "0.2",
-]
-
-
-def _run(
-    work_dir,
-    *extra,
-    name="smoke",
-    device="cuda",
-    dtype="float64",
-    train_file=WATER20,
-    lr_yaml=LR_YAML,
-    timeout=1800,
-):
-    cmd = [
-        PY,
-        "-m",
-        "mace_lr.cli.run_train",
-        "--name",
-        name,
-        "--model",
-        "MACELR",
-        "--lr_arguments",
-        lr_yaml,
-        "--train_file",
-        train_file,
-        "--default_dtype",
-        dtype,
-        "--device",
-        device,
-        "--work_dir",
-        str(work_dir),
-        *COMMON,
-        *extra,
-    ]
-    result = subprocess.run(
-        cmd, capture_output=True, text=True, timeout=timeout, cwd=REPO
-    )
-    return result
-
-
-def _eval_rows(work_dir):
-    rows = [
-        json.loads(line)
-        for path in glob.glob(os.path.join(work_dir, "results", "*_train.txt"))
-        for line in open(path)
-    ]
-    return [r for r in rows if r.get("mode") == "eval"]
+from tests.paths import LR_YAML, PY, REPO, WATER20
+from tests.training_cli import COMMON, eval_rows, run_train
 
 
 @pytest.mark.gpu
 def test_train_restart_and_alpha_refusal(tmp_path):
     work = tmp_path / "work"
-    result = _run(work, "--max_num_epochs", "2")
+    result = run_train(work, "--max_num_epochs", "2")
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
     log = result.stdout + result.stderr
     assert "model requested MACELR" in log and "Building MACELR" in log
     assert glob.glob(str(work / "checkpoints" / "smoke_run-1_epoch-*.pt"))
     model_file = work / "smoke.model"
     assert model_file.exists()
-    rows = _eval_rows(work)
+    rows = eval_rows(work)
     initial = next(r for r in rows if r["epoch"] is None)
     final = max((r for r in rows if r["epoch"] is not None), key=lambda r: r["epoch"])
     assert final["loss"] < initial["loss"]
@@ -134,14 +60,14 @@ def test_train_restart_and_alpha_refusal(tmp_path):
     assert abs(float(rebuilt(data, compute_force=False)["energy"]) - e_pickled) <= 1e-10
 
     # restart to a third epoch
-    result = _run(work, "--max_num_epochs", "3", "--restart_latest")
+    result = run_train(work, "--max_num_epochs", "3", "--restart_latest")
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
     assert "Loading checkpoint" in result.stdout + result.stderr
-    assert any(r["epoch"] == 2 for r in _eval_rows(work))
+    assert any(r["epoch"] == 2 for r in eval_rows(work))
     # restart with a changed alpha is refused
     bad_yaml = tmp_path / "alpha05.yaml"
     bad_yaml.write_text(open(LR_YAML).read().replace("alpha: 0.4", "alpha: 0.5"))
-    result = _run(
+    result = run_train(
         work, "--max_num_epochs", "4", "--restart_latest", lr_yaml=str(bad_yaml)
     )
     assert result.returncode != 0
@@ -150,7 +76,7 @@ def test_train_restart_and_alpha_refusal(tmp_path):
 
 @pytest.mark.gpu
 def test_ema_swa_stage_two_and_smooth_charges(tmp_path):
-    result = _run(
+    result = run_train(
         tmp_path / "work",
         "--max_num_epochs",
         "3",
@@ -162,7 +88,7 @@ def test_ema_swa_stage_two_and_smooth_charges(tmp_path):
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
     assert "Changing loss based on Stage Two" in result.stdout + result.stderr
-    rows = [r for r in _eval_rows(tmp_path / "work") if r["epoch"] is not None]
+    rows = [r for r in eval_rows(tmp_path / "work") if r["epoch"] is not None]
     rows.sort(key=lambda r: r["epoch"])
     q = [r["mean_abs_q"] for r in rows]
     assert len(q) >= 3
@@ -177,7 +103,7 @@ def test_enable_oeq_and_only_cueq_are_refused(tmp_path):
         ["--enable_oeq", "True"],
         ["--enable_cueq", "True", "--only_cueq", "True"],
     ):
-        result = _run(
+        result = run_train(
             tmp_path / "work", "--max_num_epochs", "1", *flags, name="refused"
         )
         assert result.returncode != 0
@@ -199,7 +125,7 @@ def test_two_heads_with_the_term_on_one(tmp_path):
             "no_lr": {"train_file": str(tmp_path / "b.xyz")},
         }
     )
-    result = _run(
+    result = run_train(
         tmp_path / "work",
         "--max_num_epochs",
         "1",
@@ -222,7 +148,7 @@ def test_two_heads_with_the_term_on_one(tmp_path):
 @pytest.mark.gpu
 @pytest.mark.slow
 def test_train_float32(tmp_path):
-    result = _run(
+    result = run_train(
         tmp_path / "work", "--max_num_epochs", "1", dtype="float32", name="f32"
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
@@ -230,7 +156,7 @@ def test_train_float32(tmp_path):
 
 @pytest.mark.slow
 def test_train_on_cpu(tmp_path):
-    result = _run(
+    result = run_train(
         tmp_path / "work",
         "--max_num_epochs",
         "1",
@@ -245,7 +171,7 @@ def test_train_on_cpu(tmp_path):
 def test_one_layer_macelr_trains(tmp_path):
     """Roadmap A.1: a strictly local MACELR (one layer, ZBL, Agnesi) trains and round-trips."""
     work = tmp_path / "work"
-    result = _run(
+    result = run_train(
         work,
         "--max_num_epochs",
         "1",
@@ -281,7 +207,7 @@ def test_one_layer_macelr_trains(tmp_path):
     again = rebuilt(data, compute_force=True)
     assert float((again["energy"] - out["energy"]).abs().max()) <= 1e-10
     assert float((again["charges"] - out["charges"]).abs().max()) <= 1e-10
-    rows = _eval_rows(work)
+    rows = eval_rows(work)
     assert rows and {"lr_share_inter", "mean_abs_q"} <= set(rows[-1])
 
 
@@ -289,7 +215,7 @@ def test_one_layer_macelr_trains(tmp_path):
 def test_local_two_layer_macelr_trains_and_partitions(tmp_path):
     """Two layers with the local block: trains, round-trips, partitions over two devices."""
     work = tmp_path / "work"
-    result = _run(
+    result = run_train(
         work, "--max_num_epochs", "1", "--num_interactions", "2", "--interaction",
         "LocalResidualInteractionBlock", "--pair_repulsion", "--distance_transform",
         "Agnesi", name="local",
@@ -330,9 +256,11 @@ def test_local_two_layer_macelr_trains_and_partitions(tmp_path):
 def test_train_charge_head_only_keeps_the_short_range_weights(tmp_path):
     """The curriculum stage: from a trained MACELR, only the charge head changes."""
     work = tmp_path / "work"
-    first = _run(work, "--max_num_epochs", "1", "--num_interactions", "1", name="base")
+    first = run_train(
+        work, "--max_num_epochs", "1", "--num_interactions", "1", name="base"
+    )
     assert first.returncode == 0, first.stdout[-4000:] + first.stderr[-4000:]
-    stage = _run(
+    stage = run_train(
         work, "--max_num_epochs", "2", "--num_interactions", "1", "--foundation_model",
         str(work / "base.model"), "--multiheads_finetuning", "False", "--E0s",
         "foundation", "--train_charge_head_only", name="head",
@@ -358,7 +286,7 @@ def test_train_charge_head_only_keeps_the_short_range_weights(tmp_path):
         for k in head
         if k.startswith("charge_readouts.")
     )
-    refused = _run(work, "--max_num_epochs", "1", "--num_interactions", "1",
+    refused = run_train(work, "--max_num_epochs", "1", "--num_interactions", "1",
                    "--train_charge_head_only", name="nofound")  # fmt: skip
     assert refused.returncode != 0 and "needs" in refused.stderr
 
@@ -420,7 +348,7 @@ def test_stock_model_delegates_to_mace_run_train(tmp_path):
         if sd_a[k].numel() > 0  # e3nn keeps empty bias tensors
     )
     assert worst <= 1e-12, worst
-    rows_a, rows_b = _eval_rows(works["ours"]), _eval_rows(works["stock"])
+    rows_a, rows_b = eval_rows(works["ours"]), eval_rows(works["stock"])
     assert len(rows_a) == len(rows_b) >= 2
     for a, b in zip(rows_a, rows_b, strict=True):
         for key in ("loss", "mae_e", "mae_f", "rmse_e", "rmse_f"):

@@ -35,6 +35,7 @@ def base_config(
     z_table: AtomicNumberTable = Z_TABLE,
     atomic_inter_shift=None,
     local: bool = False,
+    avg_num_neighbors: float = 8.0,
     **extra,
 ) -> dict:
     """ScaleShiftMACE keyword arguments for a tiny model.
@@ -66,7 +67,7 @@ def base_config(
         hidden_irreps=hidden,
         MLP_irreps=o3.Irreps("16x0e"),
         atomic_energies=e0,
-        avg_num_neighbors=8.0,
+        avg_num_neighbors=avg_num_neighbors,
         atomic_numbers=z_table.zs,
         correlation=3,
         gate=modules.gate_dict["silu"],
@@ -86,6 +87,28 @@ REFERENCE_LR = {"reciprocal": {"alpha": 0.5, "method": "reference", "accuracy": 
 PME_LR = {
     "reciprocal": {"alpha": 0.5, "method": "pme", "mesh_dimensions": [24, 24, 24]}
 }
+
+
+def lr_args(
+    charge_net: dict,
+    heads_enabled: dict | None = None,
+    accuracy: float | None = 1e-9,
+    **reciprocal,
+) -> dict:
+    """Long-range arguments: ``charge_net`` on REFERENCE_LR's reciprocal settings.
+
+    ``reciprocal`` overrides or adds reciprocal keys (method, mesh, slab ...),
+    ``accuracy=None`` leaves the accuracy to the method's default, and
+    ``heads_enabled`` is added when given. The reciprocal block is a new dict
+    on every call.
+    """
+    rec = {**REFERENCE_LR["reciprocal"], "accuracy": accuracy, **reciprocal}
+    if accuracy is None:
+        del rec["accuracy"]
+    args = {"charge_net": charge_net, "reciprocal": rec}
+    if heads_enabled is not None:
+        args["heads_enabled"] = heads_enabled
+    return args
 
 
 def make_model(
@@ -113,11 +136,13 @@ def water_box(
     box: float = 6.0,
     seed: int = 0,
     total_charge: float | None = None,
+    margin: float = 0.5,
 ) -> Atoms:
+    """Rigid waters in a periodic cube, each O drawn at least ``margin`` from the faces."""
     rng = np.random.default_rng(seed)
     positions, symbols = [], []
     for _ in range(n_molecules):
-        o = rng.uniform(0.5, box - 0.5, size=3)
+        o = rng.uniform(margin, box - margin, size=3)
         positions += [
             o,
             o + np.array([0.96, 0.0, 0.0]),

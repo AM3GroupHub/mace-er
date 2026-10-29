@@ -46,6 +46,9 @@ mace_lr/
   argcheck.py the long_range block
 tests/
   oracles/    independent references only the tests use (NumPy Ewald, torch-pme)
+              and the shared point-charge systems
+  model_utils.py, engine_fixture.py   model and system builders
+  paths.py, training_cli.py           repository paths, the training command line
 ```
 
 ## How the plugin hooks into MACE

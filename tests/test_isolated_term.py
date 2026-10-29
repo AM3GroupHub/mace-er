@@ -24,17 +24,16 @@ from mace_lr.lr import (
 )
 from mace_lr.lr.reference.ewald_torch import isolated_erf_energy_per_atom
 from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from tests.oracles.point_charges import random_neutral
 
 DT = torch.float64
 ALPHA = 0.4
 
 
 def cluster(n=8, spread=6.0, seed=0, charged=0.0, device="cpu"):
-    rng = np.random.default_rng(seed)
-    pos = torch.tensor(rng.uniform(0.0, spread, size=(n, 3)), dtype=DT, device=device)
-    q = rng.normal(size=n)
-    q = q - q.mean() + charged / n
-    return pos, torch.tensor(q, dtype=DT, device=device)
+    """``random_neutral``'s charges in a ``spread`` cube, without the cell."""
+    pos, q, _ = random_neutral(n, box=spread, seed=seed, device=device, charge=charged)
+    return pos, q
 
 
 def pairwise_erf(pos, q, alpha=ALPHA):

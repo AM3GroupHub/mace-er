@@ -8,15 +8,12 @@ every device the `device` fixture provides.
 import importlib.metadata as metadata
 import os
 import subprocess
-import sys
-from pathlib import Path
 
 import mace
 import pytest
 import torch
 
-REPO = Path(__file__).resolve().parents[1]
-PY = sys.executable
+from tests.paths import PY, REPO
 
 
 def _vtuple(version: str) -> tuple[int, ...]:

@@ -19,16 +19,15 @@ import torch
 
 from mace_lr.nvalchemi import DistributedEvaluator, evaluate_partitioned, to_numpy
 from mace_lr.nvalchemi.born import field_force
-from tests.engine_fixture import DEVICE, build, engine_term, frame
+from tests.engine_fixture import DEVICE, build, engine_term, frame_np
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 
 
-def cluster(n_mol=8, region=9.0, box=30.0, seed=2):
+def molecules_in_big_box(n_mol=8, region=9.0, box=30.0, seed=2):
     """Molecules in a small region of a big periodic box."""
-    coord, atype, _ = frame(n_mol=n_mol, box=region, seed=seed)
-    c = coord[0].cpu().numpy() + (box - region) / 2
-    return c, atype[0].cpu().numpy(), np.eye(3) * box
+    coord, atype, _ = frame_np(n_mol=n_mol, box=region, seed=seed)
+    return coord + (box - region) / 2, atype, np.eye(3) * box
 
 
 def born_of(model, coord, atype, cell, n=1, total_charge=0.0, **kw):
@@ -48,14 +47,8 @@ def model(request):
 
 @pytest.mark.parametrize("total", [0.0, 1.0])
 def test_acoustic_sum_rule(model, total):
-    coord, atype, cell = frame(n_mol=16, box=14.0)
-    out = born_of(
-        model,
-        coord[0].cpu().numpy(),
-        atype[0].cpu().numpy(),
-        cell[0].cpu().numpy(),
-        total_charge=total,
-    )
+    coord, atype, cell = frame_np(n_mol=16, box=14.0)
+    out = born_of(model, coord, atype, cell, total_charge=total)
     np.testing.assert_allclose(out["born_charge"].sum(0), total * np.eye(3), atol=1e-12)
 
 
@@ -69,21 +62,14 @@ def test_matches_a_pairwise_assembly_from_finite_differences(model):
     so the dipole is not the reference. A cluster in a big box keeps every
     pair on one image.
     """
-    from mace.tools import AtomicNumberTable
+    from tests.engine_fixture import engine_batch
 
-    from tests.engine_fixture import atoms_of
-    from tests.model_utils import to_batch
-
-    coord, atype, cell = cluster(n_mol=4, region=7.0)
+    coord, atype, cell = molecules_in_big_box(n_mol=4, region=7.0)
     out = born_of(model, coord, atype, cell)
     fast, q = out["born_charge"], out["charge"]
-    z_table = AtomicNumberTable([1, 8])
 
     def raw_charges(pos):
-        atoms = atoms_of(
-            torch.as_tensor(pos), torch.as_tensor(atype), torch.as_tensor(cell)
-        )
-        data = to_batch([atoms], r_max=6.0, z_table=z_table, device=DEVICE)
+        data = engine_batch(pos, atype, cell)
         return model(data, compute_force=False)["charges_raw"].detach().cpu().numpy()
 
     n, h = len(coord), 1e-5
@@ -107,7 +93,7 @@ def test_matches_a_pairwise_assembly_from_finite_differences(model):
 
 
 def test_translation_invariance(model):
-    coord, atype, cell = cluster()
+    coord, atype, cell = molecules_in_big_box()
     a = born_of(model, coord, atype, cell)["born_charge"]
     b = born_of(model, coord + np.array([3.7, -1.2, 0.8]), atype, cell)["born_charge"]
     np.testing.assert_allclose(b, a, atol=1e-10)
@@ -115,8 +101,7 @@ def test_translation_invariance(model):
 
 @pytest.mark.parametrize("n", [2, 4])
 def test_partitioned_equals_serial(model, n):
-    coord, atype, cell = frame(n_mol=16, box=14.0)
-    args = (coord[0].cpu().numpy(), atype[0].cpu().numpy(), cell[0].cpu().numpy())
+    args = frame_np(n_mol=16, box=14.0)
     one = born_of(model, *args)["born_charge"]
     many = born_of(model, *args, n=n)["born_charge"]
     np.testing.assert_allclose(many, one, atol=1e-10)
@@ -124,8 +109,7 @@ def test_partitioned_equals_serial(model, n):
 
 @pytest.mark.parametrize("mode", ["masked", "recompute"])
 def test_modes_give_the_same_tensor(model, mode):
-    coord, atype, cell = frame(n_mol=16, box=14.0)
-    args = (coord[0].cpu().numpy(), atype[0].cpu().numpy(), cell[0].cpu().numpy())
+    args = frame_np(n_mol=16, box=14.0)
     kw = (
         {"edge_padding": "masked"}
         if mode == "masked"
@@ -138,7 +122,7 @@ def test_modes_give_the_same_tensor(model, mode):
 
 
 def test_rotation_covariance(model):
-    coord, atype, cell = cluster()
+    coord, atype, cell = molecules_in_big_box()
     rng = np.random.default_rng(0)
     q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
     if np.linalg.det(q) < 0:
@@ -151,8 +135,7 @@ def test_rotation_covariance(model):
 
 
 def test_field_force_and_screening(model):
-    coord, atype, cell = frame(n_mol=16, box=14.0)
-    c, t, h = coord[0].cpu().numpy(), atype[0].cpu().numpy(), cell[0].cpu().numpy()
+    c, t, h = frame_np(n_mol=16, box=14.0)
     e = np.array([0.05, -0.02, 0.01])
     plain = DistributedEvaluator(model, t, h, devices=[DEVICE], memory_headroom=None)
     _, f0 = plain(c)
@@ -200,7 +183,7 @@ def test_local_engine_born_matches_the_autograd_reference():
     from tests.engine_fixture import atoms_of
 
     local = build(layers=2, local=True)
-    coord, atype, cell = cluster(n_mol=4, region=7.0)
+    coord, atype, cell = molecules_in_big_box(n_mol=4, region=7.0)
     fast = born_of(local, coord, atype, cell)["born_charge"]
     ref = born_charges_reference(
         local,
@@ -210,23 +193,17 @@ def test_local_engine_born_matches_the_autograd_reference():
 
 
 def test_born_is_refused_for_two_stock_layers():
-    coord, atype, cell = frame(n_mol=4, box=10.0)
+    coord, atype, cell = frame_np(n_mol=4, box=10.0)
     with pytest.raises(ValueError, match="one r_max"):
-        born_of(
-            build(layers=2),
-            coord[0].cpu().numpy(),
-            atype[0].cpu().numpy(),
-            cell[0].cpu().numpy(),
-        )
+        born_of(build(layers=2), coord, atype, cell)
 
 
 def test_born_needs_charges():
-    coord, atype, cell = frame(n_mol=4, box=10.0)
+    coord, atype, cell = frame_np(n_mol=4, box=10.0)
     with pytest.raises(ValueError, match="charges"):
         evaluate_partitioned(
-            build(long_range=False), coord[0].cpu().numpy(), atype[0].cpu().numpy(),
-            cell[0].cpu().numpy(), compute_born=True,
-        )  # fmt: skip
+            build(long_range=False), coord, atype, cell, compute_born=True
+        )
 
 
 def _flipped(model):
@@ -244,7 +221,7 @@ def _flipped(model):
 
 def test_charge_sign_convention_fixes_the_field_force(model):
     """Both sign branches report the same charges, Born tensors and field force."""
-    coord, atype, cell = cluster()
+    coord, atype, cell = molecules_in_big_box()
     twin = _flipped(model)
     field = [0.0, 0.0, 0.01]
 
@@ -308,7 +285,7 @@ def test_engine_born_matches_the_explicit_jacobian(model):
     """An independent reference: autograd Jacobian of the raw charges, any depth."""
     from mace_lr.model.born import born_charges_reference
 
-    coord, atype, cell = cluster()
+    coord, atype, cell = molecules_in_big_box()
     engine = born_of(model, coord, atype, cell, total_charge=1.0)["born_charge"]
     atoms = _atoms_of(model, coord, atype, cell)
     atoms.info["total_charge"] = 1.0
@@ -321,7 +298,7 @@ def test_explicit_jacobian_born_for_two_layers():
     from mace_lr.model.born import born_charges_reference
 
     two = build(layers=2)
-    coord, atype, cell = cluster()  # 30 A box: 2 x r_max = 12 A < 15 A
+    coord, atype, cell = molecules_in_big_box()  # 30 A box: 2 x r_max = 12 A < 15 A
     atoms = _atoms_of(two, coord, atype, cell)
     born = born_charges_reference(two, atoms)
     assert born.shape == (len(atoms), 3, 3)
@@ -334,7 +311,7 @@ def test_explicit_jacobian_born_for_two_layers():
 def test_reference_born_chunked_subset_and_validation(model):
     from mace_lr.model.born import born_charges_reference
 
-    coord, atype, cell = cluster()
+    coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)
     full = born_charges_reference(model, atoms, rows_per_backward=1)
     subset = born_charges_reference(model, atoms, n_atoms=5, rows_per_backward=4)
@@ -349,7 +326,7 @@ def test_reference_born_chunked_subset_and_validation(model):
 def test_reference_born_does_not_retry_unrelated_errors(model, monkeypatch):
     from mace_lr.model.born import born_charges_reference
 
-    coord, atype, cell = cluster()
+    coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)
     calls = []
 
@@ -367,7 +344,7 @@ def test_reference_born_retries_one_row_after_out_of_memory(model, monkeypatch):
     """A CUDA OOM in the batched backward falls back to one row per backward."""
     from mace_lr.model.born import born_charges_reference
 
-    coord, atype, cell = cluster()
+    coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)
     expected = born_charges_reference(model, atoms, rows_per_backward=1)
     real_grad = torch.autograd.grad

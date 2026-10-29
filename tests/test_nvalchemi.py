@@ -30,7 +30,19 @@ from mace_lr.nvalchemi import (
 )
 from mace_lr.nvalchemi.driver import partition_graph
 from mace_lr.nvalchemi.partition import default_skin, whole_system
-from tests.engine_fixture import DEVICE, build, engine_term, frame, serial
+from tests.engine_fixture import (
+    DEVICE,
+    arrays_of,
+    as_cluster,
+    as_slab,
+    atoms_of,
+    build,
+    engine_batch,
+    engine_term,
+    frame,
+    frame_np,
+    serial,
+)
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the model runs on GPU"
@@ -57,16 +69,21 @@ def shifted(coord, cell, n_moved=12, seed=0, reach=3):
 
 @pytest.fixture(scope="module")
 def system():
-    """A periodic box big enough that partitions are non-trivial."""
-    coord, atype, cell = frame(n_mol=16, box=14.0)
-    return (
-        coord[0].cpu().numpy(),
-        atype[0].cpu().numpy(),
-        cell[0].cpu().numpy(),
-        coord,
-        atype,
-        cell,
-    )
+    """A periodic box big enough that partitions are non-trivial: the numpy
+    arrays, then the same frame as tensors."""
+    return (*frame_np(n_mol=16, box=14.0), *frame(n_mol=16, box=14.0))
+
+
+@pytest.fixture(scope="module")
+def sr_model():
+    """The short-range model, shared: the classes using it only evaluate it."""
+    return build(long_range=False)
+
+
+@pytest.fixture(scope="module")
+def lr_model():
+    """The long-range model, shared: the classes using it only evaluate it."""
+    return build(long_range=True)
 
 
 class TestPartitioner:
@@ -295,12 +312,6 @@ class TestSkinDefault:
         """The 99.43 A box is the 98,304-atom system the profile was run on."""
         assert default_skin(np.diag([99.43] * 3), 6.0, 1) == pytest.approx(4.3, abs=0.4)
 
-    @pytest.fixture(scope="class")
-    def model(self):
-        m = build(long_range=False)
-        m.eval()
-        return m
-
     def test_halo_inflation_stays_within_the_tolerance(self):
         from mace_lr.nvalchemi.partition import decomposition_grid
 
@@ -326,11 +337,11 @@ class TestSkinDefault:
         base = np.array([100.0, 100.0, 1.0]) + 12.0
         assert float(np.prod((base + 2 * skin) / base)) == pytest.approx(1.25, abs=1e-6)
 
-    def test_auto_follows_the_cell_through_set_cell(self, model, system):
+    def test_auto_follows_the_cell_through_set_cell(self, sr_model, system):
         """A barostat replaces the cell; the rule reads the cell."""
         _coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE], memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE], memory_headroom=None
         )
         before = ev.skin
         ev.set_cell(cell * 2.0)
@@ -339,16 +350,16 @@ class TestSkinDefault:
         ev.set_cell(cell)
         assert ev.skin == pytest.approx(before)
 
-    def test_an_explicit_skin_is_not_touched_by_set_cell(self, model, system):
+    def test_an_explicit_skin_is_not_touched_by_set_cell(self, sr_model, system):
         _coord, atype, cell, *_ = system
-        ev = DistributedEvaluator(model, atype, cell, devices=[DEVICE], skin=2.5)
+        ev = DistributedEvaluator(sr_model, atype, cell, devices=[DEVICE], skin=2.5)
         ev.set_cell(cell * 2.0)
         assert ev.skin == 2.5
 
-    def test_rejects_an_unknown_string(self, model, system):
+    def test_rejects_an_unknown_string(self, sr_model, system):
         _coord, atype, cell, *_ = system
         with pytest.raises(ValueError, match="number or 'auto'"):
-            DistributedEvaluator(model, atype, cell, devices=[DEVICE], skin="wide")
+            DistributedEvaluator(sr_model, atype, cell, devices=[DEVICE], skin="wide")
 
 
 class TestSkinIsFittedToMemory:
@@ -366,12 +377,6 @@ class TestSkinIsFittedToMemory:
     the probe does not run.
     """
 
-    @pytest.fixture(scope="class")
-    def model(self):
-        m = build(long_range=False)
-        m.eval()
-        return m
-
     @staticmethod
     def _pin_memory(monkeypatch, peak, free, reserved=0):
         """Fix the three device numbers the fit reads."""
@@ -379,11 +384,11 @@ class TestSkinIsFittedToMemory:
         monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d=None: reserved)
         monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d=None: (free, free))
 
-    def test_the_probe_runs_at_the_floor_then_the_rule_decides(self, system, model):
+    def test_the_probe_runs_at_the_floor_then_the_rule_decides(self, system, sr_model):
         from mace_lr.nvalchemi.evaluator import MIN_AUTO_SKIN
 
         coord, atype, cell, *_ = system
-        ev = DistributedEvaluator(model, atype, cell, devices=[DEVICE] * 2)
+        ev = DistributedEvaluator(sr_model, atype, cell, devices=[DEVICE] * 2)
         assert ev.skin == pytest.approx(MIN_AUTO_SKIN)
         ev(coord)
         # This device has room to spare, so the geometry rule still decides.
@@ -393,12 +398,12 @@ class TestSkinIsFittedToMemory:
         ev(coord)
         assert ev.rebuild_count == rebuilds + 1, "the probe halo must be replaced"
 
-    def test_a_budget_that_does_not_fit_caps_the_halo(self, system, model):
+    def test_a_budget_that_does_not_fit_caps_the_halo(self, system, sr_model):
         from mace_lr.nvalchemi.evaluator import MIN_AUTO_SKIN
 
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=1e-6
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=1e-6
         )
         with pytest.warns(RuntimeWarning, match="does not fit"):
             ev(coord)
@@ -406,7 +411,7 @@ class TestSkinIsFittedToMemory:
         assert ev.skin < default_skin(cell, ev._rcut, 2)
 
     def test_the_fitted_skin_is_the_arithmetic_it_claims(
-        self, system, model, monkeypatch
+        self, system, sr_model, monkeypatch
     ):
         """A budget of twice the probe's footprint buys twice the nodes."""
         from mace_lr.nvalchemi.evaluator import MIN_AUTO_SKIN
@@ -419,7 +424,7 @@ class TestSkinIsFittedToMemory:
         peak, free = 8 * 2**30, 20 * 2**30
         headroom = 0.8
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=headroom
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=headroom
         )
         self._pin_memory(monkeypatch, peak=peak, free=free)
         ev(coord)
@@ -435,42 +440,42 @@ class TestSkinIsFittedToMemory:
         assert got <= ratio + 1e-9
 
     def test_a_tight_budget_binds_before_the_geometry_rule(
-        self, system, model, monkeypatch
+        self, system, sr_model, monkeypatch
     ):
         coord, atype, cell, *_ = system
-        ev = DistributedEvaluator(model, atype, cell, devices=[DEVICE] * 2)
+        ev = DistributedEvaluator(sr_model, atype, cell, devices=[DEVICE] * 2)
         self._pin_memory(monkeypatch, peak=8 * 2**30, free=int(8.5 * 2**30))
         with pytest.warns(RuntimeWarning, match="does not fit"):
             ev(coord)
         assert ev.skin < default_skin(cell, ev._rcut, 2)
 
-    def test_none_skips_the_probe_entirely(self, system, model):
+    def test_none_skips_the_probe_entirely(self, system, sr_model):
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
         )
         assert ev.skin == pytest.approx(default_skin(cell, ev._rcut, 2))
         ev(coord)
         assert ev.bytes_per_node is None
         assert ev.skin == pytest.approx(default_skin(cell, ev._rcut, 2))
 
-    def test_an_explicit_skin_is_never_probed(self, system, model):
+    def test_an_explicit_skin_is_never_probed(self, system, sr_model):
         coord, atype, cell, *_ = system
-        ev = DistributedEvaluator(model, atype, cell, devices=[DEVICE] * 2, skin=2.5)
+        ev = DistributedEvaluator(sr_model, atype, cell, devices=[DEVICE] * 2, skin=2.5)
         assert ev.skin == 2.5
         ev(coord)
         assert ev.skin == 2.5
         assert ev.bytes_per_node is None
 
-    def test_the_probe_changes_no_numbers(self, system, model):
+    def test_the_probe_changes_no_numbers(self, system, sr_model):
         """A halo only has to cover the cutoff; its thickness is a cost knob."""
         coord, atype, cell, *_ = system
         plain = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
         )
         want_e, want_f = plain(coord)
         want_f = want_f.clone()
-        probed = DistributedEvaluator(model, atype, cell, devices=[DEVICE] * 2)
+        probed = DistributedEvaluator(sr_model, atype, cell, devices=[DEVICE] * 2)
         probed(coord)
         energy, forces = probed(coord)
         assert energy == pytest.approx(want_e, abs=1e-9)
@@ -478,12 +483,12 @@ class TestSkinIsFittedToMemory:
             forces.cpu().numpy(), want_f.cpu().numpy(), atol=1e-10
         )
 
-    def test_a_nonsensical_headroom_is_refused(self, system, model):
+    def test_a_nonsensical_headroom_is_refused(self, system, sr_model):
         _coord, atype, cell, *_ = system
         for bad in (0.0, -0.5, 1.5):
             with pytest.raises(ValueError, match="memory_headroom"):
                 DistributedEvaluator(
-                    model, atype, cell, devices=[DEVICE] * 2, memory_headroom=bad
+                    sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=bad
                 )
 
 
@@ -500,12 +505,6 @@ class TestSkinBacksOffWhenMemoryRunsOut:
     Two partitions of one device: on one device there is no halo to give
     back, and an out-of-memory is raised as it is.
     """
-
-    @pytest.fixture(scope="class")
-    def model(self):
-        m = build(long_range=False)
-        m.eval()
-        return m
 
     @staticmethod
     def _fail_n_times(monkeypatch, failures, error=None):
@@ -525,17 +524,17 @@ class TestSkinBacksOffWhenMemoryRunsOut:
         return left
 
     def test_the_halo_shrinks_and_the_step_still_completes(
-        self, system, model, monkeypatch
+        self, system, sr_model, monkeypatch
     ):
         coord, atype, cell, *_ = system
         reference = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
         )
         want_energy, want_forces = reference(coord)
         want_forces = want_forces.clone()
 
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
         )
         before = ev.skin
         self._fail_n_times(monkeypatch, 1)
@@ -548,10 +547,10 @@ class TestSkinBacksOffWhenMemoryRunsOut:
             forces.cpu().numpy(), want_forces.cpu().numpy(), atol=1e-10
         )
 
-    def test_it_keeps_halving_until_it_fits(self, system, model, monkeypatch):
+    def test_it_keeps_halving_until_it_fits(self, system, sr_model, monkeypatch):
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
         )
         before = ev.skin
         self._fail_n_times(monkeypatch, 3)
@@ -560,11 +559,11 @@ class TestSkinBacksOffWhenMemoryRunsOut:
         assert ev.skin == pytest.approx(before / 8)
         assert ev.skin_backoffs == 3
 
-    def test_the_new_ceiling_survives_a_barostat(self, system, model, monkeypatch):
+    def test_the_new_ceiling_survives_a_barostat(self, system, sr_model, monkeypatch):
         """`set_cell` re-runs the geometry rule, which must not climb back."""
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
         )
         self._fail_n_times(monkeypatch, 1)
         with pytest.warns(RuntimeWarning):
@@ -575,10 +574,10 @@ class TestSkinBacksOffWhenMemoryRunsOut:
         assert default_skin(cell * 2.0, ev._rcut, 2) > capped
 
     def test_an_explicit_skin_is_the_callers_and_is_not_touched(
-        self, system, model, monkeypatch
+        self, system, sr_model, monkeypatch
     ):
         coord, atype, cell, *_ = system
-        ev = DistributedEvaluator(model, atype, cell, devices=[DEVICE] * 2, skin=2.5)
+        ev = DistributedEvaluator(sr_model, atype, cell, devices=[DEVICE] * 2, skin=2.5)
         self._fail_n_times(monkeypatch, 1)
         with pytest.raises(torch.cuda.OutOfMemoryError):
             ev(coord)
@@ -586,14 +585,14 @@ class TestSkinBacksOffWhenMemoryRunsOut:
         assert ev.skin_backoffs == 0
 
     def test_the_floor_ends_the_backoff_rather_than_looping(
-        self, system, model, monkeypatch
+        self, system, sr_model, monkeypatch
     ):
         """Below the floor the halo is not what is filling the device."""
         from mace_lr.nvalchemi.evaluator import MIN_AUTO_SKIN
 
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
         )
         self._fail_n_times(monkeypatch, 10**6)
         with (
@@ -603,10 +602,10 @@ class TestSkinBacksOffWhenMemoryRunsOut:
             ev(coord)
         assert ev.skin == pytest.approx(MIN_AUTO_SKIN)
 
-    def test_any_other_failure_is_not_swallowed(self, system, model, monkeypatch):
+    def test_any_other_failure_is_not_swallowed(self, system, sr_model, monkeypatch):
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
         )
         before = ev.skin
         self._fail_n_times(monkeypatch, 1, error=ValueError("not a memory problem"))
@@ -616,12 +615,12 @@ class TestSkinBacksOffWhenMemoryRunsOut:
         assert ev.skin_backoffs == 0
 
     def test_a_plain_runtime_error_about_memory_counts(
-        self, system, model, monkeypatch
+        self, system, sr_model, monkeypatch
     ):
         """warp and the allocator behind the search raise a bare RuntimeError."""
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
-            model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
+            sr_model, atype, cell, devices=[DEVICE] * 2, memory_headroom=None
         )
         self._fail_n_times(
             monkeypatch, 1, error=RuntimeError("Failed to allocate 4 GiB on cuda:0")
@@ -642,16 +641,10 @@ class TestGatherIsOnTheDevice:
     silently restore the sync while every other test still passed.
     """
 
-    @pytest.fixture(scope="class")
-    def model(self):
-        m = build(long_range=True)
-        m.eval()
-        return m
-
-    def test_results_are_tensors_on_the_gather_device(self, system, model):
+    def test_results_are_tensors_on_the_gather_device(self, system, lr_model):
         coord, atype, cell, *_ = system
         out = run_partitioned(
-            model,
+            lr_model,
             coord,
             atype,
             cell,
@@ -677,10 +670,10 @@ class TestGatherIsOnTheDevice:
         assert out["energy"].ndim == 0
         assert out["force"].shape == (len(coord), 3)
 
-    def test_to_numpy_converts_arrays_and_scalars(self, system, model):
+    def test_to_numpy_converts_arrays_and_scalars(self, system, lr_model):
         coord, atype, cell, *_ = system
         out = run_partitioned(
-            model, coord, atype, cell, n_partitions=2, devices=[DEVICE] * 2
+            lr_model, coord, atype, cell, n_partitions=2, devices=[DEVICE] * 2
         )
         host = to_numpy(out)
         assert isinstance(host["force"], np.ndarray)
@@ -688,7 +681,7 @@ class TestGatherIsOnTheDevice:
         assert host["energy"] == pytest.approx(float(out["energy"]))
         np.testing.assert_allclose(host["force"], out["force"].cpu().numpy())
 
-    def test_the_gather_never_calls_numpy_scatter(self, system, model, monkeypatch):
+    def test_the_gather_never_calls_numpy_scatter(self, system, lr_model, monkeypatch):
         """`np.add.at` in the gather is the regression this class exists for."""
         import numpy as real_np
 
@@ -698,7 +691,7 @@ class TestGatherIsOnTheDevice:
         monkeypatch.setattr(real_np.add, "at", refuse)
         coord, atype, cell, *_ = system
         out = run_partitioned(
-            model,
+            lr_model,
             coord,
             atype,
             cell,
@@ -912,20 +905,16 @@ class TestGatheredLongRange:
 
 
 class TestDistributedEvaluator:
-    @pytest.fixture(scope="class")
-    def model(self):
-        return build(long_range=True)
-
     @staticmethod
     def _driver(model, system, **kwargs):
         kwargs.setdefault("devices", [str(DEVICE)])
         kwargs.setdefault("memory_headroom", None)
         return DistributedEvaluator(model, system[1], system[2], **kwargs)
 
-    def test_matches_the_batched_model(self, model, system):
+    def test_matches_the_batched_model(self, lr_model, system):
         coord, atype, cell, *_ = system
-        ref = serial(model, coord, atype, cell, compute_virial=True)
-        driver = self._driver(model, system, compute_virial=True)
+        ref = serial(lr_model, coord, atype, cell, compute_virial=True)
+        driver = self._driver(lr_model, system, compute_virial=True)
         energy, forces = driver(coord)
         assert abs(energy - ref["energy"]) < 1e-8
         assert np.abs(forces.cpu().numpy() - ref["force"]).max() < 1e-8
@@ -935,26 +924,26 @@ class TestDistributedEvaluator:
         assert np.abs(driver.stress - expected).max() < 1e-14
 
     def test_accepts_a_torch_tensor_and_returns_one_on_the_model_device(
-        self, model, system
+        self, lr_model, system
     ):
-        driver = self._driver(model, system)
+        driver = self._driver(lr_model, system)
         _, forces = driver(torch.tensor(system[0], dtype=torch.float64, device=DEVICE))
-        assert forces.device == next(model.parameters()).device
+        assert forces.device == next(lr_model.parameters()).device
         assert forces.dtype == torch.float64 and forces.shape == (driver.n_atoms, 3)
 
-    def test_rejects_bad_input(self, model, system):
-        driver = self._driver(model, system)
+    def test_rejects_bad_input(self, lr_model, system):
+        driver = self._driver(lr_model, system)
         with pytest.raises(ValueError, match="expected positions of shape"):
             driver(system[0][:-1])
         with pytest.raises(ValueError, match="at least one device"):
-            self._driver(model, system, devices=[])
+            self._driver(lr_model, system, devices=[])
         with pytest.raises(ValueError, match="skin must be non-negative"):
-            self._driver(model, system, skin=-1.0)
+            self._driver(lr_model, system, skin=-1.0)
         with pytest.raises(ValueError, match="type map"):
-            DistributedEvaluator(model, system[1] + 5, system[2], devices=[DEVICE])
+            DistributedEvaluator(lr_model, system[1] + 5, system[2], devices=[DEVICE])
 
-    def test_results_and_masses(self, model, system):
-        driver = self._driver(model, system)
+    def test_results_and_masses(self, lr_model, system):
+        driver = self._driver(lr_model, system)
         driver(system[0])
         for key in ("energy_short_range", "energy_long_range", "charge", "dE_dq"):
             assert key in driver.results
@@ -962,11 +951,11 @@ class TestDistributedEvaluator:
         assert masses[:3] == pytest.approx([15.999, 1.008, 1.008], abs=0.01)
         assert driver.virial is None and driver.stress is None
 
-    def test_reused_halo_and_forced_rebuilds_change_nothing(self, model, system):
+    def test_reused_halo_and_forced_rebuilds_change_nothing(self, lr_model, system):
         coord = system[0]
-        cached = self._driver(model, system, devices=[DEVICE] * 2, skin=5.0)
+        cached = self._driver(lr_model, system, devices=[DEVICE] * 2, skin=5.0)
         eager = self._driver(
-            model, system, devices=[DEVICE] * 2, skin=5.0, repartition_every=1
+            lr_model, system, devices=[DEVICE] * 2, skin=5.0, repartition_every=1
         )
         rng = np.random.default_rng(1)
         for _ in range(4):
@@ -978,23 +967,23 @@ class TestDistributedEvaluator:
         assert eager.rebuild_count > cached.rebuild_count
 
     @pytest.mark.parametrize("n", PARTITION_COUNTS)
-    def test_virial_is_partition_count_invariant(self, model, system, n):
+    def test_virial_is_partition_count_invariant(self, lr_model, system, n):
         driver = self._driver(
-            model, system, devices=[str(DEVICE)] * n, compute_virial=True
+            lr_model, system, devices=[str(DEVICE)] * n, compute_virial=True
         )
         driver(system[0])
-        single = self._driver(model, system, compute_virial=True)
+        single = self._driver(lr_model, system, compute_virial=True)
         single(system[0])
         assert np.abs(driver.virial - single.virial).max() < 1e-10
 
-    def test_drives_an_nvalchemiops_integrator(self, model, system):
+    def test_drives_an_nvalchemiops_integrator(self, lr_model, system):
         import warp as wp
         from nvalchemiops.dynamics.integrators import (
             velocity_verlet_position_update,
             velocity_verlet_velocity_finalize,
         )
 
-        driver = self._driver(model, system, devices=[DEVICE] * 2, skin=1.0)
+        driver = self._driver(lr_model, system, devices=[DEVICE] * 2, skin=1.0)
         positions = torch.tensor(
             system[0], dtype=torch.float64, device=DEVICE
         ).contiguous()
@@ -1030,37 +1019,26 @@ class TestDepth:
 
     @pytest.mark.parametrize("head", ["pt_head", "Default"])
     def test_disabled_head_matches_the_batched_model(self, head):
-        from mace.tools import AtomicNumberTable
-
-        from tests.engine_fixture import LONG_RANGE, atoms_of
-        from tests.model_utils import to_batch
+        from tests.engine_fixture import LONG_RANGE
 
         heads = ["pt_head", "Default"]
         model = build(
             heads=heads,
             lr_arguments={**LONG_RANGE, "heads_enabled": {head: False}},
         )
-        coord, atype, cell = frame()
-        atoms = atoms_of(coord, atype, cell)
-        data = to_batch(
-            [atoms],
-            heads=heads,
-            head_names=[head],
-            r_max=RCUT,
-            device=DEVICE,
-            z_table=AtomicNumberTable([1, 8]),
-        )
+        coord, atype, cell = frame_np()
+        data = engine_batch(coord, atype, cell, heads=heads, head_names=[head])
         reference = model(data, compute_force=True, compute_virials=True)
         ev = DistributedEvaluator(
             model,
-            atype[0].cpu().numpy(),
-            cell[0].cpu().numpy(),
+            atype,
+            cell,
             devices=[DEVICE],
             head=head,
             compute_virial=True,
             memory_headroom=None,
         )
-        energy, forces = ev(coord[0])
+        energy, forces = ev(torch.as_tensor(coord, device=DEVICE))
         assert ev.long_range_energy is None
         assert energy == pytest.approx(reference["energy"].item(), abs=1e-9)
         torch.testing.assert_close(forces, reference["forces"], rtol=0, atol=1e-9)
@@ -1091,18 +1069,19 @@ class TestDepth:
             )
             head = "Default"
             reason = "head 'Default' has the long-range term switched off"
-        coord, atype, cell = frame()
+        coord, atype, cell = frame_np()
         with pytest.raises(ValueError, match=reason):
             ev = DistributedEvaluator(
                 model,
-                atype[0].cpu().numpy(),
-                cell[0].cpu().numpy(),
+                atype,
+                cell,
                 devices=[DEVICE],
                 head=head,
                 memory_headroom=None,
                 **option,
             )
-            ev(coord[0])  # Born charges are refused at the first evaluation
+            # Born charges are refused at the first evaluation
+            ev(torch.as_tensor(coord, device=DEVICE))
 
     def test_two_layers_on_one_device_match_the_batched_model(self, system):
         coord, atype, cell, *_ = system
@@ -1231,11 +1210,7 @@ class TestModes:
 
 def slab(n_mol=16, box=14.0, vacuum=20.0):
     """The fixture's molecules as a slab: periodic in xy, open along z."""
-    coord, atype, _ = frame(n_mol=n_mol, box=box)
-    c = coord[0].cpu().numpy().copy()
-    c[:, 2] += vacuum / 2 - c[:, 2].min()
-    height = np.ptp(c[:, 2]) + vacuum
-    return c, atype[0].cpu().numpy(), np.diag([box, box, height])
+    return arrays_of(as_slab(atoms_of(*frame(n_mol=n_mol, box=box)), vacuum))
 
 
 SLAB_PBC = (True, True, False)
@@ -1304,8 +1279,7 @@ class TestMeshAndSharedModel:
         lr = copy.deepcopy(build().lr_arguments)
         lr["reciprocal"]["mesh_dimensions"] = [8, 8, 8]
         model = build(lr_arguments=lr)
-        coord, atype, cell = frame(n_mol=8, box=10.0)
-        c, t, h = coord[0].cpu().numpy(), atype[0].cpu().numpy(), cell[0].cpu().numpy()
+        c, t, h = frame_np(n_mol=8, box=10.0)
         unit = DistributedEvaluator(model, t, h, devices=[DEVICE], memory_headroom=None)
         e1, f1 = unit(c)
         f1 = f1.clone()
@@ -1454,7 +1428,6 @@ class TestSetup:
         import ase.io
 
         from mace_lr.nvalchemi import build_evaluator, read_structure
-        from tests.engine_fixture import atoms_of
 
         coord, atype, cell, *_ = system
         model = build()
@@ -1489,14 +1462,8 @@ CLUSTER_PBC = (False, False, False)
 def cluster(n_mol=12, seed=3):
     """The fixture's molecules as a cluster: no periodic axis, no cell, centred
     on the origin as a cluster file would be."""
-    from tests.engine_fixture import atoms_of
-
-    coord, atype, _ = frame(n_mol=n_mol, box=12.0, seed=seed)
-    atoms = atoms_of(
-        coord, atype, torch.zeros(3, 3, dtype=torch.float64), pbc=CLUSTER_PBC
-    )
-    atoms.positions -= 6.0
-    return atoms, atype[0].cpu().numpy()
+    atoms = as_cluster(atoms_of(*frame(n_mol=n_mol, box=12.0, seed=seed)), centre=True)
+    return atoms, arrays_of(atoms)[1]
 
 
 class TestCluster:

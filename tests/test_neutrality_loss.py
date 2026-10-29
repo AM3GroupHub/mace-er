@@ -16,8 +16,7 @@ import torch
 
 from mace_lr.loss import ChargeShiftLoss, wrap
 from tests.model_utils import DT, make_model, to_batch, water_box
-
-LR = {"reciprocal": {"alpha": 0.5, "method": "reference", "accuracy": 1e-9}}
+from tests.model_utils import REFERENCE_LR as LR
 
 
 def _data(device="cpu"):
@@ -128,10 +127,10 @@ def test_a_few_steps_shrink_the_shift():
 
 @pytest.mark.gpu
 def test_cli_two_stages_with_swa(tmp_path):
-    from tests.test_training_smoke import _eval_rows, _run
+    from tests.training_cli import eval_rows, run_train
 
     work = tmp_path / "work"
-    result = _run(
+    result = run_train(
         work, "--max_num_epochs", "2", "--charge_shift_weight", "10",
         "--swa", "--start_swa", "1", "--swa_charge_shift_weight", "100",
         name="qn",
@@ -140,5 +139,5 @@ def test_cli_two_stages_with_swa(tmp_path):
     assert result.returncode == 0, log[-4000:]
     assert "10.0 * mse(charge_projection_shift)" in log
     assert "100.0 * mse(charge_projection_shift)" in log
-    rows = _eval_rows(work)
+    rows = eval_rows(work)
     assert rows and "rmse_qn" in rows[-1]

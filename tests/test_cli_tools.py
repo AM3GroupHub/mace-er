@@ -15,10 +15,7 @@ import torch
 from mace_lr.cli import diagnose, eval_configs
 from mace_lr.io import data_loader, load_model
 from tests.model_utils import PME_LR, make_model, water_box, water_cluster
-
-WATER20 = os.path.join(
-    os.path.dirname(__file__), "..", "examples", "01-bulk", "water_20frames.xyz"
-)
+from tests.paths import WATER20
 
 
 @pytest.fixture

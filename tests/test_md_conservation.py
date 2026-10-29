@@ -12,8 +12,6 @@ and |drift(0.5 fs)| <= 1 meV/atom/ps. deepmd-lr measured +10.7 / -0.40 /
 
 from __future__ import annotations
 
-import os
-
 import ase.io
 import numpy as np
 import pytest
@@ -23,13 +21,7 @@ from ase.md.verlet import VelocityVerlet
 
 from mace_lr.ase import LongRangeCalculator
 from tests.model_utils import make_model
-
-WATER20 = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "examples",
-    "01-bulk",
-    "water_20frames.xyz",
-)
+from tests.paths import WATER20
 
 
 def _drift(atoms, calc, dt_fs, total_fs):

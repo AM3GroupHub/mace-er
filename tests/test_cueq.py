@@ -17,26 +17,20 @@ import copy
 import numpy as np
 import pytest
 import torch
-from mace.tools import AtomicNumberTable
 
 from mace_lr import cueq
-from tests.engine_fixture import DEVICE, atoms_of, build, frame
-from tests.model_utils import to_batch
+from tests.engine_fixture import DEVICE, atoms_of, build, engine_batch, frame, frame_np
 
 pytestmark = [
     pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA"),
     pytest.mark.skipif(not cueq.available(), reason="cuEquivariance is not installed"),
 ]
 
-Z = AtomicNumberTable([1, 8])
-
 
 def _data(dtype=torch.float64, heads=("Default",), head_names=None):
-    coord, atype, cell = frame(n_mol=16, box=14.0)
-    return to_batch(
-        [atoms_of(coord, atype, cell)], heads=heads, head_names=head_names,
-        r_max=6.0, z_table=Z, device=DEVICE, dtype=dtype,
-    )  # fmt: skip
+    return engine_batch(
+        *frame(n_mol=16, box=14.0), heads=heads, head_names=head_names, dtype=dtype
+    )
 
 
 def _compare(a, b, keys, atol):
@@ -197,8 +191,7 @@ def test_the_md_engine(n, padding, local):
     from mace_lr.nvalchemi import DistributedEvaluator
 
     model = build(layers=2, local=True) if local else build()
-    coord, atype, cell = frame(n_mol=16, box=14.0)
-    c, a, h = (t[0].cpu().numpy() for t in (coord, atype, cell))
+    c, a, h = frame_np(n_mol=16, box=14.0)
     out = {}
     for name, m in (("e3nn", model), ("cueq", cueq.to_cueq(model))):
         ev = DistributedEvaluator(
@@ -215,9 +208,9 @@ def test_the_md_engine(n, padding, local):
 @pytest.mark.parametrize("padding,budget", [("compact", 2), ("masked", 1)])
 def test_the_md_engine_download_budget(padding, budget):
     from mace_lr.nvalchemi import DistributedEvaluator
-    from tests.test_sync import assert_downloads, count_syncs, system
+    from tests.engine_fixture import assert_downloads, count_syncs, sync_system
 
-    x, a, h = system()
+    x, a, h = sync_system()
     ev = DistributedEvaluator(
         cueq.to_cueq(build()), a, h, devices=[DEVICE], memory_headroom=None,
         compute_virial=True, edge_padding=padding,
@@ -231,10 +224,11 @@ def test_training_with_enable_cueq(tmp_path):
     import ase.io
 
     from mace_lr.nvalchemi import build_evaluator
-    from tests.test_training_smoke import WATER20, _eval_rows, _run
+    from tests.paths import WATER20
+    from tests.training_cli import eval_rows, run_train
 
     work = tmp_path / "work"
-    result = _run(
+    result = run_train(
         work, "--max_num_epochs", "1", "--enable_cueq", "True", "--num_interactions", "1",
         name="cq",
     )  # fmt: skip
@@ -257,9 +251,9 @@ def test_training_with_enable_cueq(tmp_path):
     e2, f2 = fast(atoms.get_positions())
     assert e2 == pytest.approx(e1, abs=1e-9)
     torch.testing.assert_close(f2, f1, rtol=0, atol=1e-10)
-    assert _eval_rows(work)
+    assert eval_rows(work)
     # the checkpoint (cuEquivariance layout) restarts with the flag
-    again = _run(
+    again = run_train(
         work, "--max_num_epochs", "2", "--enable_cueq", "True", "--num_interactions", "1",
         "--restart_latest", name="cq",
     )  # fmt: skip

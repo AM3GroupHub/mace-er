@@ -34,8 +34,7 @@ from tests.model_utils import (
     to_batch,
     water_box,
 )
-
-PY = sys.executable
+from tests.paths import PY
 
 
 def _to_numpy(x):

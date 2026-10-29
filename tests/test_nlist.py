@@ -23,7 +23,7 @@ from mace_lr.nvalchemi.nlist import (
     GpuNeighborList,
 )
 from mace_lr.nvalchemi.partition import partition_system
-from tests.engine_fixture import DEVICE, frame
+from tests.engine_fixture import DEVICE, as_slab, atoms_of, frame, frame_np, tensors_of
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the list runs on the GPU"
@@ -141,13 +141,7 @@ class TestMatchesTheOracle:
     def test_slab(self):
         """One open axis: no images along it. The oracle sees the same
         thing through a cell tall enough that no z image is within rcut."""
-        coord, atype, _ = frame(n_mol=16, box=14.0)
-        c = coord.clone()
-        c[0, :, 2] += 10.0 - c[0, :, 2].min()
-        height = float(c[0, :, 2].max() - c[0, :, 2].min()) + 20.0
-        cell = torch.diag(
-            torch.tensor([14.0, 14.0, height], dtype=torch.float64, device=DEVICE)
-        ).unsqueeze(0)
+        c, atype, cell = tensors_of(as_slab(atoms_of(*frame(n_mol=16, box=14.0))))
         lst = searched(c, cell, pbc=(True, True, False))
         assert_matches(lst, c, oracle(c, atype, cell, pbc=(True, True, False)))
         assert_valid_rows(lst)
@@ -177,8 +171,7 @@ class TestMatchesTheOracle:
         of zero: the box the radius was sized for and the box each build sees
         have to be the same box (they once were not, and every neighbour in
         the next cell was lost)."""
-        coord, atype, cell = frame(n_mol=8, box=12.0)
-        c, a, h = (t[0].cpu().numpy() for t in (coord, atype, cell))
+        c, a, h = frame_np(n_mol=8, box=12.0)
         for part in partition_system(c, h, RCUT, n_part, skin=1.0):
             nodes = torch.as_tensor(part.coordinates(c), device=DEVICE).unsqueeze(0)
             ei, mask, vec = dense_edges(nodes, None)
@@ -193,8 +186,7 @@ class TestMatchesTheOracle:
         """A non-periodic box is fixed at the first search. Nodes that drift
         past it are clamped into its edge cells, which only shortens cell
         distances, so even a drift well beyond the margin loses nothing."""
-        coord, atype, cell = frame(n_mol=8, box=12.0)
-        c, a, h = (t[0].cpu().numpy() for t in (coord, atype, cell))
+        c, a, h = frame_np(n_mol=8, box=12.0)
         part = partition_system(c, h, RCUT, 4, skin=1.0)[1]
         nodes = torch.as_tensor(part.coordinates(c), device=DEVICE).unsqueeze(0)
         targets = torch.arange(part.n_owned, dtype=torch.int32, device=DEVICE)

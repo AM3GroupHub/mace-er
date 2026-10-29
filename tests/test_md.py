@@ -81,7 +81,7 @@ from mace_lr.nvalchemi import (
     VelocityVerlet,
 )
 from mace_lr.nvalchemi import optimize as optimize_module
-from tests.engine_fixture import DEVICE, build, frame
+from tests.engine_fixture import DEVICE, as_cluster, as_slab, build, frame_np
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the MD kernels need a CUDA device"
@@ -97,14 +97,9 @@ def model():
 
 
 def make_atoms(model, seed=0, temperature=T0):
-    coord, atype, cell = frame(n_mol=16, box=14.0, seed=seed)
+    coord, atype, cell = frame_np(n_mol=16, box=14.0, seed=seed)
     type_map = list(model.get_type_map())
-    atoms = Atoms(
-        [type_map[t] for t in atype[0].tolist()],
-        positions=coord[0].cpu().numpy(),
-        cell=cell[0].cpu().numpy(),
-        pbc=True,
-    )
+    atoms = Atoms([type_map[t] for t in atype], positions=coord, cell=cell, pbc=True)
     MaxwellBoltzmannDistribution(
         atoms, temperature_K=temperature, rng=np.random.default_rng(seed + 1)
     )
@@ -1829,15 +1824,7 @@ SLAB = (True, True, False)
 def make_slab(model, vacuum=20.0, seed=0):
     """The fixture's molecules as a slab: z opened, with `vacuum` above the
     layer, which is centred."""
-    atoms = make_atoms(model, seed=seed)
-    pos = atoms.get_positions()
-    pos[:, 2] += vacuum / 2 - pos[:, 2].min()
-    cell = atoms.cell.array.copy()
-    cell[2, 2] = np.ptp(pos[:, 2]) + vacuum
-    atoms.set_positions(pos)
-    atoms.set_cell(cell, scale_atoms=False)
-    atoms.pbc = SLAB
-    return atoms
+    return as_slab(make_atoms(model, seed=seed), vacuum)
 
 
 class TestSlabs:
@@ -2145,10 +2132,7 @@ CLUSTER = (False, False, False)
 
 def make_cluster(model, seed=0):
     """The fixture's molecules as a cluster: no periodic axis, no cell."""
-    atoms = make_atoms(model, seed=seed)
-    atoms.set_cell(np.zeros((3, 3)))
-    atoms.pbc = CLUSTER
-    return atoms
+    return as_cluster(make_atoms(model, seed=seed))
 
 
 class TestClusters:

@@ -9,7 +9,7 @@ import torch
 from mace_lr.ase import LongRangeCalculator
 from mace_lr.model.hessian import hessian_matrix, hessian_rows, lr_hessians
 from tests.model_utils import (
-    REFERENCE_LR,
+    lr_args,
     make_model,
     make_short_range_model,
     rocksalt,
@@ -22,14 +22,16 @@ from tests.model_utils import (
 CHARGE_NET = {"type": "mlp", "neuron": [16], "charge_scale": 0.5}
 
 
-def lr(method="reference", **extra):
-    rec = {"alpha": 0.5, "method": method}
+def lr(method="reference"):
     if method == "pme":
-        rec.update(mesh_dimensions=[10, 10, 10], spline_order=4)
-    else:
-        rec.update(dict(REFERENCE_LR["reciprocal"]))
-        rec["method"] = method
-    return {"charge_net": dict(CHARGE_NET), "reciprocal": rec, **extra}
+        return lr_args(
+            dict(CHARGE_NET),
+            accuracy=None,
+            method="pme",
+            mesh_dimensions=[10, 10, 10],
+            spline_order=4,
+        )
+    return lr_args(dict(CHARGE_NET), method=method)
 
 
 def fd_hessian(model, data, h=1e-4):

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 
 import numpy as np
 import pytest
@@ -31,8 +30,7 @@ from tests.model_utils import (
     to_batch,
     water_box,
 )
-
-PY = sys.executable
+from tests.paths import PY
 
 
 def _graph_sums(x, batch, num_graphs):

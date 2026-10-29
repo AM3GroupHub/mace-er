@@ -18,7 +18,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.units import kB
 
 from mace_lr.nvalchemi import DistributedEvaluator, Thermo
-from tests.engine_fixture import DEVICE, build, frame
+from tests.engine_fixture import DEVICE, build, frame_np
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the model runs on GPU"
@@ -27,15 +27,15 @@ pytestmark = pytest.mark.skipif(
 
 def setup(n_mol=8, devices=None, **kwargs):
     model = build()
-    coord, atype, cell = frame(n_mol=n_mol)
+    coord, atype, cell = frame_np(n_mol=n_mol)
     ev = DistributedEvaluator(
         model,
-        atype[0].cpu().numpy(),
-        cell[0].cpu().numpy(),
+        atype,
+        cell,
         devices=[DEVICE] if devices is None else devices,
         **kwargs,
     )
-    return ev, coord[0].cpu().numpy()
+    return ev, coord
 
 
 def make_thermo(ev, positions, temperature=300.0):

@@ -128,6 +128,22 @@ class TestPartitioner:
         assert ev.devices == [f"cuda:{torch.cuda.current_device()}"]
         ev(coord)
 
+    def test_a_bare_cuda_device_works_in_the_driver(self, system):
+        """The driver normalises devices as the evaluator does: a bare
+        ``"cuda"`` is the current device, for the search and the replicas."""
+        from mace_lr.nvalchemi.driver import device_replicas
+
+        coord, atype, cell, *_ = system
+        model = build()
+        indexed = to_numpy(run_partitioned(model, coord, atype, cell, devices=[DEVICE]))
+        bare = to_numpy(run_partitioned(model, coord, atype, cell, devices=["cuda"]))
+        assert bare["energy"] == pytest.approx(indexed["energy"], abs=1e-10)
+        engine = EngineModel(model)
+        assert list(device_replicas(engine, ["cuda"]).values()) == [engine]
+        part = whole_system(len(coord), True, cell)
+        graph, _types, _coord = partition_graph(part, coord, atype, RCUT, "cuda")
+        assert graph.edge_index.shape[1] > 0
+
     def test_owned_sets_tile_the_system(self, system):
         """Every atom owned exactly once -- no gaps, no duplicates."""
         coord, _, cell, *_ = system

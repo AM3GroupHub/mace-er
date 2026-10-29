@@ -125,6 +125,14 @@ def _check_options(model: EngineModel, edge_padding: str, response_mode: str) ->
         )
 
 
+def _indexed_device(device) -> str:
+    """``"cuda"`` -> ``"cuda:<current>"``; anything else unchanged."""
+    d = torch.device(device)
+    if d.type == "cuda" and d.index is None:
+        d = torch.device("cuda", torch.cuda.current_device())
+    return str(d)
+
+
 def _current_device(device) -> contextlib.AbstractContextManager:
     """Make ``device`` the CUDA current device for the block (cheap, thread-local)."""
     device = torch.device(device)
@@ -137,7 +145,7 @@ def device_replicas(model: EngineModel, devices) -> dict:
     """One model per distinct device; the one already there is used as is."""
     home = next(model.parameters()).device
     replicas = {}
-    for device in {torch.device(d) for d in devices}:
+    for device in {torch.device(_indexed_device(d)) for d in devices}:
         if device == home:
             replicas[device] = model
             continue
@@ -169,6 +177,7 @@ def partition_graph(
     (the recompute pass). Returns ``(graph, node_type_flat, node_coord)``,
     ``node_coord`` being the unstrained leaf.
     """
+    device = _indexed_device(device)
     v = part.views(device, dtype)
     c = _as_tensor(coord, device, dtype)
     if part.is_whole_system:
@@ -462,6 +471,7 @@ def _prepared(
     model.check_supported(max(len(parts), 2) if halo else 1, compute_born)
     if devices is None:
         devices = [next(model.parameters()).device] * len(parts)
+    devices = [_indexed_device(d) for d in devices]
     if len(devices) != len(parts):
         raise ValueError(
             f"{len(devices)} devices for {len(parts)} partitions; pass one device "

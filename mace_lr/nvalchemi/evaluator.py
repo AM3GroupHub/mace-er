@@ -54,6 +54,7 @@ from mace_lr.nvalchemi.born import (
 )
 from mace_lr.nvalchemi.driver import (
     _check_options,
+    _indexed_device,
     _to_host,
     device_replicas,
     evaluate_partitioned,
@@ -175,14 +176,6 @@ def _checked_pbc(pbc: Any) -> tuple[bool, bool, bool]:
             "periodic axis)."
         )
     return flags
-
-
-def _indexed_device(device) -> str:
-    """``"cuda"`` -> ``"cuda:<current>"``; anything else unchanged."""
-    d = torch.device(device)
-    if d.type == "cuda" and d.index is None:
-        d = torch.device("cuda", torch.cuda.current_device())
-    return str(d)
 
 
 class DistributedEvaluator:

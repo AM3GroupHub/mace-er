@@ -1115,6 +1115,20 @@ class TestDepth:
                 devices=[DEVICE] * 2,
             )  # fmt: skip
 
+    def test_one_partition_is_the_whole_system_for_a_deep_model(self, system):
+        """One partition is the whole system, as the evaluator runs it on one
+        device: no halo, so a model that sees further than one r_max gets
+        every edge. A halo partition, even alone, is refused for it."""
+        coord, atype, cell, *_ = system
+        model = build(layers=2)
+        ref = serial(model, coord, atype, cell)
+        out = to_numpy(run_partitioned(model, coord, atype, cell, n_partitions=1))
+        assert float(out["energy"]) == pytest.approx(ref["energy"], abs=1e-8)
+        np.testing.assert_allclose(out["force"], ref["force"], atol=1e-8)
+        halo = partition_system(coord, cell, RCUT, 1)
+        with pytest.raises(ValueError, match="one-hop"):
+            run_partitioned(model, coord, atype, cell, partitions=halo)
+
     def test_born_needs_one_hop(self, system):
         _coord, atype, cell, *_ = system
         with pytest.raises(ValueError, match="one r_max"):

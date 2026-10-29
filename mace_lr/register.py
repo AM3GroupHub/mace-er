@@ -25,6 +25,8 @@ change instead.
 from __future__ import annotations
 
 import argparse
+import ast
+import importlib
 import json
 import logging
 import os
@@ -34,7 +36,17 @@ from typing import Any
 import mace.tools.model_script_utils as model_script_utils
 import mace.tools.scripts_utils as scripts_utils
 import torch
+import yaml
 from e3nn import o3
+from mace import modules
+from mace.modules.blocks import EquivariantProductBasisBlock
+
+from mace_lr.argcheck import LongRangeSettings
+from mace_lr.cueq import to_cueq
+from mace_lr.loss import wrap
+from mace_lr.metrics import LongRangeMACELoss
+from mace_lr.model import MACELR, LocalResidualInteractionBlock
+from mace_lr.model.locality import block_flag
 
 SUPPORTED_MODEL_ALIASES = ("MACELES", "FoundationMACELES")
 _ORIGINALS: dict[str, Any] = {}
@@ -82,9 +94,9 @@ def extract_config_mace_model(model: torch.nn.Module) -> dict[str, Any]:
         # constructor never reads MLP_irreps or gate. mace-torch 0.3.15 stores
         # the int 1 here, and remove_pt_head then crashes on
         # ``model_config["MLP_irreps"].count((0, 1))`` for every one-layer
-        # multi-head model (0.3.16 stores a real Irreps). The scalar count is
-        # the per-head width remove_pt_head uses to re-slice ``linear_1`` of
-        # the only MLP a one-layer MACELR can have: an ``mlp`` charge head.
+        # multi-head model. The scalar count is the per-head width
+        # remove_pt_head uses to re-slice ``linear_1`` of the only MLP a
+        # one-layer MACELR can have: an ``mlp`` charge head.
         mlp_irreps = o3.Irreps(f"{_charge_mlp_width(model) or 1}x0e")
         gate = None
     try:
@@ -152,8 +164,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> dict[str, Any]:
 
 def _charge_mlp_width(model: torch.nn.Module) -> int | None:
     """Per-head hidden width of an ``mlp`` charge head, or None (``copy_readouts``)."""
-    settings = getattr(model, "lr_settings", None)
-    if settings is None or settings.charge_net.type != "mlp":
+    settings = model.lr_settings
+    if settings.charge_net.type != "mlp":
         return None
     return int(settings.charge_net.neuron[-1])
 
@@ -173,12 +185,6 @@ def _build_model(args, model_config, model_config_foundation, heads):
         return _ORIGINALS["_build_model"](
             args, model_config, model_config_foundation, heads
         )
-    import ast  # noqa: PLC0415
-
-    from mace import modules  # noqa: PLC0415
-
-    from mace_lr.model import MACELR  # noqa: PLC0415
-
     if isinstance(lr_args, str):
         lr_args = read_lr_arguments(lr_args)
     sr_shift = (lr_args or {}).get("sr_shift", "mean")
@@ -187,8 +193,6 @@ def _build_model(args, model_config, model_config_foundation, heads):
         config = dict(model_config_foundation)
         foundation_lr = config.pop("lr_arguments", None)  # a MACELR foundation (graft)
         if foundation_lr is not None:
-            from mace_lr.argcheck import LongRangeSettings  # noqa: PLC0415
-
             r_max = float(config["r_max"])
             new_alpha = LongRangeSettings.from_dict(lr_args, r_max=r_max).alpha
             old_alpha = LongRangeSettings.from_dict(foundation_lr, r_max=r_max).alpha
@@ -327,10 +331,6 @@ def _register_interaction_class() -> None:
     ``mace.modules.interaction_classes``; :func:`extend_arg_parser` adds the
     name to the argparse choices.
     """
-    from mace import modules  # noqa: PLC0415
-
-    from mace_lr.model.local_block import LocalResidualInteractionBlock  # noqa: PLC0415
-
     modules.interaction_classes.setdefault(
         "LocalResidualInteractionBlock", LocalResidualInteractionBlock
     )
@@ -346,10 +346,6 @@ def _install_sync_free_product() -> None:
     one (and 0 for the agnostic product's all-ones column). The e3nn path is
     unchanged.
     """
-    from mace.modules.blocks import EquivariantProductBasisBlock  # noqa: PLC0415
-
-    if getattr(EquivariantProductBasisBlock.forward, "_mace_lr", False):
-        return
     original = EquivariantProductBasisBlock.forward
 
     def forward(self, node_feats, sc, node_attrs):
@@ -372,8 +368,6 @@ def _install_sync_free_product() -> None:
             return self.linear(node_feats) + sc
         return self.linear(node_feats)
 
-    forward._mace_lr = True  # noqa: SLF001
-    _ORIGINALS["EquivariantProductBasisBlock.forward"] = original
     EquivariantProductBasisBlock.forward = forward
 
 
@@ -462,6 +456,17 @@ def remove_pt_head(model: torch.nn.Module, head_to_keep: str | None = None):
     return reduced
 
 
+def _rebind(module) -> None:
+    """Point the names ``module`` imported from MACE with ``from ... import`` at the wrappers."""
+    for name, wrapper in (
+        ("extract_config_mace_model", extract_config_mace_model),
+        ("get_params_options", get_params_options),
+        ("remove_pt_head", remove_pt_head),
+    ):
+        if hasattr(module, name):
+            setattr(module, name, wrapper)
+
+
 #: Modules that bind ``extract_config_mace_model`` by ``from ... import`` (mace 0.3.15).
 CLI_BINDING_MODULES = (
     "mace.cli.run_train",
@@ -478,23 +483,12 @@ def install_cli() -> None:
     install_core()
     if _ORIGINALS.get("cli_installed"):
         return
-    import importlib  # noqa: PLC0415
-
-    from mace_lr.metrics import LongRangeMACELoss  # noqa: PLC0415
-
     # `mace.tools` re-exports its `train` function, which shadows the submodule
     # under attribute access; go through the module registry instead.
     train_module = importlib.import_module("mace.tools.train")
 
     for name in CLI_BINDING_MODULES:
-        module = importlib.import_module(name)
-        if hasattr(module, "extract_config_mace_model"):
-            module.extract_config_mace_model = extract_config_mace_model
-        if hasattr(module, "get_params_options"):
-            module.get_params_options = get_params_options
-        if hasattr(module, "remove_pt_head"):
-            module.remove_pt_head = remove_pt_head
-    _ORIGINALS["MACELoss"] = train_module.MACELoss
+        _rebind(importlib.import_module(name))
     train_module.MACELoss = LongRangeMACELoss
 
     # The neutrality penalty wraps the loss MACE builds, in both stages.
@@ -518,16 +512,12 @@ def _configure_model(args, *rest, **kwargs):
     """
     model, output_args = _ORIGINALS["configure_model"](args, *rest, **kwargs)
     if getattr(args, "mace_lr_cueq", False):
-        from mace_lr.cueq import to_cueq  # noqa: PLC0415
-
         logging.info("Converting MACELR to cuEquivariance for training")
         model = to_cueq(model, device=args.device)
     return model, output_args
 
 
 def _get_loss_fn(args, *rest, **kwargs):
-    from mace_lr.loss import wrap  # noqa: PLC0415
-
     loss_fn = _ORIGINALS["get_loss_fn"](args, *rest, **kwargs)
     return wrap(
         loss_fn,
@@ -537,8 +527,6 @@ def _get_loss_fn(args, *rest, **kwargs):
 
 
 def _get_swa(args, *rest, **kwargs):
-    from mace_lr.loss import wrap  # noqa: PLC0415
-
     swa, swas = _ORIGINALS["get_swa"](args, *rest, **kwargs)
     if swa is not None:
         weight = getattr(args, "swa_charge_shift_weight", None)
@@ -561,8 +549,6 @@ def read_lr_arguments(spec: str | dict[str, Any] | None) -> dict[str, Any] | Non
         with open(text) as fh:
             body = fh.read()
         if text.endswith((".yaml", ".yml")):
-            import yaml  # noqa: PLC0415
-
             return yaml.safe_load(body) or {}
         return json.loads(body)
     if text.startswith("{"):
@@ -574,7 +560,7 @@ def read_lr_arguments(spec: str | dict[str, Any] | None) -> dict[str, Any] | Non
 
 def _has_local_block(model) -> bool:
     return any(
-        getattr(type(block), "strictly_local", False)
+        block_flag(block, "strictly_local")
         for block in getattr(model, "interactions", [])
     )
 

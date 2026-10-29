@@ -17,7 +17,6 @@ import ase.io
 import numpy as np
 from mace.tools import torch_tools
 
-import mace_lr  # noqa: F401
 from mace_lr.io import data_loader, load_model
 from mace_lr.model import MACELR
 from mace_lr.register import read_lr_arguments

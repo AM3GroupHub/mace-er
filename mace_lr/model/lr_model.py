@@ -50,8 +50,9 @@ from mace_lr.fitting.charge import (
     filter_charges,
     projection_shift,
 )
+from mace_lr.lr.system import system_long_range_energy
 from mace_lr.lr.term import BATCH_SETTINGS, METHOD_SETTINGS, SUM_SETTINGS
-from mace_lr.model.graph import graph_e0, short_range_block
+from mace_lr.model.graph import forward_graph, graph_e0, short_range_block
 from mace_lr.model.hessian import lr_hessians
 
 #: Runtime-swappable reciprocal settings (the term holds no parameters):
@@ -346,8 +347,7 @@ class MACELR(ScaleShiftMACE):
         is per system and belongs to the caller), plus the pieces. Nothing is
         batched, reduced or differentiated here.
         """
-        from mace_lr.model.graph import forward_graph  # noqa: PLC0415
-
+        # mace_lr.model.graph's function; this method adds the raw charges.
         out = forward_graph(self, node_attrs, edge_index, vectors, head)
         n = node_attrs.shape[0]
         out["charges_raw"] = self.raw_charges(
@@ -415,8 +415,6 @@ class MACELR(ScaleShiftMACE):
         mesh, never coarser than ``1/(2 alpha)``. ``settings`` overrides the
         model's ``reciprocal`` block (alpha may not change).
         """
-        from mace_lr.lr.system import system_long_range_energy  # noqa: PLC0415
-
         block = self._runtime_reciprocal(settings or {})
         return system_long_range_energy(
             block, cell, pbc, default_kernel_dtype=next(self.parameters()).dtype

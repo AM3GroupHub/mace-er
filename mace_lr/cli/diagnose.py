@@ -24,7 +24,6 @@ import ase.io
 import torch
 from mace.tools import torch_tools
 
-import mace_lr  # noqa: F401
 from mace_lr.fitting.charge import unflip_sign_for_reporting
 from mace_lr.io import data_loader, load_model
 from mace_lr.model import MACELR

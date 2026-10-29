@@ -471,9 +471,6 @@ class DistributedEvaluator:
             # The cell is validated here and in `set_cell`, on the host; the
             # term's own per-call check would read the device every step.
             self.long_range_energy.check_cell = False
-        det = np.linalg.det(self.cell)
-        if not self.isolated and (not np.isfinite(det) or abs(det) <= 0):
-            raise ValueError("the cell is degenerate (zero volume)")
         self.model = model
         # A bare "cuda" means the current device; spelled out here so the
         # list, the partition views and the model agree on one device object.
@@ -490,11 +487,7 @@ class DistributedEvaluator:
         self._open_axes = (
             [] if self.isolated else [k for k in range(3) if not self.pbc[k]]
         )
-        if self._whole_system and not self.isolated and np.linalg.det(self.cell) <= 0.0:
-            raise ValueError(
-                "the cell is left-handed or degenerate (det <= 0); nvalchemiops' "
-                "cell list refuses it. Swap two lattice vectors."
-            )
+        self._check_cell(self.cell)
         if self.isolated and len(self.devices) > 1:
             raise ValueError(
                 "a cluster (pbc all False) runs on one device: its long-range "
@@ -758,6 +751,21 @@ class DistributedEvaluator:
             return np.eye(3)
         return np.linalg.inv(self.cell)
 
+    def _check_cell(self, cell: np.ndarray) -> None:
+        """Refuse a cell the engine cannot use, before anything stores it: a
+        degenerate one, and on one device a left-handed one (nvalchemiops'
+        cell list refuses it). A cluster's cell is never read."""
+        if self.isolated:
+            return
+        det = np.linalg.det(cell)
+        if not np.isfinite(det) or abs(det) <= 0:
+            raise ValueError("the cell is degenerate (zero volume)")
+        if self._whole_system and det <= 0.0:
+            raise ValueError(
+                "the cell is left-handed or degenerate (det <= 0); nvalchemiops' "
+                "cell list refuses it. Swap two lattice vectors."
+            )
+
     def set_cell(self, cell: Any) -> None:
         """Replace the cell, keeping the partitioning while it still holds.
 
@@ -773,9 +781,9 @@ class DistributedEvaluator:
         built with. An explicitly chosen skin is the caller's and is left
         alone.
         """
-        self.cell = np.asarray(cell, dtype=np.float64).reshape(3, 3)
-        if not self.isolated and abs(np.linalg.det(self.cell)) <= 0:
-            raise ValueError("the cell is degenerate (zero volume)")
+        cell = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+        self._check_cell(cell)
+        self.cell = cell
         self._upload_cell()
         self.cell_version += 1
         if self.long_range_energy is not None:

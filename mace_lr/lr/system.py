@@ -21,6 +21,11 @@ settings onto this class for a given system: ``alpha``, method and spline
 order stay the model's; the system's ``pbc`` picks 3D or slab; the cell sets
 the mesh (:func:`system_mesh`, never coarser than ``1/(2 alpha)``).
 ``method: reference`` maps to ``ewald`` (the same explicit sum on the GPU).
+
+A system with no periodic axis (a molecule, a cluster, a droplet) gets
+:class:`SystemIsolatedEnergy` instead (:func:`system_long_range_energy`
+picks): the direct erf sum over every pair on the chunked kernel of
+:mod:`mace_lr.lr.isolated`, same interface, no mesh, no cell.
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ from nvalchemiops.torch.interactions.electrostatics.slab import (
 )
 
 from mace_lr.lr.cell import inverse_3x3
+from mace_lr.lr.isolated import DEFAULT_CHUNK, isolated_erf_energy_chunked
 from mace_lr.lr.term import (
     DEFAULT_ACCURACY,
     DEFAULT_ALPHA,
@@ -54,7 +60,14 @@ from mace_lr.lr.term import (
 )
 from mace_lr.units import COULOMB_CONSTANT_EV_A
 
-__all__ = ["SystemLongRangeEnergy", "system_mesh", "system_reciprocal", "METHODS"]
+__all__ = [
+    "METHODS",
+    "SystemIsolatedEnergy",
+    "SystemLongRangeEnergy",
+    "system_long_range_energy",
+    "system_mesh",
+    "system_reciprocal",
+]
 
 
 def _check_inputs(coord: torch.Tensor, charge: torch.Tensor) -> None:
@@ -399,6 +412,153 @@ class SystemLongRangeEnergy(torch.nn.Module):
         return energy.reshape(nf, nloc, 1)
 
 
+_KERNEL_DTYPES = {"float32": torch.float32, "float64": torch.float64}
+
+
+def _as_dtype(value: Any) -> torch.dtype | None:
+    if value is None or isinstance(value, torch.dtype):
+        return value
+    name = str(value).removeprefix("torch.")
+    if name not in _KERNEL_DTYPES:
+        raise ValueError(
+            f"kernel_dtype must be one of {sorted(_KERNEL_DTYPES)} or None, got {value!r}"
+        )
+    return _KERNEL_DTYPES[name]
+
+
+def _dtype_name(dtype: torch.dtype | None) -> str | None:
+    return None if dtype is None else str(dtype).removeprefix("torch.")
+
+
+class SystemIsolatedEnergy(torch.nn.Module):
+    r"""The long-range term of a system with no periodic axis: the direct sum.
+
+    The same quantity as :class:`~mace_lr.lr.term.IsolatedLongRangeEnergy`,
+    which the periodic sum converges onto as 1/L^3 (no self term, no
+    background, no cutoff), on the chunked kernel of
+    :mod:`mace_lr.lr.isolated`: a droplet of tens of thousands of atoms
+    evaluates in O(chunk N) memory, and a step reads nothing back. Same
+    interface as :class:`SystemLongRangeEnergy`; ``box`` is accepted and
+    ignored, since a cluster's box is only the neighbour list's.
+
+    Parameters
+    ----------
+    alpha
+        The model's Ewald splitting parameter, in inverse angstrom.
+    kernel_dtype
+        The dtype the all-pairs kernel runs in: ``None`` for the inputs' own
+        (the engine hands the term float64), or a dtype or its name
+        (``"float32"``); the inputs are cast in and the energies back out.
+        The engine's default is the model's dtype, so a float32 model pays
+        float32 for the pair sum (8 + 37 ms per step at 27,000 atoms on a
+        GB10, against 0.4 s in float64); ``long_range={"isolated_dtype":
+        "float64"}`` asks for the precise sum.
+    chunk
+        Rows per block of the kernel.
+    """
+
+    #: No periodic images: the box is the neighbour list's, not this term's.
+    needs_cell = False
+
+    def __init__(
+        self,
+        alpha: float = DEFAULT_ALPHA,
+        method: str = "isolated",
+        pbc: tuple[bool, bool, bool] | list[bool] | None = None,
+        kernel_dtype: Any = None,
+        chunk: int = DEFAULT_CHUNK,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__()
+        if kwargs:
+            raise TypeError(
+                f"unexpected isolated-term parameters: {sorted(kwargs)}. Supported: "
+                "alpha, method, pbc, kernel_dtype, chunk. Meshes, k-vector cutoffs "
+                "and the slab correction describe a sum over periodic images, "
+                "which an isolated system has none of."
+            )
+        if method != "isolated":
+            raise ValueError(
+                f"SystemIsolatedEnergy is method 'isolated', got {method!r}"
+            )
+        if pbc is not None and any(bool(p) for p in pbc):
+            raise ValueError(
+                f"the isolated sum is for a system with no periodic axis, got pbc={list(pbc)}"
+            )
+        if not float(alpha) > 0.0:
+            raise ValueError(f"alpha must be positive, got {alpha}")
+        if int(chunk) < 1:
+            raise ValueError(f"chunk must be >= 1, got {chunk}")
+        self.alpha = float(alpha)
+        self.method = "isolated"
+        self.pbc = (False, False, False)
+        self.slab_correction = False
+        self.mesh_spacing = None
+        self.mesh_dimensions = None
+        self.spline_order = None
+        self.k_cutoff = None
+        #: Interface parity with the periodic term; there is no cell to check.
+        self.check_cell = True
+        self.kernel_dtype = _as_dtype(kernel_dtype)
+        self.chunk = int(chunk)
+
+    def extra_repr(self) -> str:
+        return (
+            f"method='isolated', alpha={self.alpha}, "
+            f"kernel_dtype={_dtype_name(self.kernel_dtype)}, chunk={self.chunk}"
+        )
+
+    def serialize(self) -> dict[str, Any]:
+        return {
+            "alpha": self.alpha,
+            "method": self.method,
+            "pbc": list(self.pbc),
+            "kernel_dtype": _dtype_name(self.kernel_dtype),
+            "chunk": self.chunk,
+        }
+
+    @classmethod
+    def deserialize(cls, data: dict[str, Any]) -> SystemIsolatedEnergy:
+        return cls(**data)
+
+    def set_k_vectors(self, cell: torch.Tensor | None) -> None:
+        """Nothing to fix: the direct sum has no reciprocal vectors."""
+        return None
+
+    def forward(
+        self,
+        coord: torch.Tensor,
+        charge: torch.Tensor,
+        box: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Per-atom isolated electrostatic energy in eV, ``(nf, nloc, 1)``.
+
+        ``coord`` ``(nf, nloc, 3)`` in angstrom, ``charge`` ``(nf, nloc)`` in
+        e; each frame is its own cluster. ``box`` is ignored. ``mask`` zeroes
+        the charge of padding atoms, which removes them exactly.
+        """
+        del box
+        _check_inputs(coord, charge)
+        nf, nloc = coord.shape[0], coord.shape[1]
+        positions = coord.reshape(nf * nloc, 3)
+        charges = charge.reshape(nf * nloc)
+        if mask is not None:
+            charges = charges * mask.reshape(nf * nloc).to(charges.dtype)
+        batch = torch.repeat_interleave(
+            torch.arange(nf, dtype=torch.long, device=coord.device), nloc
+        )
+        dtype = coord.dtype if self.kernel_dtype is None else self.kernel_dtype
+        energy = isolated_erf_energy_chunked(
+            positions.to(dtype),
+            charges.to(dtype),
+            self.alpha,
+            batch=batch,
+            chunk=self.chunk,
+        )
+        return (energy.to(coord.dtype) * COULOMB_CONSTANT_EV_A).reshape(nf, nloc, 1)
+
+
 def system_mesh(settings: dict[str, Any], cell: Any) -> tuple[int, int, int]:
     """The PME mesh a cell needs: at least ``ceil(2 alpha L)`` points along
     each cell vector, and never fewer than ``settings`` asks for.
@@ -437,12 +597,40 @@ def system_reciprocal(settings: dict[str, Any], cell: Any, pbc: Any) -> dict[str
 
     ``method: reference`` maps to ``ewald``; training-only keys are dropped
     (:func:`normalise_settings`).
+
+    No periodic axis is a cluster: the result names ``method: isolated`` with
+    the model's ``alpha`` (and ``kernel_dtype`` from a runtime
+    ``isolated_dtype``), for :class:`SystemIsolatedEnergy`; a model whose own
+    method is ``isolated`` runs on clusters only. One periodic axis (a wire)
+    is refused, as is ``isolated_dtype`` on a periodic system.
     """
-    settings = normalise_settings(settings)
+    raw = dict(settings)
+    kernel_dtype = raw.pop("isolated_dtype", None)
+    settings = normalise_settings(raw)
     method = settings.get("method", "pme")
+    periodic = [bool(p) for p in np.broadcast_to(np.asarray(pbc, dtype=bool), (3,))]
+    if not any(periodic) or method == "isolated":
+        if any(periodic):
+            raise ValueError(
+                f"method 'isolated' sums no periodic images, but pbc={periodic} "
+                "marks a periodic axis; a model trained with method 'isolated' "
+                "runs on clusters (pbc all False)."
+            )
+        out: dict[str, Any] = {
+            "method": "isolated",
+            "alpha": float(settings.get("alpha", DEFAULT_ALPHA)),
+            "pbc": [False, False, False],
+        }
+        if kernel_dtype is not None:
+            out["kernel_dtype"] = kernel_dtype
+        return out
+    if kernel_dtype is not None:
+        raise ValueError(
+            "isolated_dtype sets the dtype of the isolated sum, which a periodic "
+            f"system (pbc={periodic}) does not take"
+        )
     if method not in METHODS:
         return dict(settings)
-    periodic = [bool(p) for p in np.broadcast_to(np.asarray(pbc, dtype=bool), (3,))]
     out = dict(settings)
     if all(periodic):
         out.update(slab_correction=False, pbc=[True, True, True])
@@ -450,14 +638,35 @@ def system_reciprocal(settings: dict[str, Any], cell: Any, pbc: Any) -> dict[str
         out.update(slab_correction=True, pbc=periodic)
     else:
         raise ValueError(
-            f"pbc={periodic} leaves {3 - sum(periodic)} axes open. The periodic "
-            "sum covers a bulk cell and a slab (one open axis); a molecule or a "
-            "wire runs through the ASE calculator (mace_lr.ase.LongRangeCalculator)."
+            f"pbc={periodic} leaves two axes open: a wire (one periodic axis) is "
+            "not supported. The engine sums a bulk cell, a slab (one open axis) "
+            "and a cluster (no periodic axis)."
         )
     if method == "pme":
         out["mesh_dimensions"] = list(system_mesh(settings, cell))
         out["mesh_spacing"] = None
     return out
+
+
+def system_long_range_energy(
+    settings: dict[str, Any],
+    cell: Any,
+    pbc: Any,
+    default_kernel_dtype: Any = None,
+) -> SystemLongRangeEnergy | SystemIsolatedEnergy:
+    """The engine's long-range term for one system, from a model's settings.
+
+    :class:`SystemIsolatedEnergy` for a system with no periodic axis (its
+    kernel in ``default_kernel_dtype`` unless the settings carry
+    ``isolated_dtype``), :class:`SystemLongRangeEnergy` otherwise; the
+    settings go through :func:`system_reciprocal`.
+    """
+    out = system_reciprocal(settings, cell, pbc)
+    if out.get("method") == "isolated":
+        if default_kernel_dtype is not None:
+            out.setdefault("kernel_dtype", default_kernel_dtype)
+        return SystemIsolatedEnergy(**out)
+    return SystemLongRangeEnergy(**out)
 
 
 #: Keys of a MACELR ``reciprocal`` block that describe how the training term
@@ -467,12 +676,14 @@ _TRAINING_ONLY = (
     "slab_open_axis_length",
     "max_isolated_atoms",
     "mesh_follow_cell",
+    "isolated_kernel",
 )
 
 
 def normalise_settings(settings: dict[str, Any]) -> dict[str, Any]:
     """A MACELR model's resolved ``reciprocal`` dict, as this class takes it."""
     out = {k: v for k, v in dict(settings).items() if k not in _TRAINING_ONLY}
+    out.pop("isolated_dtype", None)
     if out.get("method", "pme") == "reference":
         out["method"] = "ewald"
     if out.get("method", "pme") == "pme":

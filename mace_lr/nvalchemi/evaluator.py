@@ -159,14 +159,20 @@ _VIRIAL_UNDER_FIELD = (
 )
 
 
+_VIRIAL_ISOLATED = (
+    "compute_virial needs a cell to strain, and a cluster (pbc all False) has "
+    "none: its box is only the neighbour list's. Run it in NVE or NVT."
+)
+
+
 def _checked_pbc(pbc: Any) -> tuple[bool, bool, bool]:
-    """A bulk cell or a slab: the two boundaries partitioned MD handles."""
+    """A bulk cell, a slab or a cluster: the boundaries the engine handles."""
     flags = tuple(bool(p) for p in np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)))
-    if sum(flags) < 2:
+    if sum(flags) == 1:
         raise ValueError(
-            f"pbc={list(flags)}: partitioned MD handles a bulk cell and a slab "
-            "(one open axis). Molecules, clusters and wires run through the "
-            "ASE calculator, mace_lr.ase.LongRangeCalculator."
+            f"pbc={list(flags)}: one periodic axis (a wire) is not supported. The "
+            "engine handles a bulk cell, a slab (one open axis) and a cluster (no "
+            "periodic axis)."
         )
     return flags
 
@@ -207,7 +213,13 @@ class DistributedEvaluator:
         this evaluator's own, :attr:`long_range_energy`
         (:meth:`~mace_lr.model.MACELR.long_range_energy_for`).
         A slab's atoms must stay inside the cell along the open axis; see
-        :meth:`_check_open_axes`.
+        :meth:`_check_open_axes`. No periodic axis is a cluster: ``cell`` is
+        then never read (the atoms' own, all zero, is fine), the neighbour
+        list searches its own bounding box of the atoms (fixed at the first
+        search; an atom that later leaves it is clamped into an edge cell,
+        which keeps the search complete), the long-range term is the direct
+        erf sum over every pair (:class:`~mace_lr.lr.system.SystemIsolatedEnergy`,
+        one device, no virial), and nothing is summed over images.
     long_range
         Reciprocal-space settings to adapt instead of the model's, as
         ``set_long_range`` takes them (alpha is the model's and cannot
@@ -402,6 +414,8 @@ class DistributedEvaluator:
         self.cell_version = 0
         self._skin_stale = False
         self.pbc = _checked_pbc(pbc)
+        #: No periodic axis: the isolated sum, one device, no virial.
+        self.isolated = not any(self.pbc)
         # The term holds no weights, so this evaluator builds its own: its pbc
         # picks the 3D or the slab sum, its cell the PME mesh. The mesh is
         # fixed here for the life of the driver, so the small cell changes of
@@ -424,7 +438,7 @@ class DistributedEvaluator:
             # term's own per-call check would read the device every step.
             self.long_range_energy.check_cell = False
         det = np.linalg.det(self.cell)
-        if not np.isfinite(det) or abs(det) <= 0:
+        if not self.isolated and (not np.isfinite(det) or abs(det) <= 0):
             raise ValueError("the cell is degenerate (zero volume)")
         self.model = model
         # A bare "cuda" means the current device; spelled out here so the
@@ -435,14 +449,27 @@ class DistributedEvaluator:
         #: partitioned, probed or rebuilt
         #: (:func:`~mace_lr.nvalchemi.partition.whole_system`).
         self._whole_system = len(self.devices) == 1
-        self._open_axes = [k for k in range(3) if not self.pbc[k]]
-        if self._whole_system and np.linalg.det(self.cell) <= 0.0:
+        #: Slab axes whose faces atoms must stay inside. A cluster has none:
+        #: nothing is summed over images, and its neighbour list searches its
+        #: own bounding box (an atom past it is clamped into an edge cell,
+        #: which keeps the search complete).
+        self._open_axes = (
+            [] if self.isolated else [k for k in range(3) if not self.pbc[k]]
+        )
+        if self._whole_system and not self.isolated and np.linalg.det(self.cell) <= 0.0:
             raise ValueError(
                 "the cell is left-handed or degenerate (det <= 0); nvalchemiops' "
                 "cell list refuses it. Swap two lattice vectors."
             )
+        if self.isolated and len(self.devices) > 1:
+            raise ValueError(
+                "a cluster (pbc all False) runs on one device: its long-range "
+                "sum runs over every pair and does not partition"
+            )
         self.repartition_every = repartition_every
         self.compute_virial = bool(compute_virial)
+        if self.isolated and self.compute_virial:
+            raise ValueError(_VIRIAL_ISOLATED)
         #: Also assemble Born effective charge tensors, exposed as
         #: ``results['born_charge']`` ``(natoms, 3, 3)``. Costs one extra
         #: backward pass per partition; needed for MD in a field.
@@ -534,7 +561,7 @@ class DistributedEvaluator:
             self.cell, dtype=torch.float64, device=self.home
         )
         self._cell_inv_dev = torch.as_tensor(
-            np.linalg.inv(self.cell), dtype=torch.float64, device=self.home
+            self._cell_inverse(), dtype=torch.float64, device=self.home
         )
         self._reference_cell_dev: torch.Tensor | None = None
         self._pinned = (
@@ -675,6 +702,8 @@ class DistributedEvaluator:
         flag = bool(flag)
         if flag and self.efield is not None:
             raise ValueError(_VIRIAL_UNDER_FIELD)
+        if flag and self.isolated:
+            raise ValueError(_VIRIAL_ISOLATED)
         self.compute_virial = flag
         if not flag:
             self.virial = None
@@ -691,9 +720,20 @@ class DistributedEvaluator:
         as a cap set by measurement: the first-step probe
         (:meth:`_fit_skin_to_memory`), lowered again whenever a device runs out.
         """
+        if self.isolated:
+            # One device, the list searched afresh every step: no halo, no skin.
+            return 0.0
         return min(
             default_skin(self.cell, self._rcut, len(self.devices)), self._skin_cap
         )
+
+    def _cell_inverse(self) -> np.ndarray:
+        """``inv(cell)`` on the host; the identity for a cluster, whose cell
+        (possibly all zero) nothing reads: the list has its own box and no
+        open-face check runs."""
+        if self.isolated:
+            return np.eye(3)
+        return np.linalg.inv(self.cell)
 
     def set_cell(self, cell: Any) -> None:
         """Replace the cell, keeping the partitioning while it still holds.
@@ -712,7 +752,7 @@ class DistributedEvaluator:
         alone.
         """
         self.cell = np.asarray(cell, dtype=np.float64).reshape(3, 3)
-        if abs(np.linalg.det(self.cell)) <= 0:
+        if not self.isolated and abs(np.linalg.det(self.cell)) <= 0:
             raise ValueError("the cell is degenerate (zero volume)")
         self._upload_cell()
         self.cell_version += 1
@@ -743,7 +783,8 @@ class DistributedEvaluator:
         """
         h = cell.detach().to(device=self.home, dtype=torch.float64).reshape(3, 3)
         self._cell_dev.copy_(h)
-        self._cell_inv_dev.copy_(inverse_3x3(self._cell_dev))
+        if not self.isolated:
+            self._cell_inv_dev.copy_(inverse_3x3(self._cell_dev))
         self._cell_host_stale = True
         self.cell_version += 1
         self._skin_stale = self._skin_is_auto
@@ -758,7 +799,7 @@ class DistributedEvaluator:
 
     def _upload_cell(self) -> None:
         """The host cell and its inverse onto the home device, without a stall."""
-        inverse = np.linalg.inv(self.cell)
+        inverse = self._cell_inverse()
         if self._pinned is None:
             self._cell_dev.copy_(torch.as_tensor(self.cell))
             self._cell_inv_dev.copy_(torch.as_tensor(inverse))
@@ -815,7 +856,7 @@ class DistributedEvaluator:
         half the skin before the next rebuild, so being that far inside the
         faces now keeps it inside until then.
         """
-        open_axes = [k for k in range(3) if not self.pbc[k]]
+        open_axes = self._open_axes
         if not open_axes:
             return
         frac = coord @ np.linalg.inv(self.cell)

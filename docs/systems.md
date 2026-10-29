@@ -12,8 +12,14 @@ model.
 
 The isolated sum is the same quantity as the periodic one in an infinitely
 large box (a cluster in a cube of side L converges onto it as 1/L³), so a
-model learns one physics across both. Its cost is O(N²); more than 5,000
-isolated atoms per batch are refused (`max_isolated_atoms`).
+model learns one physics across both. Its cost is O(N²). Two kernels evaluate
+it (`isolated_kernel`): the dense one, with every pair in memory and any
+derivative order (Hessians, force training), up to `max_isolated_atoms`
+atoms per batch (default 5,000); and the chunked one of `mace_lr.lr.isolated`,
+O(chunk N) memory and first derivatives only, which `"auto"` (the default)
+takes beyond that cap, so a 27,000-atom droplet evaluates in the ASE
+calculator and in the MD engine ([md.md](md.md#clusters-and-molecules)).
+`"dense"` keeps the refusal above the cap.
 
 ## Charged systems
 

@@ -1291,9 +1291,9 @@ class TestSlab:
         with pytest.raises(ValueError, match="outside the cell along the open axis"):
             ev(past)
 
-    def test_two_open_axes_are_refused(self):
+    def test_a_wire_is_refused(self):
         _coord, atype, cell = slab()
-        with pytest.raises(ValueError, match="bulk cell and a slab"):
+        with pytest.raises(ValueError, match="wire"):
             DistributedEvaluator(
                 build(), atype, cell, devices=[DEVICE], pbc=(True, False, False)
             )
@@ -1481,3 +1481,140 @@ class TestSetup:
         bad.symbols[0] = "Na"
         with pytest.raises(ValueError, match="type map"):
             build_evaluator(model, bad)
+
+
+CLUSTER_PBC = (False, False, False)
+
+
+def cluster(n_mol=12, seed=3):
+    """The fixture's molecules as a cluster: no periodic axis, no cell, centred
+    on the origin as a cluster file would be."""
+    from tests.engine_fixture import atoms_of
+
+    coord, atype, _ = frame(n_mol=n_mol, box=12.0, seed=seed)
+    atoms = atoms_of(
+        coord, atype, torch.zeros(3, 3, dtype=torch.float64), pbc=CLUSTER_PBC
+    )
+    atoms.positions -= 6.0
+    return atoms, atype[0].cpu().numpy()
+
+
+class TestCluster:
+    """No periodic axis: the direct isolated sum on one device, the neighbour
+    list searching its own bounding box, the (zero) cell never read."""
+
+    def test_a_cluster_matches_the_serial_model(self):
+        atoms, atype = cluster()
+        model = build()
+        ref = serial(
+            model, atoms.get_positions(), atype, atoms.cell.array, pbc=CLUSTER_PBC
+        )
+        ev = DistributedEvaluator(
+            model, atype, atoms.cell.array, devices=[DEVICE], pbc=CLUSTER_PBC,
+            memory_headroom=None,
+        )  # fmt: skip
+        assert ev.isolated and ev.long_range_energy.method == "isolated"
+        e, f = ev(atoms.get_positions())
+        assert float(e) == pytest.approx(ref["energy"], abs=1e-8)
+        np.testing.assert_allclose(f.cpu().numpy(), ref["force"], atol=1e-8)
+        q = np.asarray(ev.results["charge"])
+        assert np.allclose(q, ref["charge"], atol=1e-8) or np.allclose(
+            q, -ref["charge"], atol=1e-8
+        )
+        assert float(ev.results["energy_long_range"]) == pytest.approx(
+            ref["energy_long_range"], abs=1e-8
+        )
+
+    def test_atoms_may_leave_the_box(self):
+        """Nothing is summed over images: an atom far outside the list's
+        bounding box of the first search is still a real atom."""
+        atoms, atype = cluster()
+        model = build()
+        ev = DistributedEvaluator(
+            model, atype, atoms.cell.array, devices=[DEVICE], pbc=CLUSTER_PBC,
+            memory_headroom=None,
+        )  # fmt: skip
+        far = atoms.get_positions()
+        far[0] += np.array([0.0, 0.0, 35.0])  # 15 A beyond the box face
+        ref = serial(model, far, atype, atoms.cell.array, pbc=CLUSTER_PBC)
+        e, f = ev(far)
+        assert float(e) == pytest.approx(ref["energy"], abs=1e-8)
+        np.testing.assert_allclose(f.cpu().numpy(), ref["force"], atol=1e-8)
+
+    def test_several_devices_and_the_virial_are_refused(self):
+        atoms, atype = cluster()
+        with pytest.raises(ValueError, match="one device"):
+            DistributedEvaluator(
+                build(), atype, atoms.cell.array, devices=[DEVICE] * 2, pbc=CLUSTER_PBC
+            )
+        with pytest.raises(ValueError, match="compute_virial"):
+            DistributedEvaluator(
+                build(), atype, atoms.cell.array, devices=[DEVICE], pbc=CLUSTER_PBC,
+                compute_virial=True,
+            )  # fmt: skip
+        ev = DistributedEvaluator(
+            build(), atype, atoms.cell.array, devices=[DEVICE], pbc=CLUSTER_PBC,
+            memory_headroom=None,
+        )  # fmt: skip
+        with pytest.raises(ValueError, match="compute_virial"):
+            ev.set_compute_virial(True)
+
+    def test_read_structure_and_build_evaluator_leave_a_cluster_alone(self, tmp_path):
+        import ase.io
+
+        from mace_lr.nvalchemi import build_evaluator, read_structure
+
+        atoms, atype = cluster()
+        xyz = tmp_path / "cluster.extxyz"
+        ase.io.write(xyz, atoms)
+        read = read_structure(xyz)
+        assert read.pbc.tolist() == [False] * 3
+        np.testing.assert_allclose(read.cell.array, 0.0)
+        np.testing.assert_allclose(
+            read.get_positions(), atoms.get_positions(), atol=1e-6
+        )
+        model = build()
+        ev = build_evaluator(model, read, memory_headroom=None)
+        np.testing.assert_allclose(read.cell.array, 0.0)  # not boxed, not moved
+        e, _ = ev(read.get_positions())
+        ref = serial(
+            model, atoms.get_positions(), atype, atoms.cell.array, pbc=CLUSTER_PBC
+        )
+        assert float(e) == pytest.approx(ref["energy"], abs=1e-6)
+        # a dummy cell in the file (packmol, some converters) is carried along unread
+        boxed = read.copy()
+        boxed.set_cell(np.eye(3) * 30.0)
+        e2, _ = build_evaluator(model, boxed, memory_headroom=None)(
+            boxed.get_positions()
+        )
+        assert float(e2) == pytest.approx(float(e), abs=1e-8)
+        wire = atoms.copy()
+        wire.set_cell(np.eye(3) * 30.0)
+        wire.pbc = (True, False, False)
+        ase.io.write(tmp_path / "wire.extxyz", wire)
+        with pytest.raises(ValueError, match="wire"):
+            read_structure(tmp_path / "wire.extxyz")
+
+    @pytest.mark.gpu
+    def test_the_periodic_sum_converges_onto_it(self):
+        """A cluster in a growing cube: the explicit Ewald sum (minus self term
+        and background) converges onto the isolated engine term as 1/L^3."""
+        atoms, atype = cluster()
+        model = build()
+        ev = DistributedEvaluator(
+            model, atype, atoms.cell.array, devices=[DEVICE], pbc=CLUSTER_PBC,
+            memory_headroom=None,
+        )  # fmt: skip
+        ev(atoms.get_positions())
+        isolated = float(ev.results["energy_long_range"])
+        diffs = []
+        for length in (80.0, 160.0):
+            centred = atoms.get_positions() - atoms.get_positions().mean(0) + length / 2
+            periodic = DistributedEvaluator(
+                model, atype, np.eye(3) * length, devices=[DEVICE], memory_headroom=None,
+                long_range={"method": "ewald", "accuracy": 1e-10},
+            )  # fmt: skip
+            periodic(centred)
+            diffs.append(abs(float(periodic.results["energy_long_range"]) - isolated))
+        assert diffs[0] > diffs[1]
+        assert diffs[0] / diffs[1] == pytest.approx(8.0, rel=0.15)

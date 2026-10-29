@@ -51,15 +51,15 @@ from mace_lr.fitting.charge import (
     projection_shift,
 )
 from mace_lr.lr.system import system_long_range_energy
-from mace_lr.lr.term import BATCH_SETTINGS, METHOD_SETTINGS, SUM_SETTINGS
+from mace_lr.lr.term import _BATCH_SETTINGS, _METHOD_SETTINGS, _SUM_SETTINGS
 from mace_lr.model.graph import forward_graph, graph_e0, short_range_block
 from mace_lr.model.hessian import lr_hessians
 
 #: Runtime-swappable reciprocal settings (the term holds no parameters):
 #: every setting but ``alpha``.
 RUNTIME_KEYS = (
-    *(key for key in SUM_SETTINGS if key != "alpha"),
-    *BATCH_SETTINGS,
+    *(key for key in _SUM_SETTINGS if key != "alpha"),
+    *_BATCH_SETTINGS,
     # The MD engine's isolated term only: the dtype its all-pairs kernel runs
     # in (default: the model's). Refused by the batched model's term.
     "isolated_dtype",
@@ -305,7 +305,7 @@ class MACELR(ScaleShiftMACE):
         reciprocal = dict(self.lr_settings.reciprocal)
         if reciprocal.get("method") != runtime.get("method", reciprocal.get("method")):
             # switching method: drop the other method's knobs so the term does not refuse them
-            for key in METHOD_SETTINGS:
+            for key in _METHOD_SETTINGS:
                 reciprocal.pop(key, None)
         if "accuracy" in runtime and "k_cutoff" not in runtime:
             # Saved settings contain the resolved cutoff. A new accuracy

@@ -134,12 +134,12 @@ _EWALD_ONLY = ("k_cutoff", "accuracy")
 
 #: The reciprocal settings that describe the sum itself; the MD engine's term
 #: (:mod:`mace_lr.lr.system`) takes these too.
-SUM_SETTINGS = ("alpha", "method", *_PME_ONLY, *_EWALD_ONLY, "slab_correction", "pbc")
+_SUM_SETTINGS = ("alpha", "method", *_PME_ONLY, *_EWALD_ONLY, "slab_correction", "pbc")
 
 #: The settings that say how the training term treats a batch (graphs without
 #: a periodic axis, the slab's open axis, a mesh that follows the cell); the
 #: engine drops them.
-BATCH_SETTINGS = (
+_BATCH_SETTINGS = (
     "isolated",
     "slab_open_axis_length",
     "max_isolated_atoms",
@@ -149,7 +149,7 @@ BATCH_SETTINGS = (
 
 #: The settings that belong to one family of methods (``mesh_follow_cell`` is
 #: PME's too): what switching the method at runtime drops.
-METHOD_SETTINGS = (*_PME_ONLY, "mesh_follow_cell", *_EWALD_ONLY)
+_METHOD_SETTINGS = (*_PME_ONLY, "mesh_follow_cell", *_EWALD_ONLY)
 
 #: How graphs without any periodic axis are treated.
 ISOLATED_MODES = ("erf", "refuse")
@@ -561,7 +561,7 @@ class LongRangeEnergy(torch.nn.Module):
         **kwargs: Any,
     ) -> None:
         super().__init__()
-        _refuse_unknown(kwargs, (*SUM_SETTINGS, *BATCH_SETTINGS))
+        _refuse_unknown(kwargs, (*_SUM_SETTINGS, *_BATCH_SETTINGS))
         resolved = check_reciprocal_settings(
             method,
             alpha,

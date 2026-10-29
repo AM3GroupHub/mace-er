@@ -40,11 +40,11 @@ import torch
 from mace_lr.lr.cell import inverse_3x3
 from mace_lr.lr.isolated import DEFAULT_CHUNK, isolated_erf_energy_chunked
 from mace_lr.lr.term import (
-    BATCH_SETTINGS,
+    _BATCH_SETTINGS,
+    _SUM_SETTINGS,
     DEFAULT_ACCURACY,
     DEFAULT_ALPHA,
     DEFAULT_SPLINE_ORDER,
-    SUM_SETTINGS,
     _check_pbc_pairing,
     _ewald_per_atom,
     _pme_per_atom,
@@ -142,7 +142,7 @@ class SystemLongRangeEnergy(torch.nn.Module):
         **kwargs: Any,
     ) -> None:
         super().__init__()
-        _refuse_unknown(kwargs, SUM_SETTINGS)
+        _refuse_unknown(kwargs, _SUM_SETTINGS)
         resolved = check_reciprocal_settings(
             method,
             alpha,
@@ -615,10 +615,10 @@ def system_long_range_energy(
 def normalise_settings(settings: dict[str, Any]) -> dict[str, Any]:
     """A MACELR model's resolved ``reciprocal`` dict, as this class takes it.
 
-    The training term's batch handling (:data:`~mace_lr.lr.term.BATCH_SETTINGS`)
+    The training term's batch handling (:data:`~mace_lr.lr.term._BATCH_SETTINGS`)
     and the isolated term's ``isolated_dtype`` are dropped.
     """
-    out = {k: v for k, v in dict(settings).items() if k not in BATCH_SETTINGS}
+    out = {k: v for k, v in dict(settings).items() if k not in _BATCH_SETTINGS}
     out.pop("isolated_dtype", None)
     if out.get("method", "pme") == "reference":
         out["method"] = "ewald"

@@ -450,8 +450,8 @@ def remove_pt_head(model: torch.nn.Module, head_to_keep: str | None = None):
     """
     original = _ORIGINALS["remove_pt_head"]
     reduced = original(model, head_to_keep)
-    settings = getattr(model, "lr_settings", None)
-    if settings is None or not getattr(settings, "charge_head_map", None):
+    settings = getattr(model, "lr_settings", None)  # a stock MACE has none
+    if settings is None or not settings.charge_head_map:
         return reduced
     kept = reduced.heads[0]
     owner = settings.charge_head_map.get(kept)

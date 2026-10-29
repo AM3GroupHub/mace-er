@@ -42,6 +42,31 @@ def _minimum_image(delta: torch.Tensor, cell: torch.Tensor, pbc) -> torch.Tensor
     return frac @ cell
 
 
+def _check_receptive_field(model: Any, cell: np.ndarray, pbc: tuple[bool, ...]) -> None:
+    """Refuse a cell in which the receptive field reaches two images of a neighbour.
+
+    The Born tensor's pair vectors are then ambiguous; a supercell resolves it.
+    """
+    r_max = float(model.r_max)
+    hops = receptive_hops(model)
+    reach = hops * r_max
+    if not any(pbc):
+        return
+    volume = abs(np.linalg.det(cell))
+    heights = [
+        volume / np.linalg.norm(np.cross(cell[(k + 1) % 3], cell[(k + 2) % 3]))
+        for k in range(3)
+        if pbc[k]
+    ]
+    if 2.0 * reach >= min(heights):
+        raise ValueError(
+            f"the receptive field {reach:.2f} A ({hops} x r_max {r_max}) "
+            "reaches more than one image of a neighbour in this "
+            f"cell (shortest periodic height {min(heights):.2f} A): the Born "
+            "tensor's pair vectors are then ambiguous. Use a supercell."
+        )
+
+
 def born_charges_reference(
     model: Any,
     atoms: Any,
@@ -74,25 +99,9 @@ def born_charges_reference(
     if rows < 1:
         raise ValueError("rows_per_backward must be positive")
     device = next(model.parameters()).device
-    r_max = float(model.r_max)
-    hops = receptive_hops(model)
-    reach = hops * r_max
     pbc = tuple(bool(p) for p in atoms.pbc)
     cell = np.asarray(atoms.cell.array, dtype=np.float64)
-    if any(pbc):
-        volume = abs(np.linalg.det(cell))
-        heights = [
-            volume / np.linalg.norm(np.cross(cell[(k + 1) % 3], cell[(k + 2) % 3]))
-            for k in range(3)
-            if pbc[k]
-        ]
-        if 2.0 * reach >= min(heights):
-            raise ValueError(
-                f"the receptive field {reach:.2f} A ({hops} x r_max {r_max}) "
-                "reaches more than one image of a neighbour in this "
-                f"cell (shortest periodic height {min(heights):.2f} A): the Born "
-                "tensor's pair vectors are then ambiguous. Use a supercell."
-            )
+    _check_receptive_field(model, cell, pbc)
     batch = next(
         iter(
             data_loader(

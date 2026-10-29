@@ -66,7 +66,7 @@ def _evaluate(model, loader, device):
     for batch in loader:
         batch = batch.to(device)
         out = model(batch.to_dict(), compute_force=False)
-        if getattr(model, "lr_charge_envelope", None) is not None:
+        if model.lr_charge_envelope is not None:
             pos, ei = batch["positions"], batch["edge_index"]
             lengths = torch.linalg.vector_norm(
                 pos[ei[1]] - pos[ei[0]] + batch["shifts"], dim=1, keepdim=True

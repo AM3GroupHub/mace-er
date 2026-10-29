@@ -26,7 +26,11 @@ import warnings
 from dataclasses import MISSING, dataclass, field, fields
 from typing import Any
 
-from mace_lr.fitting.charge import DEFAULT_CHARGE_ENVELOPE, check_charge_filter
+from mace_lr.fitting.charge import (
+    CHARGE_HEAD_TYPES,
+    DEFAULT_CHARGE_ENVELOPE,
+    check_charge_filter,
+)
 from mace_lr.lr.term import build_long_range_energy
 
 #: erfc(alpha * r_max) above this is a warning: the network is handed a tail.
@@ -36,7 +40,7 @@ ALPHA_REFUSE_ERFC = 1e-2
 #: ``alpha: auto`` gives erfc(alpha * r_max) = erfc(2.4) = 6.9e-4.
 AUTO_ALPHA_PRODUCT = 2.4
 
-CHARGE_NET_TYPES = ("copy_readouts", "mlp")
+CHARGE_NET_TYPES = CHARGE_HEAD_TYPES
 SR_SHIFT_MODES = ("mean", "zero")
 _TOP_LEVEL_KEYS = (
     "charge_net",
@@ -132,16 +136,7 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> ChargeNetSettings:
         data = dict(data or {})
-        unknown = sorted(
-            set(data)
-            - {
-                "type",
-                "charge_scale",
-                "neuron",
-                "activation_function",
-                "envelope",
-            }
-        )
+        unknown = sorted(set(data) - {f.name for f in fields(cls)})
         if unknown:
             raise ValueError(f"unknown charge_net keys: {unknown}")
         settings = cls(**data)

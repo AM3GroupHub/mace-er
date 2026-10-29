@@ -54,7 +54,6 @@ it. Useful keywords:
 | `enable_cueq` | run the model with cuEquivariance kernels ([below](#cuequivariance)) |
 | `charge_sign` | `"auto"` (default) reports charges and Born tensors on the chemically conventional sign branch; `+1`/`-1` fix it ([below](#born-charges-and-an-external-field)) |
 | `skin`, `repartition_every`, `memory_headroom` | halo control for several partitions (defaults are measured, see below) |
-| `vacuum` | a cluster's box margin on every side, default 20 Å (`build_evaluator` only; the box is the neighbour list's, see [Clusters](#clusters-and-molecules)) |
 
 The selected head respects the model's `heads_enabled` settings; a disabled
 head (including `pt_head` by default) runs with short-range energy and forces
@@ -222,13 +221,13 @@ cell along the open axis; one that leaves is reported with its index.
 A structure with no periodic axis (`pbc F F F`: a molecule, a cluster, a
 droplet) runs on the direct isolated sum, `½ Σ_{i≠j} q_i q_j erf(α r_ij)/r_ij`,
 the same quantity the periodic term converges onto as 1/L³
-([systems.md](systems.md)), with no mesh and no images. `read_structure` and
-`build_evaluator` box the cluster first: an axis-aligned bounding box with
-`vacuum` (default 20 Å) on every side, the cluster centred in it, which is the
-cell the evaluator and the MD classes agree on. The box serves only the
-neighbour list, so `vacuum` is not a convergence parameter, and an atom that
-later leaves it (an evaporating molecule) is simply clamped into an edge cell
-of the cell list, which keeps the search complete; nothing is reported.
+([systems.md](systems.md)), with no mesh and no images. It needs no cell:
+`read_structure` and `build_evaluator` take the atoms as they are (a zero
+cell, or whatever dummy cell a file carries, is never read), and the
+neighbour list boxes the atoms itself, nvalchemiops' bounding-box mode: the
+box is fixed at the first search with a small margin, and an atom that later
+leaves it (an evaporating molecule) is clamped into an edge cell of the cell
+list, which keeps the search complete; nothing is reported.
 
 The sum runs on the chunked all-pairs kernel of `mace_lr.lr.isolated`
 (`SystemIsolatedEnergy`): O(chunk N) memory, one fused reduction per block

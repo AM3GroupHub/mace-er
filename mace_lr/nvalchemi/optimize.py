@@ -483,7 +483,8 @@ class _Relaxation:
                         f"fell {released:.3g} eV/atom"
                     )
                     break
-                grown = self.evaluator.volume / v0
+                # A cluster has no cell (volume 0): nothing to watch there.
+                grown = self.evaluator.volume / v0 if v0 > 0.0 else 1.0
                 if not 0.5 < grown < 2.0:
                     diverged = f"the cell volume changed {grown:.3g}-fold"
                     break

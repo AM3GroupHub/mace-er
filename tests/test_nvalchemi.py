@@ -1486,22 +1486,22 @@ class TestSetup:
 CLUSTER_PBC = (False, False, False)
 
 
-def cluster(n_mol=12, seed=3, vacuum=20.0):
-    """The fixture's molecules as a cluster: no periodic axis, boxed by `pad_cluster`."""
-    from mace_lr.nvalchemi import pad_cluster
+def cluster(n_mol=12, seed=3):
+    """The fixture's molecules as a cluster: no periodic axis, no cell, centred
+    on the origin as a cluster file would be."""
     from tests.engine_fixture import atoms_of
 
     coord, atype, _ = frame(n_mol=n_mol, box=12.0, seed=seed)
     atoms = atoms_of(
         coord, atype, torch.zeros(3, 3, dtype=torch.float64), pbc=CLUSTER_PBC
     )
-    pad_cluster(atoms, vacuum)
+    atoms.positions -= 6.0
     return atoms, atype[0].cpu().numpy()
 
 
 class TestCluster:
-    """No periodic axis: the direct isolated sum, on one device, inside a box
-    that is only the neighbour list's."""
+    """No periodic axis: the direct isolated sum on one device, the neighbour
+    list searching its own bounding box, the (zero) cell never read."""
 
     def test_a_cluster_matches_the_serial_model(self):
         atoms, atype = cluster()
@@ -1526,7 +1526,8 @@ class TestCluster:
         )
 
     def test_atoms_may_leave_the_box(self):
-        """Nothing is summed over images: an atom past a face is still a real atom."""
+        """Nothing is summed over images: an atom far outside the list's
+        bounding box of the first search is still a real atom."""
         atoms, atype = cluster()
         model = build()
         ev = DistributedEvaluator(
@@ -1558,35 +1559,36 @@ class TestCluster:
         with pytest.raises(ValueError, match="compute_virial"):
             ev.set_compute_virial(True)
 
-    def test_read_structure_boxes_a_cluster(self, tmp_path):
+    def test_read_structure_and_build_evaluator_leave_a_cluster_alone(self, tmp_path):
         import ase.io
 
         from mace_lr.nvalchemi import build_evaluator, read_structure
 
         atoms, atype = cluster()
-        bare = atoms.copy()
-        bare.set_cell(np.zeros((3, 3)))
-        bare.positions -= 20.0
         xyz = tmp_path / "cluster.extxyz"
-        ase.io.write(xyz, bare)
-        read = read_structure(xyz, vacuum=20.0)
+        ase.io.write(xyz, atoms)
+        read = read_structure(xyz)
         assert read.pbc.tolist() == [False] * 3
-        np.testing.assert_allclose(read.cell.array, atoms.cell.array, atol=1e-6)
+        np.testing.assert_allclose(read.cell.array, 0.0)
         np.testing.assert_allclose(
             read.get_positions(), atoms.get_positions(), atol=1e-6
         )
         model = build()
         ev = build_evaluator(model, read, memory_headroom=None)
+        np.testing.assert_allclose(read.cell.array, 0.0)  # not boxed, not moved
         e, _ = ev(read.get_positions())
         ref = serial(
             model, atoms.get_positions(), atype, atoms.cell.array, pbc=CLUSTER_PBC
         )
         assert float(e) == pytest.approx(ref["energy"], abs=1e-6)
-        # build_evaluator boxes bare atoms itself; a wire is refused
-        again = bare.copy()
-        build_evaluator(model, again, memory_headroom=None)
-        np.testing.assert_allclose(again.cell.array, atoms.cell.array, atol=1e-6)
-        wire = bare.copy()
+        # a dummy cell in the file (packmol, some converters) is carried along unread
+        boxed = read.copy()
+        boxed.set_cell(np.eye(3) * 30.0)
+        e2, _ = build_evaluator(model, boxed, memory_headroom=None)(
+            boxed.get_positions()
+        )
+        assert float(e2) == pytest.approx(float(e), abs=1e-8)
+        wire = atoms.copy()
         wire.set_cell(np.eye(3) * 30.0)
         wire.pbc = (True, False, False)
         ase.io.write(tmp_path / "wire.extxyz", wire)

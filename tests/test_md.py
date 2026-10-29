@@ -2143,15 +2143,11 @@ def test_an_nve_trajectory_equals_the_ase_calculators(model, n):
 CLUSTER = (False, False, False)
 
 
-def make_cluster(model, vacuum=20.0, seed=0):
-    """The fixture's molecules as a cluster: no periodic axis, boxed with
-    `vacuum` on every side (what read_structure and build_evaluator do)."""
-    from mace_lr.nvalchemi import pad_cluster
-
+def make_cluster(model, seed=0):
+    """The fixture's molecules as a cluster: no periodic axis, no cell."""
     atoms = make_atoms(model, seed=seed)
     atoms.set_cell(np.zeros((3, 3)))
     atoms.pbc = CLUSTER
-    pad_cluster(atoms, vacuum)
     return atoms
 
 
@@ -2195,6 +2191,7 @@ class TestClusters:
         md.run(2)
         path = md.save_checkpoint(tmp_path / "cluster.npz")
         bulk = atoms.copy()
+        bulk.set_cell(np.eye(3) * 14.0)
         bulk.pbc = True
         with pytest.raises(ValueError, match="different system or evaluator"):
             VelocityVerlet.from_checkpoint(make_ev(model, bulk), bulk.copy(), path)

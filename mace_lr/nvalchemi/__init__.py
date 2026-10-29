@@ -47,7 +47,6 @@ from mace_lr.nvalchemi.partition import (
 )
 from mace_lr.nvalchemi.setup import (
     build_evaluator,
-    pad_cluster,
     read_structure,
 )
 from mace_lr.nvalchemi.thermo import (
@@ -77,7 +76,6 @@ __all__ = [
     "evaluate_partitioned",
     "load_model",
     "partition_graph",
-    "pad_cluster",
     "partition_system",
     "read_structure",
     "to_numpy",

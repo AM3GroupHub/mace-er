@@ -315,7 +315,7 @@ def classify_pbc(pbc: torch.Tensor) -> dict[str, torch.Tensor]:
 def _require_nvalchemiops(method: str) -> None:
     if not HAVE_NVALCHEMIOPS:
         raise ImportError(
-            f"method={method!r} needs nvalchemi-toolkit-ops >= 0.4.1 "
+            f"method={method!r} needs nvalchemi-toolkit-ops >= 0.5.0, < 0.6 "
             "(nvalchemiops.torch.interactions.electrostatics); install it or use "
             "method='reference'."
         )

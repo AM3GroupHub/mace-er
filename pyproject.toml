@@ -30,7 +30,6 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "pytest",
-    "pytest-xdist",
     # An independent Ewald/PME implementation for cross-checks (tests/oracles).
     "torch-pme==0.5.0",
 ]
@@ -40,7 +39,7 @@ cueq = [
     "cuequivariance-torch==0.12.0",
     "cuequivariance-ops-torch-cu13==0.12.0",
 ]
-dev = ["ruff", "pre-commit"]
+dev = ["ruff"]
 
 [project.scripts]
 mace_lr_run_train = "mace_lr.cli.run_train:main"

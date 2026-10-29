@@ -180,7 +180,7 @@ def main() -> int:
         from nvalchemiops.torch.interactions.electrostatics.pme import (
             pme_reciprocal_space,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         check("electrostatics modules import", False, repr(exc))
         return _finish(report, args, failures)
     check(
@@ -239,7 +239,7 @@ def main() -> int:
             f"rel diff {abs(k_e_ase - K_E_EV_A) / K_E_EV_A:.1e} (informational)"
         )
         report["k_e_ase"] = k_e_ase
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"ase.units unavailable: {exc!r}")
 
     batch_idx = torch.zeros(N_ATOMS, dtype=torch.int32, device=device)
@@ -340,7 +340,7 @@ def main() -> int:
             1.0, abs(e_pme)
         )
         detail = f"shape {tuple(e_sys.shape)}, |E_sys - sum(E_atom)| = {abs(e_sys.item() - e_pme):.1e}"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         ok, detail = False, repr(exc)
     check("energy_reduction='system' accepted", ok, detail)
 
@@ -362,7 +362,7 @@ def main() -> int:
             detail_parts.append(
                 f"{name}: max|dloss/dq| {grad_q.abs().max().item():.4e}"
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             finite = False
             detail_parts.append(f"{name}: {exc!r}")
     if len(grads) == 2:

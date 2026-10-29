@@ -90,7 +90,7 @@ def frame_np(n_mol: int = 4, box: float = 10.0, seed: int = 0):
 
 def atoms_of(coord, atype, cell, pbc=(True, True, True)):
     """The same frame as ASE Atoms."""
-    from ase import Atoms  # noqa: PLC0415
+    from ase import Atoms
 
     symbols = [TYPE_MAP[int(t)] for t in atype.reshape(-1).tolist()]
     return Atoms(
@@ -163,7 +163,7 @@ def engine_batch(
 
 def engine_term(model, cell, pbc=(True, True, True), settings=None):
     """The long-range term the engine evaluates for this system (None without one)."""
-    from mace_lr.nvalchemi.model_api import as_engine_model  # noqa: PLC0415
+    from mace_lr.nvalchemi.model_api import as_engine_model
 
     engine = as_engine_model(model)
     if not engine.has_long_range:
@@ -239,7 +239,7 @@ def count_syncs(step, *args) -> dict[str, int]:
     """What one ``step(*args)`` after three warm-up calls costs the host:
     device-to-host copies, pageable uploads, synchronisations, and the ops
     that download behind the caller's back (``nonzero``, ``bincount``)."""
-    from torch.profiler import ProfilerActivity, profile  # noqa: PLC0415
+    from torch.profiler import ProfilerActivity, profile
 
     for _ in range(3):
         step(*args)

@@ -94,7 +94,7 @@ def test_unsupported_spline_order_silently_drops_the_reciprocal_sum(device):
                 energy_reduction="system",
             )
         )
-    except Exception:  # noqa: BLE001 -- raising would be an acceptable upstream fix
+    except Exception:
         pytest.skip(
             "nvalchemiops now refuses spline_order 7; relax MAX_SPLINE_ORDER deliberately"
         )
@@ -223,7 +223,7 @@ def test_zero_cell_gives_nan_silently(device):
             batch_idx=torch.zeros(4, dtype=torch.int32, device=device),
             energy_reduction="system",
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pytest.skip("nvalchemiops now refuses a zero cell")
     assert torch.isnan(energy).any() or torch.isinf(energy).any()
 

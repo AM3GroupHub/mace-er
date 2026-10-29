@@ -159,15 +159,11 @@ def partition_graph(
     nlist = part.neighbor_list_on(device)
     if nlist is None:
         if part.is_whole_system:
-            # A cluster (no periodic axis) has no cell to search: the list
-            # then boxes the atoms itself (their bounding box plus a margin,
-            # fixed at the first search; an atom that later leaves it is
-            # clamped into an edge cell, which keeps the search complete).
             nlist = GpuNeighborList(
                 part.n_node,
                 rcut,
                 device,
-                cell=v["cell"] if any(part.periodic) else None,
+                cell=v["cell"],
                 pbc=part.periodic,
             )
         else:

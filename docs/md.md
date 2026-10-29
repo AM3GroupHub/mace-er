@@ -216,29 +216,6 @@ vacuum to at least 20 Å (`vacuum=`), centres the slab and keeps the cell
 right-handed. The evaluator then uses the slab sum. Atoms must stay inside the
 cell along the open axis; one that leaves is reported with its index.
 
-## Clusters and molecules
-
-A structure with no periodic axis (`pbc F F F`: a molecule, a cluster, a
-droplet) runs on the direct isolated sum, `½ Σ_{i≠j} q_i q_j erf(α r_ij)/r_ij`,
-the same quantity the periodic term converges onto as 1/L³
-([systems.md](systems.md)), with no mesh and no images. It needs no cell:
-`read_structure` and `build_evaluator` take the atoms as they are (a zero
-cell, or whatever dummy cell a file carries, is never read), and the
-neighbour list boxes the atoms itself, nvalchemiops' bounding-box mode: the
-box is fixed at the first search with a small margin, and an atom that later
-leaves it (an evaporating molecule) is clamped into an edge cell of the cell
-list, which keeps the search complete; nothing is reported.
-
-The sum runs on the chunked all-pairs kernel of `mace_lr.lr.isolated`
-(`SystemIsolatedEnergy`): O(chunk N) memory, one fused reduction per block
-under `torch.compile` on CUDA (a few seconds once per process and system
-size), in the model's dtype. A float32 model pays about 8 ms forward and
-37 ms backward per step at 27,000 atoms on a GB10 (0.4 s in float64);
-`long_range={"isolated_dtype": "float64"}` asks for the precise sum. One
-device only (the sum does not partition), no virial (`compute_virial` and the
-barostats are refused: there is no cell to strain), Born charges and a field
-as for a bulk cell. A wire (one periodic axis) is still refused.
-
 ## Cost and memory
 
 e3nn MACE is heavier per atom than compressed descriptor models. Measured on
@@ -279,6 +256,7 @@ thousand atoms the kernels halve the step. Two-layer models gain more (up to
 
 ## Not provided
 
-LAMMPS (see [installation.md](installation.md)); wires (`pbc` with exactly one
-periodic axis); a short-range-only export of a MACELR model (its short-range
-part learned only the screened remainder of the Coulomb interaction).
+LAMMPS (see [installation.md](installation.md)); molecules and clusters
+(`pbc` with two or three open axes) — use the ASE calculator; a short-range-only
+export of a MACELR model (its short-range part learned only the screened
+remainder of the Coulomb interaction).

@@ -38,11 +38,8 @@ def read_structure(path: Any, index: int = -1, vacuum: float = DEFAULT_VACUUM) -
     slab the file wrapped across the cell face is first made whole again by
     lattice vectors, so no atom starts near a face.
 
-    No periodic axis is a molecule or a cluster: it comes back as read. The
-    long-range sum is then the direct one over every pair, and the neighbour
-    list searches its own bounding box of the atoms, so the file's cell, if
-    any, is never read (none is fine). One open axis among two periodic ones
-    -- a wire -- is refused.
+    Two or three open axes -- a wire, a molecule, a cluster -- are refused:
+    those run through the ASE calculator.
 
     Atoms the file holds fixed (POSCAR's selective dynamics ``F F F``,
     extxyz's ``move_mask``) come back as ASE's ``FixAtoms``, which the MD
@@ -52,14 +49,12 @@ def read_structure(path: Any, index: int = -1, vacuum: float = DEFAULT_VACUUM) -
     if isinstance(atoms, list):
         atoms = atoms[-1]
     pbc = [bool(p) for p in atoms.pbc]
-    if sum(pbc) == 1:
+    if sum(pbc) < 2:
         raise ValueError(
-            f"{path} has pbc={pbc}: one periodic axis (a wire) is not supported; "
-            "the engine runs a bulk cell, a slab (one open axis) or a cluster "
-            "(no periodic axis)."
+            f"{path} has pbc={pbc}: partitioned MD runs a bulk cell or a slab "
+            "(one open axis). A molecule or cluster runs through the ASE "
+            "calculator, mace_lr.ase.LongRangeCalculator."
         )
-    if not any(pbc):
-        return atoms
     if all(pbc):
         volume = abs(float(np.linalg.det(np.asarray(atoms.get_cell()))))
         if volume < 1e-8:
@@ -137,10 +132,6 @@ def build_evaluator(
     only. ``enable_cueq`` runs the model with cuEquivariance kernels (exact
     to round-off; 1.2-5.6x faster on a GB10). Types follow the model's
     ``atomic_numbers``; masses come from the evaluator, not from the file.
-    ``atoms`` with no periodic axis (a cluster) need no cell: the neighbour
-    list searches its own bounding box and the long-range sum runs over every
-    pair, so whatever ``atoms.cell`` holds (all zero included) is carried
-    along unread.
     """
     if isinstance(model, str | bytes) or hasattr(model, "__fspath__"):
         loaded = load_model(

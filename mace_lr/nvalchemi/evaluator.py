@@ -599,8 +599,6 @@ class DistributedEvaluator:
         self._total_charge_dev = torch.full(
             (1,), self.total_charge, dtype=torch.float64, device=self.home
         )
-        #: The types on the home device, uploaded once for the long-range term.
-        self._atype_dev = torch.as_tensor(self.atype, device=self.home)
         #: The cell and its inverse on the home device. A barostat replaces
         #: the cell every step; the copies go through pinned memory with
         #: `non_blocking`, a ring of four slots so a copy still in flight is

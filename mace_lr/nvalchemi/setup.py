@@ -12,6 +12,7 @@ import numpy as np
 from mace_lr.io import resolve_total_charge_key
 from mace_lr.nvalchemi.evaluator import DistributedEvaluator
 from mace_lr.nvalchemi.model_api import as_engine_model, load_model
+from mace_lr.nvalchemi.partition import _pbc_flags
 
 __all__ = ["DEFAULT_VACUUM", "build_evaluator", "read_structure"]
 
@@ -51,7 +52,7 @@ def read_structure(path: Any, index: int = -1, vacuum: float = DEFAULT_VACUUM) -
     atoms = ase.io.read(str(path), index=index)
     if isinstance(atoms, list):
         atoms = atoms[-1]
-    pbc = [bool(p) for p in atoms.pbc]
+    pbc = list(_pbc_flags(atoms.pbc))
     if sum(pbc) == 1:
         raise ValueError(
             f"{path} has pbc={pbc}: one periodic axis (a wire) is not supported; "
@@ -149,7 +150,7 @@ def build_evaluator(
     else:
         loaded = model
         if enable_cueq:
-            from mace_lr.cueq import to_cueq  # noqa: PLC0415
+            from mace_lr.cueq import to_cueq
 
             loaded = to_cueq(loaded)
     engine = as_engine_model(loaded, head)

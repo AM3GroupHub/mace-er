@@ -1588,12 +1588,12 @@ class TestCellRelaxation:
     def test_a_failed_setup_leaves_the_users_frame(self, model, monkeypatch):
         """LBFGS rotates a standard-form cell into its kernel's frame before
         allocating its state; a failure there still rotates back."""
-        import nvalchemiops.torch.lbfgs as kernels
-
         atoms, ev, _ = _metric_spring(model)
         cell, positions = atoms.cell.array.copy(), atoms.positions.copy()
         opt = LBFGS(ev, atoms, relax_cell="full", logfile=None, check=False)
-        monkeypatch.setattr(kernels, "lbfgs_prepare_state", lambda *a, **k: 1 / 0)
+        monkeypatch.setattr(
+            optimize_module, "lbfgs_prepare_state", lambda *a, **k: 1 / 0
+        )
         with pytest.raises(ZeroDivisionError):
             opt.run(steps=1)
         assert opt._frame is None and atoms.calc is None

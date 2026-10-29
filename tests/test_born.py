@@ -185,7 +185,7 @@ def test_field_force_and_screening(model):
         atol=1e-12,
     )
     torch.testing.assert_close(
-        field_force(torch.as_tensor(z)[None], e)[0],
+        field_force(torch.as_tensor(z), e),
         torch.as_tensor(np.einsum("iab,a->ib", z, e)),
     )
     with pytest.raises(ValueError, match="virial"):

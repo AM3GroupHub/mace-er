@@ -53,8 +53,7 @@ from mace_lr.nvalchemi.born import (
     screening_factor,
 )
 from mace_lr.nvalchemi.driver import (
-    EDGE_PADDINGS,
-    RESPONSE_MODES,
+    _check_options,
     _to_host,
     device_replicas,
     evaluate_partitioned,
@@ -66,6 +65,7 @@ from mace_lr.nvalchemi.nlist import (
     STATUS_MATRIX_OVERFLOW,
 )
 from mace_lr.nvalchemi.partition import (
+    _pbc_flags,
     _perpendicular_widths,
     default_skin,
     partition_system,
@@ -167,7 +167,7 @@ _VIRIAL_ISOLATED = (
 
 def _checked_pbc(pbc: Any) -> tuple[bool, bool, bool]:
     """A bulk cell, a slab or a cluster: the boundaries the engine handles."""
-    flags = tuple(bool(p) for p in np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)))
+    flags = _pbc_flags(pbc)
     if sum(flags) == 1:
         raise ValueError(
             f"pbc={list(flags)}: one periodic axis (a wire) is not supported. The "
@@ -390,19 +390,7 @@ class DistributedEvaluator:
             )
 
         model = as_engine_model(model, head)
-        if edge_padding not in EDGE_PADDINGS:
-            raise ValueError(
-                f"edge_padding must be one of {EDGE_PADDINGS}, got {edge_padding!r}"
-            )
-        if response_mode not in RESPONSE_MODES:
-            raise ValueError(
-                f"response_mode must be one of {RESPONSE_MODES}, got {response_mode!r}"
-            )
-        if edge_padding == "masked" and not model.padding_is_inert:
-            raise ValueError(
-                "edge_padding='masked' needs edges beyond r_max to be inert, which "
-                "this model's interaction block does not guarantee; use 'compact'"
-            )
+        _check_options(model, edge_padding, response_mode)
         self.edge_padding = edge_padding
         self.response_mode = response_mode
         self.report_terms = bool(report_terms)
@@ -425,7 +413,7 @@ class DistributedEvaluator:
         #: The long-range term this evaluator evaluates, or None for a model
         #: without one.
         self.long_range_energy = None
-        if getattr(model, "has_long_range", False):
+        if model.has_long_range:
             self.long_range_energy = model.long_range_energy_for(
                 self.cell, self.pbc, long_range
             )
@@ -481,7 +469,7 @@ class DistributedEvaluator:
             None if efield is None else np.asarray(efield, dtype=np.float64).reshape(3)
         )
         if self.efield is not None:
-            if not getattr(model, "has_long_range", False):
+            if not model.has_long_range:
                 raise ValueError(
                     "an external field needs Born effective charges, which "
                     f"need the charge head -- {model.no_long_range_reason}, so "
@@ -496,12 +484,12 @@ class DistributedEvaluator:
         #: ``(c_t, delta)`` or None; see the class docstring. Absent, the
         #: model's own (``long_range.charge_filter``); ``False``, none.
         self.charge_filter = (
-            getattr(model, "trained_charge_filter", None)
+            model.trained_charge_filter
             if charge_filter is None
             else check_charge_filter(charge_filter)
         )
         if self.charge_filter is not None:
-            if not getattr(model, "has_long_range", False):
+            if not model.has_long_range:
                 raise ValueError(
                     f"charge_filter needs the long-range term, but {model.no_long_range_reason}"
                 )
@@ -516,7 +504,7 @@ class DistributedEvaluator:
         #: Validated here so a typo fails at construction, not mid-run.
         screening_factor(eps_inf)
         self.eps_inf = float(eps_inf)
-        #: Leave ``results`` as device tensors instead of the lazy numpy view.
+        #: The model's device: the results are assembled and the forces kept here.
         self.home = next(model.parameters()).device
         self.atype = np.asarray(atype, dtype=np.int64).reshape(-1)
         n_types = len(model.get_type_map())
@@ -533,7 +521,7 @@ class DistributedEvaluator:
         # symmetry, so "auto" flips nothing there.
         if (
             self.charge_sign_setting == "auto"
-            and getattr(model, "has_long_range", False)
+            and model.has_long_range
             and len(present) >= 2
             and self.total_charge == 0.0
         ):
@@ -743,8 +731,7 @@ class DistributedEvaluator:
         images' offsets in the new cell (:meth:`Partition.set_cell`); the
         Verlet bound in :meth:`_needs_rebuild` counts the cell's change as well
         as the atoms', so a small deformation costs no repartition and a large
-        one rebuilds at the next call. Before this, every step of NPT
-        repartitioned: 66 against 38 ms/step at 12,288 water atoms.
+        one rebuilds at the next call.
 
         An ``"auto"`` skin is recomputed for the next rebuild, since the rule
         is a function of the cell; the current halo keeps the skin it was
@@ -758,12 +745,10 @@ class DistributedEvaluator:
         self.cell_version += 1
         if self.long_range_energy is not None:
             self.long_range_energy.set_k_vectors(self._cell_dev)
-        if self._partitions is not None:
-            for part, device in zip(self._partitions, self.devices, strict=True):
-                part.set_cell(self.cell, device_cell=self._cell_dev)
-                nlist = part.neighbor_list_on(device)
-                if nlist is not None:
-                    nlist.cell_changed(self.cell)
+        for part in self._partitions or ():
+            part.set_cell(self.cell, device_cell=self._cell_dev)
+        for nlist, _device in self._lists():
+            nlist.cell_changed_device()
         if self._skin_is_auto:
             self.skin = self._auto_skin()
             self._skin_stale = False
@@ -772,12 +757,11 @@ class DistributedEvaluator:
         """Replace the cell from a device tensor, reading nothing back.
 
         The barostats' path: the cell they integrate lives on the device and
-        changes every step, and the old seam copied it to the host and back
-        twice per step. This copies it device-to-device into the evaluator's
-        cell, inverts it there, re-expresses the partitions' images and the
-        long-range term's k-vectors on the device, and leaves the host copy
-        stale: :attr:`cell` refreshes it when something on the host asks. An
-        ``"auto"`` skin is recomputed at the next rebuild rather than here.
+        changes every step. This copies it device-to-device into the
+        evaluator's cell, inverts it there, re-expresses the partitions' images
+        and the long-range term's k-vectors on the device, and leaves the host
+        copy stale: :attr:`cell` refreshes it when something on the host asks.
+        An ``"auto"`` skin is recomputed at the next rebuild rather than here.
         The neighbour list refreshes its search radius on the device at the
         next search, using the new cell and bin counts.
         """
@@ -790,12 +774,10 @@ class DistributedEvaluator:
         self._skin_stale = self._skin_is_auto
         if self.long_range_energy is not None:
             self.long_range_energy.set_k_vectors(self._cell_dev)
-        if self._partitions is not None:
-            for part, device in zip(self._partitions, self.devices, strict=True):
-                part.set_cell_device(self._cell_dev)
-                nlist = part.neighbor_list_on(device)
-                if nlist is not None:
-                    nlist.cell_changed_device()
+        for part in self._partitions or ():
+            part.set_cell_device(self._cell_dev)
+        for nlist, _device in self._lists():
+            nlist.cell_changed_device()
 
     def _upload_cell(self) -> None:
         """The host cell and its inverse onto the home device, without a stall."""
@@ -838,12 +820,9 @@ class DistributedEvaluator:
         # images just outside the halo. The Frobenius norm bounds ||dH||_2
         # without a decomposition.
         moved = positions - self._reference_positions
-        if self._reference_cell_dev is not None and self._images is not None:
-            dh = self._cell_dev - self._reference_cell_dev
-            moved = moved - self._images @ dh.to(moved.dtype)
-            drift = moved.norm(dim=1).max() + self._reach * dh.norm()
-        else:
-            drift = moved.norm(dim=1).max()
+        dh = self._cell_dev - self._reference_cell_dev
+        moved = moved - self._images @ dh.to(moved.dtype)
+        drift = moved.norm(dim=1).max() + self._reach * dh.norm()
         # The one host read the halo needs: a bool, not the positions.
         return bool(2.0 * drift > self._halo_skin)
 
@@ -856,23 +835,31 @@ class DistributedEvaluator:
         half the skin before the next rebuild, so being that far inside the
         faces now keeps it inside until then.
         """
-        open_axes = self._open_axes
-        if not open_axes:
+        if not self._open_axes:
             return
+        depth, i, k = self._open_face_depth(coord)
+        margin = 0.5 * self.skin
+        if depth < margin:
+            raise ValueError(
+                f"atom {i} is {depth:.2f} A inside a face of the cell "
+                f"along the open axis {k}, and must stay {margin:.2f} A "
+                "inside (half the skin): past the face the long-range sum "
+                "would put it across the vacuum. Give the slab more vacuum, "
+                "e.g. read_structure(..., vacuum=30.0)."
+            )
+
+    def _open_face_depth(self, coord: np.ndarray) -> tuple[float, int, int]:
+        """The atom nearest a face along an open axis: ``(depth, atom, axis)``,
+        the depth in angstrom inside the cell (negative outside it)."""
         frac = coord @ np.linalg.inv(self.cell)
         widths = _perpendicular_widths(self.cell)
-        margin = 0.5 * self.skin
-        for k in open_axes:
+        worst = None
+        for k in self._open_axes:
             depth = np.minimum(frac[:, k], 1.0 - frac[:, k]) * widths[k]
             i = int(np.argmin(depth))
-            if depth[i] < margin:
-                raise ValueError(
-                    f"atom {i} is {depth[i]:.2f} A inside a face of the cell "
-                    f"along the open axis {k}, and must stay {margin:.2f} A "
-                    "inside (half the skin): past the face the long-range sum "
-                    "would put it across the vacuum. Give the slab more vacuum, "
-                    "e.g. read_structure(..., vacuum=30.0)."
-                )
+            if worst is None or depth[i] < worst[0]:
+                worst = (float(depth[i]), i, k)
+        return worst
 
     def _rebuild(self, tracked: torch.Tensor) -> None:
         """Re-partition at the current skin and restart the displacement clock."""
@@ -888,8 +875,6 @@ class DistributedEvaluator:
             if self._partitions is None:
                 self._partitions = [whole_system(self.n_atoms, self.pbc, self.cell)]
             self._reference_positions = tracked
-            self._halo_skin = float("inf")
-            self._images, self._reach = None, 0.0
             self._calls_since_rebuild = 0
             self.rebuild_count += 1
             return
@@ -938,13 +923,12 @@ class DistributedEvaluator:
 
         The geometry rule knows how many *nodes* a skin costs but not what a
         node costs in bytes, and that coefficient depends on the model, its
-        dtype and kernels (deepmd-lr measured a factor of thirty between its
-        uncompressed and compressed models). So it is measured rather than
-        assumed. The probe step runs at the floor skin, the smallest halo there
-        is; its peak allocation divided by its node count is the coefficient,
-        and the footprint is linear in the node count to better than a
-        percent across sizes and skins, which is what makes the extrapolation
-        to another skin sound.
+        dtype and kernels. So it is measured rather than assumed. The probe
+        step runs at the floor skin, the smallest halo there is; its peak
+        allocation divided by its node count is the coefficient, and the
+        footprint is linear in the node count to better than a percent across
+        sizes and skins, which is what makes the extrapolation to another skin
+        sound.
 
         Density is what turns a skin into a node count, and it enters through
         the node count this step actually *counted* rather than through
@@ -996,9 +980,7 @@ class DistributedEvaluator:
 
         The halo is the one part of the footprint this object chooses, and the
         geometry rule chooses it blind to bytes: it grants the same 25 % of
-        extra nodes whatever each node costs. In deepmd-lr, at 98,304 atoms on
-        eight devices, that was the difference between running and an
-        out-of-memory, while the old fixed 1 A skin fitted.
+        extra nodes whatever each node costs.
 
         The first-step probe predicts the footprint from a measured cost per
         node; this is the net under it, and it needs no prediction at all:
@@ -1170,11 +1152,10 @@ class DistributedEvaluator:
         # MD driver sees. `tests/test_thermo.py` pins the pointer.
         self.forces.copy_(out["force"].to(device=self.home, dtype=torch.float64))
         if self.efield is not None:
-            # Through `field_force` rather than an einsum written out again:
-            # which index of Z contracts with E is a convention that has been
-            # wrong here before, and one definition cannot drift from another.
+            # Through `field_force`, the one definition of which index of Z
+            # contracts with E.
             born = out["born_charge"].to(device=self.home, dtype=torch.float64)
-            response = field_force(born[None], self.efield)[0]
+            response = field_force(born, self.efield)
             self.forces += response
             # Kept separately so a caller can watch the field term without
             # re-deriving it, and so `out["force"]` stays the field-free force.
@@ -1274,15 +1255,7 @@ class DistributedEvaluator:
     def _raise_open_face(self, tracked: torch.Tensor) -> None:
         """Name the atom that left the cell along an open axis (the step has
         already been found wrong, so a host copy costs nothing that matters)."""
-        frac = tracked.detach().cpu().numpy() @ np.linalg.inv(self.cell)
-        widths = _perpendicular_widths(self.cell)
-        worst = None
-        for k in self._open_axes:
-            depth = np.minimum(frac[:, k], 1.0 - frac[:, k]) * widths[k]
-            i = int(np.argmin(depth))
-            if worst is None or depth[i] < worst[0]:
-                worst = (float(depth[i]), i, k)
-        depth, i, k = worst
+        depth, i, k = self._open_face_depth(tracked.detach().cpu().numpy())
         raise ValueError(
             f"atom {i} is {-depth:.2f} A outside the cell along the open axis "
             f"{k}: past the face the long-range sum would put it across the "

@@ -3,26 +3,18 @@
 """A neighbour list that lives on the device: nvalchemiops' cell list, compacted
 into an edge graph by a small Warp kernel, with no host round trip.
 
-mace-lr port: the graph container is the local :class:`EdgeGraph`; the
-source-ordered CSR view, the float32 vector copy and the zero-length guard
-edges that DeePMD-kit's compressed kernels needed are gone (MACE's radial
-basis and ZBL divide by r, and MACE consumes a plain edge list). ``compact=True`` slices to the real edges (one host read);
+The graph is the local :class:`EdgeGraph`, a plain edge list as MACE
+consumes it, with no zero-length guard edges (MACE's radial basis and ZBL
+divide by r). ``compact=True`` slices it to the real edges (one host read);
 ``compact=False`` keeps the fixed capacity and, given ``pad_length``,
 replaces every slot past the real edges by an inert edge (node 0 to itself,
 vector ``(pad_length, 0, 0)`` with ``pad_length > r_max``), exactly zero in
 value and gradient for MACE's e3nn interaction blocks. The edge convention
-below is DeePMD-kit's (``edge_vec = x_src - x_dst``); the MACE adapter in
-``driver.py`` negates it.
+below is DeePMD-kit's (``edge_vec = x_src - x_dst``); the MACE adapter,
+:class:`~mace_lr.nvalchemi.model_api.EngineModel`, negates it.
 
-The partitioned evaluator used to build its graph through DeePMD-kit's
-``build_neighbor_graph_nv``: the same nvalchemiops search, then a dense-matrix
-decode, float64 vectors for every candidate pair, two stable argsorts and a
-per-step ``nonzero``/``bincount`` filter. On one H200 at 1.96M water atoms that
-was 649 ms per search and 61 ms per step for the graph, where LAMMPS-Kokkos
-spends 9.7 and 17.7, and every step read the host about ten times. The kernel
-was never the problem; what surrounded it was.
-
-This module keeps the kernel and replaces the surroundings:
+The search kernel is cheap; what this module adds keeps everything around it
+on the device:
 
 - **Preallocated buffers, updated in place.** The cell-list cache, the
   ``(rows, M)`` neighbour matrix and the edge buffers are allocated once and
@@ -30,10 +22,8 @@ This module keeps the kernel and replaces the surroundings:
 - **The search runs every step, at ``rcut``.** No skin, no reference
   positions, no Verlet bound, no fold: ``build_cell_list`` and
   ``query_cell_list`` are cheap enough (0.96 ms at 10k atoms, 56 ms at 1.96M
-  on a GB10 whose memory is some fifteen times slower than an H200's) that the
-  stateless search costs less than the bookkeeping a reusable list needs.
-  The brief that led here asked for both variants to be measured; the Verlet
-  variant is added only if the per-step query turns out to matter.
+  on a GB10) that the stateless search costs less than the bookkeeping a
+  reusable list needs.
 - **The graph comes straight from the matrix.** Row ``i`` of the neighbour
   matrix already holds centre ``i``'s neighbours, so the destination row
   pointers are a prefix sum of the row counts, and one Warp kernel compacts
@@ -53,8 +43,7 @@ itself, so an MD trajectory never has to be wrapped for this list.
 The graph is a full directed list (both directions of every pair), as the
 model expects. Row order within a destination row follows the query kernel,
 which uses atomics and is therefore not bit-stable from one call to the next;
-that moves results by summation-order rounding only, exactly as today's path does at
-every rebuild.
+that moves results by summation-order rounding only.
 """
 
 from __future__ import annotations
@@ -91,7 +80,6 @@ class EdgeGraph:
     destination's edges.
     """
 
-    n_node: torch.Tensor
     edge_index: torch.Tensor
     edge_vec: torch.Tensor
     edge_mask: torch.Tensor
@@ -121,13 +109,12 @@ _BOX_MARGIN_FACTOR = 0.5
 def _torch_stream_scope(device: torch.device):
     """Make Warp launch on PyTorch's current stream for the block.
 
-    Warp has its own default stream per device. It happens to be a blocking
-    stream, which the legacy default stream PyTorch uses orders against, so
-    today everything works without this -- by accident. Once no host sync
-    separates the search from the kernels that consume it, the ordering has
-    to be explicit, and a caller running on a side stream must not be able to
-    race the model against the list. nvalchemiops' own wrappers do not scope
-    their launches, so this wraps them too.
+    Warp has its own default stream per device, a blocking one that
+    PyTorch's legacy default stream happens to order against. With no host
+    sync between the search and the kernels that consume it, the ordering has
+    to be explicit, or a caller on a side stream could race the model against
+    the list. nvalchemiops' own wrappers do not scope their launches, so this
+    wraps them too.
     """
     if device.type != "cuda":
         return nullcontext()
@@ -309,9 +296,7 @@ class GpuNeighborList:
         Atoms per cubic angstrom, used to size the neighbour matrix before the
         first search; the first search then re-sizes it from what it counted.
         ``None`` estimates it from the node set itself at the first search.
-    index_dtype
-        ``edge_index`` dtype; int64, which every consumer accepts. The CUDA
-        kernels also take int32, a later optimisation.
+
     Notes
     -----
     :meth:`search` is the per-step entry: it runs the cell-list build, the
@@ -331,14 +316,11 @@ class GpuNeighborList:
         pbc=(True, True, True),
         targets: torch.Tensor | None = None,
         density: float | None = None,
-        index_dtype: torch.dtype = torch.int64,
     ) -> None:
         wp.init()
         self.device = torch.device(device)
         if self.device.type != "cuda":
             raise ValueError("GpuNeighborList needs a CUDA device")
-        if index_dtype is not torch.int64:
-            raise NotImplementedError("edge_index is int64 for now")
         self.n_node = int(n_node)
         self.rcut = float(rcut)
         self.periodic = cell is not None
@@ -354,7 +336,6 @@ class GpuNeighborList:
         flags = (
             tuple(bool(p) for p in pbc) if cell is not None else (False, False, False)
         )
-        self.pbc = flags
         self._pbc = torch.tensor(flags, dtype=torch.bool, device=self.device)
         if targets is not None:
             if targets.dtype != torch.int32 or targets.device != self.device:
@@ -373,9 +354,9 @@ class GpuNeighborList:
         #: :meth:`search`; read it on the host at the end of a step, together
         #: with whatever else the step must download.
         self.status = torch.zeros(STATUS_LEN, dtype=torch.int64, device=self.device)
-        self._n_node_t = torch.tensor(
-            [self.n_node], dtype=torch.int64, device=self.device
-        )
+        #: The edge count of the last search on the host, once a compact
+        #: graph has read it; ``None`` until then.
+        self._n_real_host: int | None = None
         self._sized = False
         self.max_neighbors = 0
         self.capacity = 0
@@ -422,10 +403,10 @@ class GpuNeighborList:
         self._cache = allocate_cell_list(self.n_node, n_cells, radius, self.device)
         if self.periodic:
             self._radius_inputs = [
-                wp.from_torch(box, dtype=wp.mat33d, requires_grad=False),
-                wp.from_torch(self._pbc, dtype=wp.bool, requires_grad=False),
-                wp.from_torch(self._cache[0], dtype=wp.int32, requires_grad=False),
-                wp.from_torch(radius, dtype=wp.int32, requires_grad=False),
+                wp.from_torch(box, dtype=wp.mat33d),
+                wp.from_torch(self._pbc, dtype=wp.bool),
+                wp.from_torch(self._cache[0], dtype=wp.int32),
+                wp.from_torch(radius, dtype=wp.int32),
                 self.rcut,
             ]
 
@@ -441,15 +422,9 @@ class GpuNeighborList:
         )
         self.num_neighbors = torch.zeros(self.rows, dtype=torch.int32, device=dev)
         self._counts = torch.zeros(self.rows, dtype=torch.int32, device=dev)
-        self._wp_nbr = wp.from_torch(
-            self.neighbor_matrix, dtype=wp.int32, requires_grad=False
-        )
-        self._wp_shifts = wp.from_torch(
-            self.neighbor_matrix_shifts, dtype=wp.vec3i, requires_grad=False
-        )
-        self._wp_counts = wp.from_torch(
-            self._counts, dtype=wp.int32, requires_grad=False
-        )
+        self._wp_nbr = wp.from_torch(self.neighbor_matrix, dtype=wp.int32)
+        self._wp_shifts = wp.from_torch(self.neighbor_matrix_shifts, dtype=wp.vec3i)
+        self._wp_counts = wp.from_torch(self._counts, dtype=wp.int32)
 
     def _allocate_edges(self, capacity: int) -> None:
         self.capacity = max(int(capacity), 2)
@@ -460,32 +435,18 @@ class GpuNeighborList:
         self.edge_mask = torch.zeros(cap, dtype=torch.bool, device=dev)
         #: Slot numbers, compared with the edge count to build the mask.
         self._slots = torch.arange(cap, dtype=torch.int64, device=dev)
-        self._wp_src = wp.from_torch(
-            self.edge_index[0], dtype=wp.int64, requires_grad=False
-        )
-        self._wp_dst = wp.from_torch(
-            self.edge_index[1], dtype=wp.int64, requires_grad=False
-        )
-        self._wp_eshift = wp.from_torch(
-            self.edge_shift, dtype=wp.vec3i, requires_grad=False
-        )
-        self._wp_evec64 = wp.from_torch(
-            self.edge_vec64, dtype=wp.vec3d, requires_grad=False
-        )
+        self._wp_src = wp.from_torch(self.edge_index[0], dtype=wp.int64)
+        self._wp_dst = wp.from_torch(self.edge_index[1], dtype=wp.int64)
+        self._wp_eshift = wp.from_torch(self.edge_shift, dtype=wp.vec3i)
+        self._wp_evec64 = wp.from_torch(self.edge_vec64, dtype=wp.vec3d)
 
     def _allocate_nodes(self) -> None:
         n, dev = self.n_node, self.device
         self.destination_row_ptr = torch.zeros(n + 1, dtype=torch.int64, device=dev)
         self._node_counts = torch.zeros(n, dtype=torch.int32, device=dev)
-        self._wp_row_ptr = wp.from_torch(
-            self.destination_row_ptr, dtype=wp.int64, requires_grad=False
-        )
-        self._wp_centre = wp.from_torch(
-            self._targets, dtype=wp.int32, requires_grad=False
-        )
-        self._wp_status = wp.from_torch(
-            self.status, dtype=wp.int64, requires_grad=False
-        )
+        self._wp_row_ptr = wp.from_torch(self.destination_row_ptr, dtype=wp.int64)
+        self._wp_centre = wp.from_torch(self._targets, dtype=wp.int32)
+        self._wp_status = wp.from_torch(self.status, dtype=wp.int64)
 
     def _initial_max_neighbors(self, box: torch.Tensor) -> int:
         density = self._density
@@ -537,9 +498,7 @@ class GpuNeighborList:
             self.resizes += 1
         # 1.2x what was counted, whichever side of it the estimate landed:
         # the estimate only has to hold the first search, the margin is what
-        # carries the run. (An estimate between the count and its 1.2x used
-        # to be kept as it was, and a 440-step water run on four partitions
-        # then overflowed at step 395: 113 neighbours against a width of 112.)
+        # carries the run.
         tight = _round_up(1.2 * max(found, 1))
         if tight != self.max_neighbors:
             self._allocate_matrix(tight)
@@ -558,26 +517,14 @@ class GpuNeighborList:
             self._allocate_edges(_round_up(1.25 * self.capacity, 64, 64))
         self.resizes += 1
 
-    def search(self, x: torch.Tensor, events: dict | None = None) -> None:
+    def search(self, x: torch.Tensor) -> None:
         """Build this step's graph from node coordinates ``x`` ``(n_node, 3)``.
 
         No host synchronisation after the first call. Afterwards the edge
         buffers hold the graph and :attr:`status` says whether a buffer was
         too small, in which case the step has to be redone after :meth:`grow`.
-
-        ``events``, a dict, receives a CUDA event recorded after each stage
-        (``start``, ``query``, ``rows``, ``fill``, ``mask``) for a
-        profiler to read once it has synchronised; the step itself stays
-        asynchronous.
         """
-
-        def mark(name: str) -> None:
-            if events is not None:
-                event = torch.cuda.Event(enable_timing=True)
-                event.record()
-                events[name] = event
-
-        mark("start")
+        self._n_real_host = None
         x = x.detach()
         if x.dtype != torch.float64:
             x = x.to(torch.float64)
@@ -589,7 +536,6 @@ class GpuNeighborList:
             self._size_from_first_search(pos, box)
         self.status.zero_()
         self._query(pos, box)
-        mark("query")
         m = self.max_neighbors
         torch.clamp(self.num_neighbors, max=m, out=self._counts)
         self.status[STATUS_MATRIX_OVERFLOW : STATUS_MATRIX_OVERFLOW + 1] |= (
@@ -602,18 +548,13 @@ class GpuNeighborList:
             self._node_counts.index_copy_(0, self._targets_long, self._counts)
             counts = self._node_counts
         torch.cumsum(counts, 0, dtype=torch.int64, out=self.destination_row_ptr[1:])
-        mark("rows")
         with _torch_stream_scope(self.device):
             wp.launch(
                 _fill_edges,
                 dim=(self.rows, self.max_neighbors),
                 inputs=[
-                    wp.from_torch(
-                        x, dtype=wp.vec3d, requires_grad=False, return_ctype=True
-                    ),
-                    wp.from_torch(
-                        box, dtype=wp.mat33d, requires_grad=False, return_ctype=True
-                    ),
+                    wp.from_torch(x, dtype=wp.vec3d, return_ctype=True),
+                    wp.from_torch(box, dtype=wp.mat33d, return_ctype=True),
                     self._wp_nbr,
                     self._wp_shifts,
                     self._wp_counts,
@@ -628,9 +569,7 @@ class GpuNeighborList:
                 ],
                 device=str(self.device),
             )
-        mark("fill")
         torch.lt(self._slots, self.destination_row_ptr[-1], out=self.edge_mask)
-        mark("mask")
 
     # ------------------------------------------------------------------ graph
 
@@ -672,19 +611,19 @@ class GpuNeighborList:
         dtype: torch.dtype | None = None,
         compact: bool = False,
         pad_length: float | None = None,
-        n_real: int | None = None,
     ) -> EdgeGraph:
-        """This step's graph, without zero-length guard edges.
+        """This step's graph.
 
         With ``node_coord`` the vectors are differentiable (:meth:`edge_vec`);
         without it they are the kernel's float64 values, detached.
 
         ``compact`` narrows every edge axis to the real edges, which costs one
-        host synchronisation. Otherwise the edge axis keeps its fixed capacity,
-        and ``pad_length`` (required then) turns every slot past the real
-        edges into an inert edge: node 0 to itself with vector
-        ``(pad_length, 0, 0)``. The slots hold the previous step's edges
-        otherwise, which are anything but inert. No host read.
+        host synchronisation per search: a second compact graph over the same
+        search (the recompute pass) reuses the count. Otherwise the edge axis
+        keeps its fixed capacity, and ``pad_length`` (required then) turns
+        every slot past the real edges into an inert edge: node 0 to itself
+        with vector ``(pad_length, 0, 0)``. The slots hold the previous step's
+        edges otherwise, which are anything but inert. No host read.
         """
         if node_coord is not None:
             vec = self.edge_vec(node_coord, strain, dtype)
@@ -696,9 +635,9 @@ class GpuNeighborList:
             )
         edge_index, mask = self.edge_index, self.edge_mask
         if compact:
-            # `n_real` passes a count already read since the last search (a
-            # second graph over the same search), saving the host read.
-            n = int(self.n_real) if n_real is None else int(n_real)
+            if self._n_real_host is None:
+                self._n_real_host = int(self.n_real)
+            n = self._n_real_host
             edge_index, vec, mask = edge_index[:, :n], vec[:n], mask[:n]
         else:
             if pad_length is None:
@@ -711,7 +650,6 @@ class GpuNeighborList:
             vec = torch.where(mask[:, None], vec, inert)
             edge_index = torch.where(mask[None, :], edge_index, 0)
         return EdgeGraph(
-            n_node=self._n_node_t,
             edge_index=edge_index,
             edge_vec=vec,
             edge_mask=mask,
@@ -719,14 +657,6 @@ class GpuNeighborList:
         )
 
     # ------------------------------------------------------------- cell change
-
-    def cell_changed(self, cell) -> bool:
-        """Notify a cell update; return whether the cache was resized.
-
-        Accepts the host ``cell`` for compatibility. The search reads the
-        shared device cell, which the caller must have already updated.
-        """
-        return self.cell_changed_device()
 
     def cell_changed_device(self) -> bool:
         """Refresh the radius at the next search, without resizing or syncing.

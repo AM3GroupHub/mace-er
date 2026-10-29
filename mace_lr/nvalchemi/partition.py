@@ -36,6 +36,7 @@ from dataclasses import (
 from itertools import (
     product,
 )
+from typing import Any
 
 import numpy as np
 import torch
@@ -52,6 +53,11 @@ __all__ = [
     "skin_for_node_ratio",
     "whole_system",
 ]
+
+
+def _pbc_flags(pbc: Any) -> tuple[bool, bool, bool]:
+    """``pbc`` -- one flag for every axis, or one per axis -- as three bools."""
+    return tuple(bool(p) for p in np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)))
 
 
 @dataclass
@@ -291,8 +297,7 @@ def whole_system(n_atoms: int, pbc, cell: np.ndarray) -> Partition:
     What one device runs with the GPU-direct list. There is no halo because
     there is nothing to exchange with: the list searches the real cell with
     the real periodicity and records each pair's lattice image as an integer
-    shift, so the nodes are the atoms -- 1.96M of them instead of the 2.76M
-    the periodic-image halo used to add on one H200 -- and
+    shift, so the nodes are the atoms, with no periodic-image halo, and
     :func:`partition_system`'s host-side spatial sort never runs. The
     coordinates may be unwrapped; nvalchemiops folds the images into the
     shifts itself.
@@ -303,7 +308,6 @@ def whole_system(n_atoms: int, pbc, cell: np.ndarray) -> Partition:
     n = int(n_atoms)
     if n < 1:
         raise ValueError(f"the system needs at least one atom, got {n}")
-    flags = tuple(bool(p) for p in np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)))
     return Partition(
         owned=np.arange(n),
         ghost=np.zeros(0, dtype=int),
@@ -311,7 +315,7 @@ def whole_system(n_atoms: int, pbc, cell: np.ndarray) -> Partition:
         owned_shift=np.zeros((n, 3)),
         ghost_image=np.zeros((0, 3), dtype=int),
         owned_image=np.zeros((n, 3), dtype=int),
-        periodic=flags,
+        periodic=_pbc_flags(pbc),
         cell=np.asarray(cell, dtype=np.float64).reshape(3, 3).copy(),
     )
 
@@ -547,11 +551,11 @@ def partition_system(
     # Fold every atom into the cell on periodic axes. Integrators never wrap,
     # so atoms that leave through opposite faces end up many cells apart, and
     # the +-ceil(halo/width) images below only bridge a spread of about one
-    # halo: built from the raw coordinates, the halo silently lost neighbours
-    # (1.1 eV/A on water at a spread of L + 12 A). Everything is built from the
-    # folded positions, and the nodes are expressed back relative to the
-    # coordinates handed in -- `owned_shift` and `ghost_shift` -- so callers
-    # keep integrating unwrapped positions and nothing else changes.
+    # halo: built from the raw coordinates, the halo would lose neighbours.
+    # Everything is built from the folded positions, and the nodes are
+    # expressed back relative to the coordinates handed in -- `owned_shift`
+    # and `ghost_shift` -- so callers keep integrating unwrapped positions and
+    # nothing else changes.
     image = np.where(
         np.asarray(pbc, dtype=bool), np.floor(coord @ inverse), 0.0
     ).astype(np.int64)
@@ -623,8 +627,7 @@ def partition_system(
         owned = np.flatnonzero(owner == p)
         # Anything within `halo` of an owned atom is needed to complete that
         # atom's neighbour shell. Two passes, both without Python-level
-        # neighbour lists (which is what made this the slowest thing in a
-        # rebuild: millions of list objects at 98,304 atoms):
+        # neighbour lists, which at 1e5 atoms are millions of list objects:
         #   1. keep images inside the owned atoms' fractional bounding box
         #      grown by `reach` -- a superset, by the bound above;
         #   2. of those, keep the ones whose NEAREST owned atom is within

@@ -3,15 +3,18 @@
 
 Source: deepmd-lr ``dev-md`` @ ``3967793``, ``deepmd_lr/nvalchemi``. A
 GPU-direct neighbour list (:mod:`.nlist`), domain partitioning with one halo
-(:mod:`.partition`; two or more partitions need a one-layer model), the
-evaluator and driver (one backward per partition), ASE-style integrators
-(:mod:`.md`), FIRE and L-BFGS relaxations (:mod:`.optimize`) and :class:`Thermo`.
+(:mod:`.partition`; two or more partitions need a receptive field of one
+``r_max``: one layer, or local blocks for layers 2+), the evaluator and driver
+(one backward per partition), ASE-style integrators (:mod:`.md`), FIRE and
+L-BFGS relaxations (:mod:`.optimize`) and :class:`Thermo`.
 
+    from ase import units
     from mace_lr.nvalchemi import Langevin, build_evaluator, read_structure
 
     atoms = read_structure("water.xyz")
     ev = build_evaluator("water.model", atoms)          # one GPU, any depth
-    md = Langevin(ev, atoms, timestep=0.5, temperature_K=300, friction=0.01)
+    md = Langevin(ev, atoms, 0.5 * units.fs, temperature_K=300,
+                  friction=0.01 / units.fs)
     md.run(1000)
 """
 

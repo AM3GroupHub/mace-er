@@ -22,8 +22,6 @@ On a 192-water frame of the Phase A model (one layer, float64, GB10), to
 0.05 eV/A from an MD snapshot: FIRE 170 steps, FIRE2 281, LBFGS 94. With the
 cell from a 4 % stretch (isotropic / orthorhombic / full, stress within
 0.01 GPa): FIRE 198 / 321 / 279, FIRE2 350 / 325 / 261, LBFGS 90 / 89 / 122.
-deepmd-lr saw the same ordering on its water model (FIRE 370, FIRE2 444,
-LBFGS 215 from a snapshot).
 
 A freshly packed box can hold tens of eV of clashes, and MD would release that
 as heat in the first few hundred fs, pushing the model into regions it never
@@ -53,9 +51,8 @@ rotate while it relaxes. What this module adds around the kernels:
 
 - **The cell force** FIRE and FIRE2 are given is -d(E + PV)/dH =
   -V H^-T (sigma + P) for the rows of ASE's cell, projected onto the mode's
-  directions (:meth:`_Relaxation._cell_force`); since 0.5.0 nvalchemiops'
-  ``stress_to_cell_force`` computes the same gradient (0.4 was written for
-  column cells and was 0.70 eV/A off on a sheared water cell; a test pins the
+  directions (:meth:`_Relaxation._cell_force`); nvalchemiops'
+  ``stress_to_cell_force`` computes the same gradient (a test pins the
   agreement). L-BFGS takes the stress itself, projected the same way.
 - **The frame.** The kernels want the cell triangular: FIRE and FIRE2 the
   lower triangle of ASE's rows (ASE's standard form); L-BFGS, whose kernel
@@ -101,19 +98,35 @@ from typing import Any
 
 import numpy as np
 import torch
+import warp as wp
 from ase import Atoms, units
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.cell import Cell
-from ase.constraints import FixAtoms
+from nvalchemiops.dynamics.optimizers import fire2_step, fire_step
+from nvalchemiops.dynamics.utils import (
+    pack_forces_with_cell,
+    pack_positions_with_cell,
+    unpack_positions_with_cell,
+)
+from nvalchemiops.torch import fire2_step_coord_cell
+from nvalchemiops.torch.lbfgs import (
+    lbfgs_prepare_cell_state,
+    lbfgs_prepare_state,
+    lbfgs_step_coord,
+    lbfgs_step_coord_cell,
+)
 
 from mace_lr.nvalchemi.md import (
+    _CELL_MODES,
     _check_atoms,
+    _check_cell_move,
     _check_evaluator,
     _Logger,
+    _Stage,
     _sync_atoms,
     _Trajectory,
 )
-from mace_lr.nvalchemi.thermo import Thermo, _fixed_atoms
+from mace_lr.nvalchemi.thermo import Thermo
 
 __all__ = ["FIRE", "FIRE2", "LBFGS", "RelaxationError"]
 
@@ -156,7 +169,9 @@ def _check_fire(dt, dtmax, dtmin, Nmin, finc, fdec, astart, fa) -> None:
         raise ValueError("FIRE parameters need " + "; ".join(problems))
 
 
-_CELL_MODES = ("isotropic", "orthorhombic", "full")
+def _volume(h: np.ndarray) -> float:
+    """The volume of the cell ``h``."""
+    return abs(np.linalg.det(h))
 
 
 def _standard_form(cell: np.ndarray, form: str) -> tuple[np.ndarray, np.ndarray]:
@@ -171,7 +186,7 @@ def _is_identity(r: np.ndarray) -> bool:
     return bool(np.abs(r - np.eye(3)).max() < 1e-12)
 
 
-class _Relaxation:
+class _Relaxation(_Stage):
     """What the relaxations share: a Thermo of their own on the shared
     evaluator, the loop with its divergence guard, the checks, the log, the
     trajectory, observers, and the cell's frame. A subclass owns its kernel's
@@ -220,8 +235,6 @@ class _Relaxation:
         maxstep: float = 0.1,
         check: bool = True,
     ) -> None:
-        import warp as wp
-
         _check_evaluator(evaluator)
         _check_atoms(evaluator, atoms)
         if relax_cell not in (None, *_CELL_MODES):
@@ -229,35 +242,21 @@ class _Relaxation:
                 f"relax_cell must be None or one of {', '.join(_CELL_MODES)}; "
                 f"got {relax_cell!r}"
             )
-        if relax_cell is not None and not all(
-            getattr(evaluator, "pbc", (True, True, True))
-        ):
-            raise ValueError(
-                "relax_cell moves the cell, and an open axis is not a periodic "
-                "length a stress can act on; relax the positions only"
-            )
-        fixed = _fixed_atoms(atoms)
-        if relax_cell is not None and len(fixed):
-            raise ValueError(
-                "relax_cell strains every position with the cell, so fixed "
-                "atoms would not stay fixed; relax the positions only"
+        if relax_cell is not None:
+            _check_cell_move(
+                evaluator,
+                atoms,
+                relax_cell,
+                who="relax_cell",
+                option="relax_cell",
+                if_open="relax the positions only",
+                if_fixed="relax the positions only",
             )
         self.relax_cell = relax_cell
         self.pressure_au = float(pressure_au)
         if relax_cell is None and self.pressure_au != 0.0:
             raise ValueError(
                 "pressure_au is the target of a cell relaxation; pass relax_cell too"
-            )
-        if relax_cell is not None and not evaluator.compute_virial:
-            raise ValueError(
-                "a cell relaxation needs the virial: build the evaluator with "
-                "compute_virial=True or call evaluator.set_compute_virial(True)"
-            )
-        cell = np.asarray(evaluator.cell)
-        if relax_cell == "orthorhombic" and np.any(cell != np.diag(np.diag(cell))):
-            raise ValueError(
-                "relax_cell='orthorhombic' keeps every angle at 90 degrees, so it "
-                "needs a diagonal cell; use 'full' for this one"
             )
         self.atoms = atoms
         self.thermo = Thermo.from_atoms(evaluator, atoms)
@@ -296,11 +295,6 @@ class _Relaxation:
             None if logfile is None else _Logger(logfile, columns, append=False)
         )
 
-    @property
-    def evaluator(self) -> Any:
-        """The shared evaluator (read-only; the Thermo holds the reference)."""
-        return self.thermo.evaluator
-
     def attach(
         self, fn: Callable, interval: int = 1, *args: Any, **kwargs: Any
     ) -> None:
@@ -319,18 +313,25 @@ class _Relaxation:
         the diagonal for ``"orthorhombic"``, every component for ``"full"``."""
         if self.relax_cell is None:
             raise ValueError("the cell is fixed (relax_cell=None)")
-        h = np.asarray(self.evaluator.cell, dtype=np.float64)
-        d = -self._enthalpy_virial(h) / abs(np.linalg.det(h))
-        if self.relax_cell == "isotropic":
-            return abs(float(np.trace(d))) / 3.0
-        if self.relax_cell == "orthorhombic":
-            return float(np.abs(np.diag(d)).max())
-        return float(np.abs(d).max())
+        s = self._stress(np.asarray(self.evaluator.cell, dtype=np.float64))
+        # Off the diagonal only "full" has anything.
+        return float(np.abs(s if self.relax_cell == "full" else np.diag(s)).max())
 
     def _enthalpy_virial(self, h: np.ndarray) -> np.ndarray:
         """The virial less P V: -d(E + P V)/d(strain), symmetrised."""
         w = np.asarray(self.evaluator.virial, dtype=np.float64)
-        return 0.5 * (w + w.T) - self.pressure_au * abs(np.linalg.det(h)) * np.eye(3)
+        return 0.5 * (w + w.T) - self.pressure_au * _volume(h) * np.eye(3)
+
+    def _stress(self, h: np.ndarray) -> np.ndarray:
+        """The stress that drives L-BFGS's cell and decides convergence:
+        tensile-positive, the target pressure folded in, along the mode's free
+        directions."""
+        s = -self._enthalpy_virial(h) / _volume(h)
+        if self.relax_cell == "isotropic":
+            return np.trace(s) / 3.0 * np.eye(3)
+        if self.relax_cell == "orthorhombic":
+            return np.diag(np.diag(s))
+        return s
 
     def _cell_force(self, h: np.ndarray) -> np.ndarray:
         """-d(E + P V)/dH at fixed fractional coordinates, for the rows of
@@ -411,7 +412,6 @@ class _Relaxation:
         self.atoms.calc = None
         self.atoms.arrays.pop("born_charges", None)
         self.thermo.energy = float("nan")
-        self.thermo._seen_calls = None
         self.evaluator.clear_results()
         self._f.fill_(float("nan"))  # separate buffer when atoms are fixed
 
@@ -564,14 +564,7 @@ class _Relaxation:
                 row["V[A^3]"] = v
             self._logger.write(row)
         if self._traj is not None:
-            frame = Atoms(
-                self.atoms.get_chemical_symbols(),
-                positions=th.positions.numpy() @ r,
-                cell=cell,
-                pbc=self.atoms.pbc,
-            )
-            if len(th.fixed):
-                frame.set_constraint(FixAtoms(indices=th.fixed))
+            frame = self._traj_frame(th.positions.numpy() @ r, cell)
             frame.calc = SinglePointCalculator(
                 frame,
                 energy=th.energy,
@@ -579,13 +572,6 @@ class _Relaxation:
             )
             frame.info["step"] = self.nsteps
             self._traj.write(frame)
-
-    def close(self) -> None:
-        """Close the log and trajectory files."""
-        if self._logger is not None:
-            self._logger.close()
-        if self._traj is not None:
-            self._traj.close()
 
 
 class FIRE(_Relaxation):
@@ -619,7 +605,7 @@ class FIRE(_Relaxation):
 
     ``evaluator``, ``atoms``, ``relax_cell``, ``pressure_au``, ``logfile``,
     ``loginterval``, ``trajectory``, ``maxstep`` and ``check`` are as for
-    :class:`FIRE2`.
+    :class:`_Relaxation`, which every relaxation here shares.
     """
 
     def __init__(
@@ -637,14 +623,10 @@ class FIRE(_Relaxation):
         fa: float = 0.99,
         **kwargs: Any,
     ) -> None:
-        import warp as wp
-        from nvalchemiops.dynamics.optimizers import fire_step
-
         _check_fire(dt, dtmax, dtmin, Nmin, finc, fdec, astart, fa)
         super().__init__(evaluator, atoms, **kwargs)
         th, n = self.thermo, self.thermo.n_atoms
         m = n + (2 if self.relax_cell else 0)  # the cell filter's two entries
-        self._kernel = fire_step
         self._vel = th.zeros(m, dtype=wp.vec3d)
         self._batch = th.zeros(m, dtype=wp.int32)
         self._unit_masses = wp.array(np.ones(m), dtype=wp.float64, device=th.device)
@@ -664,7 +646,7 @@ class FIRE(_Relaxation):
         self._reductions = [th.zeros(1) for _ in range(3)]
 
     def _step(self) -> None:
-        self._kernel(
+        fire_step(
             self._positions,
             self._vel,
             self._forces,
@@ -684,12 +666,6 @@ class FIRE(_Relaxation):
         if self.relax_cell is None:
             self._step()
             return
-        from nvalchemiops.dynamics.utils import (
-            pack_forces_with_cell,
-            pack_positions_with_cell,
-            unpack_positions_with_cell,
-        )
-
         th, n = self.thermo, self.thermo.n_atoms
         h = np.array(self.evaluator.cell, dtype=np.float64)
         self._cell_w.assign(h.reshape(1, 3, 3))
@@ -735,12 +711,6 @@ class FIRE2(_Relaxation):
 
     Parameters
     ----------
-    evaluator
-        The :class:`~mace_lr.nvalchemi.evaluator.DistributedEvaluator` the MD
-        stages will share; the relaxation builds its own ``Thermo`` on it.
-    atoms
-        The system, in the evaluator's atom order and cell. Written back at
-        the end: relaxed positions (and cell), zero momenta, energy and forces.
     dt, dtmax, dtmin
         Initial, largest and smallest timestep.
     Nmin
@@ -750,22 +720,10 @@ class FIRE2(_Relaxation):
         the power turns negative).
     astart, fa
         The mixing parameter at a (re)start, and its decay factor.
-    relax_cell
-        ``None``, ``"isotropic"``, ``"orthorhombic"`` or ``"full"``: what the
-        cell may do (see the module docstring).
-    pressure_au
-        The target pressure of a cell relaxation, in eV/A^3.
-    logfile, loginterval
-        ``'-'`` (stdout), a path, or None; one row every ``loginterval`` steps.
-    trajectory
-        A ``.traj`` or extxyz path, or None: a frame (positions, energy,
-        forces) at every log row and at the end -- the end of a divergence
-        included, which is where a failed relaxation went.
-    maxstep
-        Largest displacement of any atom per step, in angstrom.
-    check
-        Refuse a bad relaxation (see the module docstring). Divergence is
-        refused either way.
+
+    ``evaluator``, ``atoms``, ``relax_cell``, ``pressure_au``, ``logfile``,
+    ``loginterval``, ``trajectory``, ``maxstep`` and ``check`` are as for
+    :class:`_Relaxation`, which every relaxation here shares.
     """
 
     def __init__(
@@ -783,13 +741,9 @@ class FIRE2(_Relaxation):
         fa: float = 0.985,
         **kwargs: Any,
     ) -> None:
-        import warp as wp
-        from nvalchemiops.dynamics.optimizers import fire2_step
-
         _check_fire(dt, dtmax, dtmin, Nmin, finc, fdec, astart, fa)
         super().__init__(evaluator, atoms, **kwargs)
         th, n = self.thermo, self.thermo.n_atoms
-        self._kernel = fire2_step
         self._vel = th.zeros(n, dtype=wp.vec3d)
         self._batch = th.zeros(n, dtype=wp.int32)
         self._alpha, self._dt = th.scalar(astart), th.scalar(dt)
@@ -836,7 +790,7 @@ class FIRE2(_Relaxation):
             }
 
     def _step(self) -> None:
-        self._kernel(
+        fire2_step(
             self.thermo.positions,
             self._vel,
             self.thermo.forces,
@@ -853,8 +807,6 @@ class FIRE2(_Relaxation):
         if self.relax_cell is None:
             self._step()
             return
-        from nvalchemiops.torch import fire2_step_coord_cell
-
         h = np.array(self.evaluator.cell, dtype=np.float64)
         vel, batch, alpha, dt, n_inc = self._cell_args
         self._cell_t[0].copy_(torch.as_tensor(h, device=self._x.device))
@@ -914,7 +866,8 @@ class LBFGS(_Relaxation):
         Largest displacement of any atom per step, in angstrom.
 
     ``evaluator``, ``atoms``, ``relax_cell``, ``pressure_au``, ``logfile``,
-    ``loginterval``, ``trajectory`` and ``check`` are as for :class:`FIRE2`.
+    ``loginterval``, ``trajectory`` and ``check`` are as for
+    :class:`_Relaxation`.
     """
 
     _cell_form = "upper"  # lattice vectors as columns, lower-triangular
@@ -942,11 +895,6 @@ class LBFGS(_Relaxation):
             self._stress_t = torch.zeros_like(self._cell_t)
 
     def _reset(self) -> None:
-        from nvalchemiops.torch.lbfgs import (
-            lbfgs_prepare_cell_state,
-            lbfgs_prepare_state,
-        )
-
         super()._reset()  # the frame first: the chart's reference is the cell now
         dev, n = self._x.device, self.thermo.n_atoms
         cell = self.relax_cell is not None
@@ -960,7 +908,7 @@ class LBFGS(_Relaxation):
         if cell:
             h = np.array(self.evaluator.cell, dtype=np.float64)
             self._cell_t[0].copy_(torch.as_tensor(h.T.copy(), device=dev))
-            kappa = abs(np.linalg.det(h)) ** (1.0 / 3.0)
+            kappa = _volume(h) ** (1.0 / 3.0)
             self._cell_state = lbfgs_prepare_cell_state(
                 self._atom_ptr_t,
                 self._cell_t,
@@ -969,19 +917,7 @@ class LBFGS(_Relaxation):
                 device=dev,
             )
 
-    def _stress(self, h: np.ndarray) -> np.ndarray:
-        """The stress that drives the kernel's cell: tensile-positive, the
-        target pressure folded in, along the mode's free directions."""
-        s = -self._enthalpy_virial(h) / abs(np.linalg.det(h))
-        if self.relax_cell == "isotropic":
-            return np.trace(s) / 3.0 * np.eye(3)
-        if self.relax_cell == "orthorhombic":
-            return np.diag(np.diag(s))
-        return s
-
     def _move(self) -> None:
-        from nvalchemiops.torch.lbfgs import lbfgs_step_coord, lbfgs_step_coord_cell
-
         if self.relax_cell is None:
             lbfgs_step_coord(
                 self._x, self._f, self._state, self._batch_t, maxstep=self.maxstep

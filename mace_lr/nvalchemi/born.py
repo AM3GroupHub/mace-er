@@ -58,6 +58,6 @@ def edge_born_response(g, vec, edge_index, edge_mask, n_node: int) -> torch.Tens
 
 
 def field_force(born: torch.Tensor, efield: Any) -> torch.Tensor:
-    """``F_i = Z_i^T E`` for ``born`` ``(nf, nloc, 3, 3)`` and a field in V/Å; eV/Å."""
+    """``F_i = Z_i^T E`` for ``born`` ``(n, 3, 3)`` and a field in V/Å; eV/Å."""
     e = torch.as_tensor(efield, dtype=born.dtype, device=born.device).reshape(3)
-    return torch.einsum("fiab,a->fib", born, e)
+    return torch.einsum("a,iab->ib", e, born)

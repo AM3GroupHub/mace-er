@@ -11,9 +11,8 @@ the gather: the projection onto the total charge, and the reciprocal sum
 (a structure factor over every atom; splitting it across ranks gave 2.0 %
 error at 2 ranks and 36.5 % at 8 in deepmd-lr's measurements).
 
-**The model seam.** deepmd-lr captured DeePMD's descriptor features and took
-three backward passes per partition. MACE takes the engine's edge vectors
-directly (:class:`~mace_lr.nvalchemi.model_api.EngineModel`), so those vectors
+**The model seam.** MACE takes the engine's edge vectors directly
+(:class:`~mace_lr.nvalchemi.model_api.EngineModel`), so those vectors
 -- a differentiable function of the partition's node coordinates and the
 strain -- are the only leaf, and one backward per partition gives the
 short-range force, the charge-response force and both virials::
@@ -96,6 +95,34 @@ def symmetric_strain(dtype, device) -> tuple[torch.Tensor, torch.Tensor]:
     return eps, strain
 
 
+def _as_tensor(value: Any, device, dtype=torch.float64) -> torch.Tensor:
+    """``value``, a tensor or anything ``np.asarray`` takes, as a detached
+    ``dtype`` tensor on ``device``."""
+    if isinstance(value, torch.Tensor):
+        return value.detach().to(device=device, dtype=dtype)
+    return torch.as_tensor(
+        np.asarray(value, dtype=np.float64), dtype=dtype, device=device
+    )
+
+
+def _check_options(model: EngineModel, edge_padding: str, response_mode: str) -> None:
+    """Refuse an unknown edge layout or response mode, and the masked layout
+    for a model whose padding edges would not be inert."""
+    if edge_padding not in EDGE_PADDINGS:
+        raise ValueError(
+            f"edge_padding must be one of {EDGE_PADDINGS}, got {edge_padding!r}"
+        )
+    if response_mode not in RESPONSE_MODES:
+        raise ValueError(
+            f"response_mode must be one of {RESPONSE_MODES}, got {response_mode!r}"
+        )
+    if edge_padding == "masked" and not model.padding_is_inert:
+        raise ValueError(
+            "edge_padding='masked' needs edges beyond r_max to be inert, which "
+            "this model's interaction block does not guarantee; use 'compact'"
+        )
+
+
 def _current_device(device) -> contextlib.AbstractContextManager:
     """Make ``device`` the CUDA current device for the block (cheap, thread-local)."""
     device = torch.device(device)
@@ -140,13 +167,8 @@ def partition_graph(
     (the recompute pass). Returns ``(graph, node_type_flat, node_coord)``,
     ``node_coord`` being the unstrained leaf.
     """
-    coord_t = (
-        coord
-        if isinstance(coord, torch.Tensor)
-        else torch.as_tensor(np.asarray(coord, dtype=np.float64))
-    )
     v = part.views(device, dtype)
-    c = coord_t.detach().to(device=device, dtype=dtype)
+    c = _as_tensor(coord, device, dtype)
     if part.is_whole_system:
         nodes = c
     else:
@@ -185,13 +207,7 @@ def partition_graph(
         nlist.search(nodes)
     leaf = node_coord if requires_grad else node_coord.detach()
     if edge_padding == "compact":
-        # The count is read once per search; a second graph over the same
-        # search (the recompute pass) reuses it.
-        graph = nlist.graph(
-            leaf, strain, dtype=dtype, compact=True,
-            n_real=None if search else getattr(nlist, "_compact_n", None),
-        )  # fmt: skip
-        nlist._compact_n = graph.edge_index.shape[1]
+        graph = nlist.graph(leaf, strain, dtype=dtype, compact=True)
     else:
         graph = nlist.graph(leaf, strain, dtype=dtype, pad_length=pad_length)
     return graph, node_type.reshape(-1), node_coord
@@ -243,10 +259,7 @@ def evaluate_partitioned(
     ``sqrt(eps_inf)``; energies and forces use the model's own charges.
     """
     model = as_engine_model(model)
-    if response_mode not in RESPONSE_MODES:
-        raise ValueError(f"response_mode must be one of {RESPONSE_MODES}")
-    if edge_padding not in EDGE_PADDINGS:
-        raise ValueError(f"edge_padding must be one of {EDGE_PADDINGS}")
+    _check_options(model, edge_padding, response_mode)
     charge_filter = check_charge_filter(charge_filter)
     if charge_filter is not None and compute_born:
         raise NotImplementedError(
@@ -255,12 +268,6 @@ def evaluate_partitioned(
         )
     rcut = model.get_rcut()
     pad_length = 2.0 * rcut
-    if edge_padding == "masked" and not model.padding_is_inert:
-        raise ValueError(
-            "edge_padding='masked' needs edges beyond r_max to be inert; this "
-            "model's non-linear interaction block (apply_cutoff=True) leaks. Use "
-            "edge_padding='compact'."
-        )
     long_range = model.has_long_range
     if long_range and long_range_energy is None:
         raise ValueError(
@@ -274,11 +281,7 @@ def evaluate_partitioned(
 
     parts = partitions
     if parts is None:
-        host = (
-            coord.detach().cpu().numpy()
-            if isinstance(coord, torch.Tensor)
-            else np.asarray(coord, dtype=np.float64)
-        )
+        host = _as_tensor(coord, "cpu").numpy()
         parts = partition_system(host, cell, rcut, n_partitions, pbc)
     model.check_supported(
         len(parts) if not parts[0].is_whole_system else 1, compute_born
@@ -294,13 +297,7 @@ def evaluate_partitioned(
         replicas = device_replicas(model, devices)
 
     home = torch.device(devices[0])
-    coord_t = (
-        coord.detach().to(device=home, dtype=dtype)
-        if isinstance(coord, torch.Tensor)
-        else torch.as_tensor(
-            np.asarray(coord, dtype=np.float64), dtype=dtype, device=home
-        )
-    )
+    coord_t = _as_tensor(coord, home, dtype)
     n_atoms = coord_t.shape[0]
     force = torch.zeros((n_atoms, 3), dtype=dtype, device=home)
     atom_energy = torch.zeros(n_atoms, dtype=dtype, device=home)

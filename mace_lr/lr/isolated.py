@@ -27,7 +27,7 @@ with ``k(r) = erf(alpha r)/r``. Exact for any cotangent, so nothing inspects
 block functions are plain torch; on CUDA they run under ``torch.compile``,
 where inductor fuses each block into one reduction kernel: 30 ms per pass for
 27,000 atoms in float32 on a GB10, against 1.25 s eager. Second derivatives
-are not available through this path (the backward is ``once_differentiable``):
+are not available through this path (``create_graph=True`` is refused):
 Hessians and force training on isolated graphs use the dense kernel, which
 :class:`~mace_lr.lr.term.LongRangeEnergy` keeps for small graphs
 (``isolated_kernel``).
@@ -42,9 +42,9 @@ from __future__ import annotations
 
 import math
 import warnings
+from functools import cache
 
 import torch
-from torch.autograd.function import once_differentiable
 
 __all__ = ["COMPILE_MIN_ATOMS", "DEFAULT_CHUNK", "isolated_erf_energy_chunked"]
 
@@ -122,21 +122,17 @@ def _grad_block(
 
 
 # ---------------------------------------------------------------- compilation
-_COMPILED: dict[str, tuple] = {}
 _COMPILE_OK = True
 
 
+@cache
 def _compiled_blocks() -> tuple:
-    fns = _COMPILED.get("fns")
-    if fns is None:
-        # Static shapes: a system has one N for the life of a run, and the
-        # specialised kernel is the fast one. A new N recompiles.
-        fns = (
-            torch.compile(_energy_block, dynamic=False),
-            torch.compile(_grad_block, dynamic=False),
-        )
-        _COMPILED["fns"] = fns
-    return fns
+    # Static shapes: a system has one N for the life of a run, and the
+    # specialised kernel is the fast one. A new N recompiles.
+    return (
+        torch.compile(_energy_block, dynamic=False),
+        torch.compile(_grad_block, dynamic=False),
+    )
 
 
 def _call(compiled_fn, eager_fn, *args):
@@ -147,9 +143,10 @@ def _call(compiled_fn, eager_fn, *args):
             return compiled_fn(*args)
         except Exception as exc:  # no inductor backend, no triton for this device ...
             _COMPILE_OK = False
+            message = str(exc).split("\n", 1)[0]
             warnings.warn(
                 "torch.compile of the isolated erf kernel failed "
-                f"({type(exc).__name__}: {str(exc).splitlines()[0]}); running the "
+                f"({type(exc).__name__}: {message}); running the "
                 "eager blocks from now on (same result, several times slower)",
                 RuntimeWarning,
                 stacklevel=3,
@@ -200,8 +197,15 @@ class _IsolatedErf(torch.autograd.Function):
         return (0.5 * charges * kq)[:n]
 
     @staticmethod
-    @once_differentiable
     def backward(ctx, grad_energy):
+        # once_differentiable can silently detach these partials while a
+        # position-dependent charge head still supplies an incomplete graph.
+        if torch.is_grad_enabled():
+            raise RuntimeError(
+                "the chunked isolated kernel supports first derivatives only; "
+                "use isolated_kernel='dense' for force training or Hessians "
+                "and raise max_isolated_atoms if needed (dense O(N^2) memory)"
+            )
         positions, charges, batch, index = ctx.saved_tensors
         n, chunk = ctx.n, ctx.chunk
         n_pad = positions.shape[0]
@@ -245,7 +249,8 @@ def isolated_erf_energy_chunked(
     The same contract as :func:`~mace_lr.lr.reference.ewald_torch.isolated_erf_energy_per_atom`
     (no self term, no cutoff, pairs within a graph when ``batch`` is given),
     in blocks of ``chunk`` rows with analytic first derivatives with respect
-    to ``positions`` and ``charges``; no second derivatives. ``compile=None``
+    to ``positions`` and ``charges``; ``create_graph=True`` is refused.
+    ``compile=None``
     compiles the blocks on CUDA from :data:`COMPILE_MIN_ATOMS` atoms, ``True``
     and ``False`` force it either way. float32 and float64 alike.
     """
@@ -262,6 +267,8 @@ def isolated_erf_energy_chunked(
         raise ValueError(f"chunk must be >= 1, got {chunk}")
     if n == 0:
         return torch.zeros(0, dtype=positions.dtype, device=positions.device)
+    # Small clusters need only one block, without padding up to DEFAULT_CHUNK.
+    chunk = min(int(chunk), n)
     if batch is None:
         batch = torch.zeros(n, dtype=torch.long, device=positions.device)
     else:

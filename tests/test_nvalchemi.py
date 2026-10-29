@@ -1534,8 +1534,9 @@ class TestCluster:
             model, atype, atoms.cell.array, devices=[DEVICE], pbc=CLUSTER_PBC,
             memory_headroom=None,
         )  # fmt: skip
+        ev(atoms.get_positions())  # establish the original neighbour-list box
         far = atoms.get_positions()
-        far[0] += np.array([0.0, 0.0, 35.0])  # 15 A beyond the box face
+        far[:3] += np.array([0.0, 0.0, 35.0])  # a molecule beyond the original box
         ref = serial(model, far, atype, atoms.cell.array, pbc=CLUSTER_PBC)
         e, f = ev(far)
         assert float(e) == pytest.approx(ref["energy"], abs=1e-8)

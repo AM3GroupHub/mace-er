@@ -127,6 +127,17 @@ def test_isolated_and_slab(device):
     check(slab, to_batch([rocksalt_slab()], device=device), 1e-6, device)
 
 
+@pytest.mark.parametrize("kernel", ["auto", "chunked"])
+@pytest.mark.parametrize("outputs", [{"training": True}, {"compute_hessian": True}])
+def test_chunked_isolated_refuses_force_training_and_hessians(kernel, outputs, device):
+    settings = lr()
+    settings["reciprocal"].update(isolated_kernel=kernel, max_isolated_atoms=2)
+    model = make_model(lr_arguments=settings, device=device)
+    atoms = water_cluster(1, seed=0)
+    with pytest.raises(RuntimeError, match="first derivatives only"):
+        model(to_batch([atoms], device=device), **outputs)
+
+
 def test_charge_filter_envelope_and_charged_system(device):
     filt = make_model(
         lr_arguments={**lr(), "charge_filter": [0.05, 0.02]}, device=device

@@ -369,9 +369,44 @@ class TestChunkedKernel:
             return isolated_erf_energy_chunked(p, c, ALPHA, chunk=2, compile=False)
 
         assert torch.autograd.gradcheck(fn, inputs, eps=1e-6, atol=1e-6)
-        (grad,) = torch.autograd.grad(fn(*inputs).sum(), inputs[0], create_graph=True)
-        with pytest.raises(RuntimeError):
-            torch.autograd.grad(grad.pow(2).sum(), inputs[1])
+        with pytest.raises(RuntimeError, match="first derivatives only"):
+            torch.autograd.grad(fn(*inputs).sum(), inputs[0], create_graph=True)
+
+    def test_position_dependent_charges_cannot_hide_a_missing_double_backward(self):
+        pos = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.2, 0.3]], requires_grad=True)
+        weight = torch.tensor(0.6, requires_grad=True)
+        q = weight * torch.sin(pos[:, 0] + 0.4)
+        energy = isolated_erf_energy_chunked(pos, q, ALPHA).sum()
+        # once_differentiable alone silently detaches dE/dq: the charge head
+        # still supplies a graph, so a force loss can return a partial gradient.
+        with pytest.raises(RuntimeError, match="first derivatives only"):
+            torch.autograd.grad(energy, pos, create_graph=True)
+
+    def test_compile_failure_warns_once_and_preserves_energy_and_forces(
+        self, monkeypatch
+    ):
+        import mace_lr.lr.isolated as isolated
+
+        calls = []
+
+        def unavailable(*args):
+            calls.append(1)
+            raise RuntimeError()  # even an empty message must allow the fallback
+
+        monkeypatch.setattr(isolated, "_COMPILE_OK", True)
+        monkeypatch.setattr(
+            isolated, "_compiled_blocks", lambda: (unavailable, unavailable)
+        )
+        pos, q = cluster(n=5)
+        weights = torch.linspace(-1.0, 1.0, len(q))
+        expected = self.grads(isolated_erf_energy_per_atom, pos, q, weights)
+        with pytest.warns(RuntimeWarning, match="torch.compile") as caught:
+            actual = self.grads(
+                isolated_erf_energy_chunked, pos, q, weights, chunk=2, compile=True
+            )
+        assert len(calls) == len(caught) == 1
+        for a, b in zip(actual, expected, strict=True):
+            torch.testing.assert_close(a, b, atol=1e-13, rtol=0)
 
     def test_coincident_atoms_stay_finite(self, device):
         pos2 = torch.zeros((2, 3), dtype=DT, device=device)

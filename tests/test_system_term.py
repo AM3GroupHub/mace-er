@@ -254,6 +254,16 @@ def test_the_isolated_system_term_matches_the_training_term(device):
     assert float((single - system).abs().max()) < 1e-5
 
 
+@pytest.mark.parametrize(
+    "dtype", [torch.int64, torch.float16, torch.bfloat16, "float16"]
+)
+def test_isolated_kernel_rejects_unsupported_dtypes(dtype):
+    from mace_lr.lr.system import SystemIsolatedEnergy
+
+    with pytest.raises(ValueError, match="kernel_dtype"):
+        SystemIsolatedEnergy(kernel_dtype=dtype)
+
+
 def test_long_range_energy_for_a_cluster():
     from mace_lr.lr.system import SystemIsolatedEnergy
 

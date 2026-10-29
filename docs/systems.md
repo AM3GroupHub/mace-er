@@ -19,7 +19,10 @@ atoms per batch (default 5,000); and the chunked one of `mace_lr.lr.isolated`,
 O(chunk N) memory and first derivatives only, which `"auto"` (the default)
 takes beyond that cap, so a 27,000-atom droplet evaluates in the ASE
 calculator and in the MD engine ([md.md](md.md#clusters-and-molecules)).
-`"dense"` keeps the refusal above the cap.
+`"dense"` keeps the refusal above the cap. The chunked kernel rejects
+`create_graph=True`, including force training and Hessians, before returning
+derivatives. For those workloads, use `"dense"` and keep the isolated batch
+within the cap, or increase it if memory permits.
 
 ## Charged systems
 

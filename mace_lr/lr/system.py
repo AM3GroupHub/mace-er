@@ -416,8 +416,8 @@ _KERNEL_DTYPES = {"float32": torch.float32, "float64": torch.float64}
 
 
 def _as_dtype(value: Any) -> torch.dtype | None:
-    if value is None or isinstance(value, torch.dtype):
-        return value
+    if value is None:
+        return None
     name = str(value).removeprefix("torch.")
     if name not in _KERNEL_DTYPES:
         raise ValueError(

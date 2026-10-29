@@ -41,7 +41,7 @@ def read_structure(path: Any, index: int = -1, vacuum: float = DEFAULT_VACUUM) -
     No periodic axis is a molecule or a cluster: it comes back as read. The
     long-range sum is then the direct one over every pair, and the neighbour
     list searches its own bounding box of the atoms, so the file's cell, if
-    any, is never read (none is fine). One open axis among two periodic ones
+    any, is never read (none is fine). One periodic axis among two open ones
     -- a wire -- is refused.
 
     Atoms the file holds fixed (POSCAR's selective dynamics ``F F F``,

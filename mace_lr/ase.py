@@ -141,11 +141,7 @@ class LongRangeCalculator(MACECalculator):
             return  # slabs and molecules keep the model's settings
         cell = torch.tensor(np.asarray(atoms.cell.array), dtype=torch.float64)
         for model in self._pme_models():
-            term = model.long_range_energy
-            follow = term.mesh_follow_cell
-            term.mesh_follow_cell = True
-            mesh = term.mesh_for_cell(cell)
-            term.mesh_follow_cell = follow
+            mesh = model.long_range_energy.mesh_for_cell(cell, follow=True)
             model.set_long_range(mesh_dimensions=list(mesh), mesh_follow_cell=False)
         self._mesh_frozen = True
 

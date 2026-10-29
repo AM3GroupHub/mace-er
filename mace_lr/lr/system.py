@@ -52,8 +52,7 @@ from mace_lr.lr.term import (
     _require_nvalchemiops,
     _slab_per_atom,
     check_reciprocal_settings,
-    default_mesh_spacing,
-    follow_cell_mesh,
+    pme_mesh,
 )
 from mace_lr.units import COULOMB_CONSTANT_EV_A
 
@@ -252,12 +251,7 @@ class SystemLongRangeEnergy(torch.nn.Module):
         if all(m is not None for m in dims):
             return tuple(dims)
         lengths = torch.linalg.norm(cell.detach(), dim=-1).max(dim=0).values
-        return tuple(
-            int(m)
-            if m is not None
-            else max(int(math.ceil(float(length) / self.mesh_spacing)), 2)
-            for m, length in zip(dims, lengths, strict=True)
-        )
+        return pme_mesh(lengths.tolist(), self.alpha, self.mesh_spacing, dims, False)
 
     def forward(
         self,
@@ -517,15 +511,12 @@ def system_mesh(settings: dict[str, Any], cell: Any) -> tuple[int, int, int]:
         cell = cell.detach().cpu().numpy()
     lengths = np.linalg.norm(np.asarray(cell, dtype=np.float64).reshape(3, 3), axis=1)
     alpha = float(settings.get("alpha", DEFAULT_ALPHA))
-    spacing = settings.get("mesh_spacing") or default_mesh_spacing(alpha)
-    dims = settings.get("mesh_dimensions") or [None, None, None]
-    asked = [
-        int(n) if n is not None else math.ceil(length / spacing - 1e-9)
-        for n, length in zip(dims, lengths, strict=True)
-    ]
-    return tuple(
-        max(n, follow_cell_mesh(alpha, length))
-        for n, length in zip(asked, lengths, strict=True)
+    return pme_mesh(
+        lengths.tolist(),
+        alpha,
+        settings.get("mesh_spacing"),
+        settings.get("mesh_dimensions"),
+        follow=True,
     )
 
 

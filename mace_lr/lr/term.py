@@ -212,6 +212,35 @@ def follow_cell_mesh(alpha: float, length: float) -> int:
     return max(int(math.ceil(2.0 * alpha * length - 1e-9)), 2)
 
 
+def pme_mesh(
+    lengths: Any, alpha: float, spacing: float | None, dims: Any, follow: bool
+) -> tuple[int, int, int]:
+    """The PME mesh for cell vectors of ``lengths`` A: the one rule of the
+    training term, the ASE calculator and the MD engine.
+
+    Without ``follow`` (training): a fixed ``dims`` entry as given, else
+    ``ceil(L / spacing)``, at least 2. With ``follow`` (simulation, the
+    calculator's ``mesh_follow_cell`` and the engine): every axis at least
+    ``ceil(2 alpha L)``, so never coarser than ``1/(2 alpha)``; a fixed entry
+    never shrinks and a spacing-derived one is taken with a 1e-9 tolerance
+    at exact multiples of the spacing.
+    """
+    dims = dims if dims is not None else (None, None, None)
+    spacing = spacing or default_mesh_spacing(alpha)
+    if not follow:
+        return tuple(
+            int(m) if m is not None else max(int(math.ceil(length / spacing)), 2)
+            for m, length in zip(dims, lengths, strict=True)
+        )
+    return tuple(
+        max(
+            int(m) if m is not None else int(math.ceil(length / spacing - 1e-9)),
+            follow_cell_mesh(alpha, length),
+        )
+        for m, length in zip(dims, lengths, strict=True)
+    )
+
+
 def check_reciprocal_settings(
     method: str,
     alpha: Any,
@@ -663,28 +692,18 @@ class LongRangeEnergy(torch.nn.Module):
         return cls(**data)
 
     # --------------------------------------------------------------- helpers
-    def mesh_for_cell(self, cell: torch.Tensor) -> tuple[int, int, int]:
-        """PME mesh for one (3, 3) cell: fixed dimensions, or ceil(|a_i| / h).
-
-        With ``mesh_follow_cell`` a fixed axis grows to ``ceil(2 alpha L)``
-        when the cell outgrows it (deepmd-lr's rule: never coarser than
-        ``h = 1/(2 alpha)``); it never shrinks below the configured size.
-        """
-        lengths = cell.detach().norm(dim=-1).tolist()
-        dims = (
-            self.mesh_dimensions
-            if self.mesh_dimensions is not None
-            else (None, None, None)
-        )
-        return tuple(
-            (
-                max(int(m), follow_cell_mesh(self.alpha, length))
-                if self.mesh_follow_cell
-                else int(m)
-            )
-            if m is not None
-            else max(int(math.ceil(length / self.mesh_spacing)), 2)
-            for m, length in zip(dims, lengths, strict=True)
+    def mesh_for_cell(
+        self, cell: torch.Tensor, follow: bool | None = None
+    ) -> tuple[int, int, int]:
+        """PME mesh for one (3, 3) cell (:func:`pme_mesh`): fixed dimensions,
+        or ceil(|a_i| / h); with ``follow`` (default: ``mesh_follow_cell``)
+        never coarser than ``1/(2 alpha)`` on any axis, as in the MD engine."""
+        return pme_mesh(
+            cell.detach().norm(dim=-1).tolist(),
+            self.alpha,
+            self.mesh_spacing,
+            self.mesh_dimensions,
+            self.mesh_follow_cell if follow is None else follow,
         )
 
     def _prepare_slabs(

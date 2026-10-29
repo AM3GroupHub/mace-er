@@ -20,7 +20,7 @@ long-range term and fails on a GPU shared with another job.
 | the model | `test_charge_head`, `test_joint_model`, `test_pbc_dispatch`, `test_one_layer`, `test_graph_forward` |
 | registration with MACE | `test_plugin_registration`, `test_state_dict_keys`, `test_finetune_charge_head`, `test_charge_head_map` |
 | training features | `test_charge_filter`, `test_neutrality_loss`, `test_mesh_follow`, `test_training_smoke` |
-| tools | `test_ase_calculator`, `test_cli_tools`, `test_wall_scan`, `test_md_conservation` |
+| tools | `test_ase_calculator`, `test_cli_tools`, `test_md_conservation` |
 | the MD engine | `test_nlist`, `test_nvalchemi`, `test_born`, `test_md`, `test_thermo`, `test_sync` |
 | cuEquivariance | `test_cueq` (skipped without the packages) |
 
@@ -33,7 +33,7 @@ mace_lr/
   fitting/    the charge head, projection, charge filter
   lr/         the long-range term: term.py (training, per-graph dispatch),
               system.py (MD, one system, no host reads), reference/ (pure torch)
-  cli/        mace_lr_run_train, _eval_configs, _diagnose, _headroom, _wall_scan
+  cli/        mace_lr_run_train, _eval_configs, _diagnose
   nvalchemi/  the GPU MD engine (neighbour list, partitioning, evaluator, integrators)
   ase.py      LongRangeCalculator
   io.py       load_model, data_loader (shared by the tools and the engine)

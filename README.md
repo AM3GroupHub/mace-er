@@ -91,7 +91,7 @@ curriculum that trains the charge head from energies and forces alone is
 | [Installation](docs/installation.md) | environment, pins, smoke test |
 | [Training](docs/training.md) | the `long_range` block, CLI flags, charge heads, α and the mesh, multi-head, fine-tuning, charge filter, neutrality penalty, what to watch |
 | [Systems](docs/systems.md) | bulk cells, slabs, molecules and charged systems |
-| [Evaluation and diagnostics](docs/evaluation.md) | the ASE calculator, `mace_lr_eval_configs`, `mace_lr_diagnose`, `mace_lr_headroom`, `mace_lr_wall_scan` |
+| [Evaluation and diagnostics](docs/evaluation.md) | the ASE calculator, `mace_lr_eval_configs`, `mace_lr_diagnose` |
 | [Molecular dynamics](docs/md.md) | the GPU engine: integrators, relaxation, multi-GPU, Born charges and fields, checkpoints |
 | [Conventions](docs/conventions.md) | the energy split, units, the Coulomb constant, stress sign, numerical caveats |
 | [Troubleshooting](docs/troubleshooting.md) | errors and refusals you may meet, and why |

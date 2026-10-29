@@ -65,8 +65,9 @@ MACE's scale/shift and E0. In multi-head training an `mlp` head's
 charge at short contacts. Bounded radial functions do not prevent the
 higher-order features and charge readouts from extrapolating to large
 magnitudes under compression; the resulting electrostatic attraction can
-overwhelm the repulsive wall. `mace_lr_wall_scan` separates the short-range
-and long-range energy changes to help diagnose this failure.
+overwhelm the repulsive wall. Before MD, check short contacts with a
+compression scan of your own (one pair in a real frame, watching the short-
+and long-range energy changes and the two charges).
 
 For every edge `x = r_ij / (R_i + R_j)` with `R` the covalent radii (the
 contact scale ZBL and the Agnesi transform use), a smooth step is 0 below

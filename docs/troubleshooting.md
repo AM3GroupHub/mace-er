@@ -52,6 +52,6 @@ wrong. The message names the fix; this page says why.
 | `charge_filter cannot be combined with Born charges` | the Born tensor is built from unfiltered charges | `charge_filter=False` |
 | `atom i is … outside the cell along the open axis` | past the face the long-range sum puts the atom across the vacuum | more vacuum (`read_structure(..., vacuum=30.0)`) |
 | `RelaxationError: … energy rose` / `topology` / `not converged` | the relaxation went somewhere the model should not go | pre-relax with a classical force field; `check=False` to accept |
-| `MDInstabilityError` | the temperature passed `max_temperature` | smaller timestep, relax first, check the wall scan ([evaluation.md](evaluation.md)) |
+| `MDInstabilityError` | the temperature passed `max_temperature` | smaller timestep, relax first, check short contacts (the charge envelope, [training.md](training.md)) |
 | `a device ran out of memory, so the halo skin was reduced` | the halo was too large for the device | nothing; or `response_mode="recompute"` |
 | a slow energy drift in NVE that does not shrink with the timestep | PME's energy/gradient culling floor | use a smaller drift budget, or `method: ewald` to confirm |

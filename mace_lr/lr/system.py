@@ -285,8 +285,9 @@ class SystemLongRangeEnergy(torch.nn.Module):
             raise ValueError(
                 "The long-range term requires a periodic cell, but box is "
                 "None. Ewald summation is only defined under periodic "
-                "boundary conditions; for an isolated system use a real-space "
-                "Coulomb or DSF term instead."
+                "boundary conditions. A molecule or cluster takes the direct "
+                "isolated sum instead: give it pbc all False "
+                "(system_long_range_energy then builds SystemIsolatedEnergy)."
             )
         _check_inputs(coord, charge)
 

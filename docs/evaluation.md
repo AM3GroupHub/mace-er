@@ -92,49 +92,19 @@ Reports:
 - with `--check-mesh`, the PME error against the explicit Ewald sum **on the
   model's own mesh** — exit status 1 above 1e-4 relative.
 
-## `mace_lr_headroom`: will long range help on this data?
-
-```bash
-mace_lr_headroom --configs train.xyz --r_max 6.0 --charges "O:-0.8,H:0.4"
-mace_lr_headroom --configs train.xyz --r_max 6.0 --model water.model
-```
-
-The RMS Coulomb force from everything **beyond** `r_max` (the exact Ewald
-total minus the bare sum inside the cutoff — what a cutoff model cannot
-represent), relative to the label force RMS, for nominal per-element charges
-or a trained model's. A large fraction means a short-range model has a hard
-floor on this data; a fraction near zero means the long-range term has little
-to add. Run it before spending GPU time.
-
-## `mace_lr_wall_scan`: what happens at short distances?
-
-```bash
-mace_lr_wall_scan --model water.model --configs test.xyz \
-  --pairs O-H:1.0:0.45:23 O-O:2.8:1.0:37 H-H:1.6:0.5:23 \
-  --floors '{"O-H": 0.87, "O-O": 2.35, "H-H": 1.27}' --json wall.json --png wall.png
-```
-
-Compresses one pair in a real frame (pair spec `A-B:start:stop:points`, Å)
-and records the total, short- and long-range energy change and the two
-charges. Below each pair's data floor (the shortest distance in the training
-data) it checks that the energy rises monotonically, is repulsive (at least
-half the scaled ZBL wall), that the long-range part and the charges stay
-bounded, and that nothing is NaN. Exit status 1 on any failure. Run it on
-every model meant for MD: the charge head is the first thing to misbehave on
-geometries it never saw.
-
 ## Born charges against DFT
 
 The comparison of the engine's Born tensors with a DFT `BEC` column is not
-part of the package: it is the untracked experiment script
+part of the repository: it is a local, git-ignored experiment script,
 `experiments/test_eval/eval_bec.py` (deepmd-lr's `test_eval` protocol:
 `--fit_configs` fits `√ε∞` on the validation set by least squares, the test
 set is evaluated at that value, `--eps_inf` values are reported too, and
 `--arrays` writes the tensors for parity plots). It uses the engine's
 `compute_born` on the conventional sign branch, which needs a receptive field
-of one `r_max` (one layer, or local blocks for layers 2+); for any depth, `mace_lr.model.born.born_charges_reference(model,
-atoms)` takes the explicit autograd Jacobian instead (slow, and the cell must
-be larger than twice `receptive_hops × r_max`).
+of one `r_max` (one layer, or local blocks for layers 2+); for any depth,
+`mace_lr.model.born.born_charges_reference(model, atoms)` takes the explicit
+autograd Jacobian of the batched model instead, an independent check (slow,
+and the cell must be larger than twice `receptive_hops × r_max`).
 
 ## Python access
 

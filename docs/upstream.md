@@ -18,7 +18,7 @@ upstream defects found along the way. Paths are relative to the installed
 | foundation-fine-tuning gate accepts the alias | `tools/model_script_utils.py:79-83` (literal list), `116-118` (rename) | add `"MACELR"` to the list; rename to `FoundationMACELR` |
 | vendored `extract_config_mace_model` (+ `lr_arguments` in the config) | `tools/scripts_utils.py:227-229` (class-name early return), body `227-325` | add `"MACELR"` and serialise `lr_arguments` |
 | `get_params_options` gains a `charge_readouts` group | `tools/scripts_utils.py:786-878` | one more parameter group (no catch-all exists today) |
-| `remove_pt_head` — not patched; MACELR obeys its substring rules | `tools/scripts_utils.py:388-461` (`397`, `405`, `415-458`) | nothing, provided the naming rule holds |
+| `remove_pt_head`'s slicing rules — kept: MACELR's state-dict keys obey its substring rules (`tests/test_state_dict_keys.py`); the wrapper below only adds the `charge_head_map` step | `tools/scripts_utils.py:388-461` (`397`, `405`, `415-458`) | nothing, provided the naming rule holds |
 | vendored `extract_config_mace_model` stores a real `MLP_irreps` for one-layer models (0.3.15 stores the int `1`, which crashes `remove_pt_head`) | `tools/scripts_utils.py:258-262, 283-287` | `o3.Irreps("1x0e")` for `num_interactions == 1` (0.3.16 does this) |
 | `remove_pt_head` wrapper (also rebound in `cli/run_train.py`, `cli/select_head.py`): a head mapped by `charge_head_map` takes its owner's sliced charge head | `tools/scripts_utils.py:369-461` | nothing upstream; MACELR-specific |
 | `get_loss_fn` / `get_swa` wrapped (bound in `cli/run_train.py`) to add the neutrality penalty | `tools/scripts_utils.py:629-780` | a loss-wrapper hook |

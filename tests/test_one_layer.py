@@ -25,6 +25,7 @@ from mace_lr.model import MACELR
 from tests.model_utils import (
     REFERENCE_LR,
     base_config,
+    lr_args,
     make_model,
     make_short_range_model,
     rocksalt,
@@ -40,11 +41,7 @@ MLP = {"type": "mlp", "neuron": [16, 12]}
 
 
 def _lr(charge_net):
-    return {
-        "charge_net": charge_net,
-        "reciprocal": {"alpha": 0.5, "method": "reference"},
-        "heads_enabled": {"pt_head": False},
-    }
+    return lr_args(charge_net, heads_enabled={"pt_head": False}, accuracy=None)
 
 
 class TestExtractConfig:

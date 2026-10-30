@@ -17,16 +17,16 @@ from mace.tools import scripts_utils
 from mace_lr import register
 from mace_lr.argcheck import LongRangeSettings
 from mace_lr.model import MACELR
-from tests.model_utils import make_model, rocksalt, to_batch, water_box
+from tests.model_utils import REFERENCE_LR as LR
+from tests.model_utils import lr_args, make_model, rocksalt, to_batch, water_box
 
 HEADS = ("dft", "mace")
-LR = {"reciprocal": {"alpha": 0.5, "method": "reference", "accuracy": 1e-9}}
 COPY = {"type": "copy_readouts"}
 MLP = {"type": "mlp", "neuron": [16]}
 
 
 def _model(charge_net=COPY, mapping=None, device="cpu"):
-    lr = {**LR, "charge_net": charge_net}
+    lr = lr_args(charge_net)
     if mapping is not None:
         lr["charge_head_map"] = mapping
     return make_model(lr_arguments=lr, heads=HEADS, device=device)

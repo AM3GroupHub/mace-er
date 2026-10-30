@@ -14,17 +14,13 @@ import torch
 from mace.tools import AtomicNumberTable, model_script_utils
 
 from mace_lr import register
-from tests.model_utils import Z_TABLE, make_model, to_batch, water_box
+from tests.model_utils import Z_TABLE, lr_args, make_model, to_batch, water_box
 
 HEADS = ("pt_head", "ft")
 
 
 def _lr(charge_net):
-    return {
-        "charge_net": charge_net,
-        "reciprocal": {"alpha": 0.5, "method": "reference", "accuracy": 1e-9},
-        "heads_enabled": {"pt_head": True},
-    }
+    return lr_args(charge_net, heads_enabled={"pt_head": True})
 
 
 @pytest.mark.parametrize(

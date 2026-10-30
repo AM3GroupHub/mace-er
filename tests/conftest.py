@@ -13,7 +13,6 @@ device       parametrised over "cpu" and, when available, "cuda"; restrict with
 dtype        float64 and float32.
 nondet_tol   tolerance for gradcheck/gradgradcheck through warp kernels that
              accumulate with atomic adds.
-repo_root    path of the checkout (for scripts/ and examples/).
 Markers: ``gpu`` (skipped without CUDA), ``slow`` (needs ``--runslow``).
 """
 
@@ -23,8 +22,6 @@ import mace  # noqa: F401  -- must stay first, see the module docstring
 import mace_lr  # noqa: F401  -- registers the MACELR patches before any test module binds MACE names
 
 # isort: on
-from pathlib import Path
-
 import pytest
 import torch
 
@@ -80,8 +77,3 @@ def dtype(request):
 def nondet_tol() -> float:
     """gradcheck/gradgradcheck nondeterminism tolerance for warp atomic-add kernels."""
     return 1e-8
-
-
-@pytest.fixture(scope="session")
-def repo_root() -> Path:
-    return Path(__file__).resolve().parents[1]

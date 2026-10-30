@@ -12,8 +12,7 @@ exactly onto each graph's total charge. The long-range term then receives
 
 so ``get_outputs`` differentiates ``inter_e + e_lr`` with respect to the
 position leaf and the displacement and returns forces, virials and stress that
-include the electrostatics. (Upstream ``MACELES`` feeds ``GraphContext``'s
-unstrained tensors and has an identically zero long-range virial.)
+include the electrostatics.
 
 ``E_lr`` is added after ``scale_shift`` and outside ``E0``, in eV, and -- by
 project decision -- folded into ``node_energy`` as well, so every per-atom
@@ -51,24 +50,16 @@ from mace_lr.fitting.charge import (
     filter_charges,
     projection_shift,
 )
-from mace_lr.model.graph import graph_e0, short_range_block
+from mace_lr.lr.system import system_long_range_energy
+from mace_lr.lr.term import _BATCH_SETTINGS, _METHOD_SETTINGS, _SUM_SETTINGS
+from mace_lr.model.graph import forward_graph, graph_e0, short_range_block
 from mace_lr.model.hessian import lr_hessians
 
-#: Runtime-swappable reciprocal settings (the term holds no parameters).
+#: Runtime-swappable reciprocal settings (the term holds no parameters):
+#: every setting but ``alpha``.
 RUNTIME_KEYS = (
-    "method",
-    "mesh_spacing",
-    "mesh_dimensions",
-    "spline_order",
-    "k_cutoff",
-    "accuracy",
-    "slab_correction",
-    "pbc",
-    "isolated",
-    "slab_open_axis_length",
-    "max_isolated_atoms",
-    "mesh_follow_cell",
-    "isolated_kernel",
+    *(key for key in _SUM_SETTINGS if key != "alpha"),
+    *_BATCH_SETTINGS,
     # The MD engine's isolated term only: the dtype its all-pairs kernel runs
     # in (default: the model's). Refused by the batched model's term.
     "isolated_dtype",
@@ -112,8 +103,6 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
     Saved models reference the hook by this name: keep it.
     """
     del incompatible_keys
-    if not isinstance(module, MACELR):
-        return
     if _buffer_mismatch(module.lr_alpha, module.lr_settings.alpha):
         raise ValueError(
             f"the loaded state dict carries lr_alpha={float(module.lr_alpha.item())} but this "
@@ -130,7 +119,7 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
             f"{module.lr_settings.charge_net.charge_scale}; the charge head's weights are only "
             "meaningful with the scale they were trained at."
         )
-    envelope = getattr(module, "lr_charge_envelope", None)
+    envelope = module.lr_charge_envelope
     trained_envelope = module.lr_settings.charge_net.envelope
     if envelope is not None and trained_envelope is not None:
         if any(
@@ -153,8 +142,8 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
 
 
 def _charge_heads(module: torch.nn.Module, node_heads: torch.Tensor) -> torch.Tensor:
-    """Head index the charge path sees: ``charge_head_map`` applied (absent on old pickles)."""
-    index = getattr(module, "lr_charge_head_index", None)
+    """Head index the charge path sees: ``charge_head_map`` applied (None on old pickles)."""
+    index = module.lr_charge_head_index
     if index is None:
         return node_heads
     return index[node_heads]
@@ -198,7 +187,7 @@ class MACELR(ScaleShiftMACE):
             )
         super().__init__(**kwargs)
         settings = LongRangeSettings.from_dict(
-            lr_arguments or {}, r_max=float(self.r_max.item()), heads=list(self.heads)
+            lr_arguments or {}, r_max=float(self.r_max.item())
         )
         settings.validate_heads(
             list(self.heads),
@@ -240,9 +229,9 @@ class MACELR(ScaleShiftMACE):
             )
         self.long_range_energy = settings.build_term()
         #: Short-contact envelope on the charges (``charge_net.envelope``, on
-        #: by default): buffers only when configured, so a model with an
-        #: envelope and one without refuse to cross-load, and the post-load
-        #: hook refuses a changed window.
+        #: by default): buffers only when configured (``lr_charge_envelope``
+        #: is None otherwise), so a model with an envelope and one without
+        #: refuse to cross-load, and the post-load hook refuses a changed window.
         self.charge_envelope: list[float] | None = settings.charge_net.envelope
         if self.charge_envelope is not None:
             max_radius = max(
@@ -263,6 +252,8 @@ class MACELR(ScaleShiftMACE):
                 "lr_covalent_radii",
                 torch.tensor(ase.data.covalent_radii, dtype=dtype),
             )
+        else:
+            self.lr_charge_envelope = None
         if settings.charge_filter is not None:
             # Registered only when configured: a checkpoint trained with a
             # filter and one without then refuse to cross-load (missing /
@@ -274,6 +265,19 @@ class MACELR(ScaleShiftMACE):
         #: (c_t, delta) = that filter. Refused in training (see forward).
         self._charge_filter_override: Any = None
         self.register_load_state_dict_post_hook(_check_lr_buffers)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # A model saved by an older version lacks what was added since and
+        # runs as it was saved: no charge_head_map, no charge envelope, no
+        # simulation-time charge-filter override.
+        super().__setstate__(state)
+        for name in (
+            "lr_charge_head_index",
+            "lr_charge_envelope",
+            "_charge_filter_override",
+        ):
+            if not hasattr(self, name):
+                setattr(self, name, None)
 
     # ------------------------------------------------------------------ config
     @property
@@ -301,14 +305,7 @@ class MACELR(ScaleShiftMACE):
         reciprocal = dict(self.lr_settings.reciprocal)
         if reciprocal.get("method") != runtime.get("method", reciprocal.get("method")):
             # switching method: drop the other method's knobs so the term does not refuse them
-            for key in (
-                "mesh_spacing",
-                "mesh_dimensions",
-                "mesh_follow_cell",
-                "spline_order",
-                "k_cutoff",
-                "accuracy",
-            ):
+            for key in _METHOD_SETTINGS:
                 reciprocal.pop(key, None)
         if "accuracy" in runtime and "k_cutoff" not in runtime:
             # Saved settings contain the resolved cutoff. A new accuracy
@@ -350,8 +347,7 @@ class MACELR(ScaleShiftMACE):
         is per system and belongs to the caller), plus the pieces. Nothing is
         batched, reduced or differentiated here.
         """
-        from mace_lr.model.graph import forward_graph  # noqa: PLC0415
-
+        # mace_lr.model.graph's function; this method adds the raw charges.
         out = forward_graph(self, node_attrs, edge_index, vectors, head)
         n = node_attrs.shape[0]
         out["charges_raw"] = self.raw_charges(
@@ -369,7 +365,7 @@ class MACELR(ScaleShiftMACE):
         edge_index: torch.Tensor,
     ) -> torch.Tensor | None:
         """Per-atom short-contact factors (``charge_net.envelope``), None when off."""
-        bounds = getattr(self, "lr_charge_envelope", None)  # absent on old pickles
+        bounds = self.lr_charge_envelope
         if bounds is None:
             return None
         return charge_envelope(
@@ -399,7 +395,7 @@ class MACELR(ScaleShiftMACE):
             )
             * self.lr_q_prefactor
         )
-        if getattr(self, "lr_charge_envelope", None) is not None:
+        if self.lr_charge_envelope is not None:
             if edges is None:
                 raise ValueError(
                     "this model has a charge envelope: raw_charges needs edges"
@@ -419,8 +415,6 @@ class MACELR(ScaleShiftMACE):
         mesh, never coarser than ``1/(2 alpha)``. ``settings`` overrides the
         model's ``reciprocal`` block (alpha may not change).
         """
-        from mace_lr.lr.system import system_long_range_energy  # noqa: PLC0415
-
         block = self._runtime_reciprocal(settings or {})
         return system_long_range_energy(
             block, cell, pbc, default_kernel_dtype=next(self.parameters()).dtype
@@ -429,9 +423,9 @@ class MACELR(ScaleShiftMACE):
     @property
     def effective_charge_filter(self) -> tuple[float, float] | None:
         """The filter forward applies: the override if set, else the trained one."""
-        override = getattr(self, "_charge_filter_override", None)
+        override = self._charge_filter_override
         if override is None:
-            return getattr(self.lr_settings, "charge_filter", None)
+            return self.lr_settings.charge_filter
         return check_charge_filter(override)
 
     def set_charge_filter(self, charge_filter: Any) -> None:
@@ -447,25 +441,23 @@ class MACELR(ScaleShiftMACE):
 
     def extra_repr(self) -> str:
         text = f"alpha={self.lr_settings.alpha}, charge_head={self.lr_settings.charge_net.type}"
-        envelope = getattr(self, "lr_charge_envelope", None)
+        envelope = self.lr_charge_envelope
         if envelope is not None:
             text += f", charge_envelope={[round(float(v), 3) for v in envelope]} r_cov"
         return text
 
     # ---------------------------------------------------------------- forward
-    def forward(
-        self,
+    @staticmethod
+    def _refuse(
         data: dict[str, torch.Tensor],
-        training: bool = False,
-        compute_force: bool = True,
-        compute_virials: bool = False,
-        compute_stress: bool = False,
-        compute_displacement: bool = False,
-        compute_hessian: bool = False,
-        compute_edge_forces: bool = False,
-        compute_atomic_stresses: bool = False,
-        lammps_mliap: bool = False,
-    ) -> dict[str, torch.Tensor | None]:
+        compute_virials: bool,
+        compute_stress: bool,
+        compute_displacement: bool,
+        compute_hessian: bool,
+        compute_atomic_stresses: bool,
+        lammps_mliap: bool,
+    ) -> None:
+        """Refuse the outputs MACELR cannot compute, before anything runs."""
         if lammps_mliap:
             raise RuntimeError(
                 "MACELR needs every atom's position and the cell; the LAMMPS ML-IAP "
@@ -488,6 +480,103 @@ class MACELR(ScaleShiftMACE):
                 "compute_atomic_stresses is not supported by MACELR: the reciprocal-space "
                 "energy has no pairwise (edge) decomposition."
             )
+
+    def _charges(
+        self,
+        data: dict[str, torch.Tensor],
+        node_feats_list: list[torch.Tensor],
+        node_heads: torch.Tensor,
+        num_atoms_arange: torch.Tensor,
+        lengths: torch.Tensor,
+        num_graphs: int,
+        training: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Latent charges: ``(charges, raw, projected, projection shift)``.
+
+        They bypass ``scale_shift`` and E0; the projection onto each graph's
+        total charge is exact, and ``charges`` are the projected ones after
+        the charge filter, when one applies.
+        """
+        q_raw = self.raw_charges(
+            node_feats_list,
+            node_heads,
+            num_atoms_arange,
+            edges=(lengths, data["node_attrs"], data["edge_index"]),
+        )
+        total_charge = data.get("total_charge")
+        if total_charge is None:
+            total_charge = torch.zeros(
+                num_graphs, dtype=q_raw.dtype, device=q_raw.device
+            )
+        total_charge = total_charge.reshape(-1)
+        shift = projection_shift(q_raw, data["batch"], total_charge, num_graphs)
+        charges = q_raw + shift[data["batch"]]
+        if training and self._charge_filter_override is not None:
+            raise RuntimeError(
+                "a simulation-time charge filter override is set (set_charge_filter); "
+                "clear it with set_charge_filter(None) before training. A filter meant "
+                "for training belongs in the config: long_range.charge_filter."
+            )
+        charges_projected = charges
+        charge_filter = self.effective_charge_filter
+        if charge_filter is not None:
+            charges = filter_charges(
+                charges, data["batch"], total_charge, num_graphs, charge_filter
+            )
+        return charges, q_raw, charges_projected, shift
+
+    def _long_range(
+        self,
+        data: dict[str, torch.Tensor],
+        charges: torch.Tensor,
+        cell: torch.Tensor,
+        displacement: torch.Tensor | None,
+        num_graphs: int,
+    ) -> torch.Tensor:
+        """Per-atom long-range energy on the STRAINED positions and cell (module docstring)."""
+        pos_lr = data["positions"]
+        cell_lr = displaced_cell(cell, displacement)
+        pbc = data.get("pbc")
+        if pbc is None:
+            pbc = torch.ones((num_graphs, 3), dtype=torch.bool, device=pos_lr.device)
+        head_index = (
+            data["head"]
+            if "head" in data
+            else torch.zeros(num_graphs, dtype=torch.long, device=pos_lr.device)
+        )
+        graph_mask = self.lr_head_enabled[head_index.to(torch.long)]
+        return self.long_range_energy(
+            pos_lr,
+            charges,
+            cell_lr,
+            data["batch"],
+            pbc.reshape(num_graphs, 3),
+            graph_mask=graph_mask,
+            num_graphs=num_graphs,
+        )
+
+    def forward(
+        self,
+        data: dict[str, torch.Tensor],
+        training: bool = False,
+        compute_force: bool = True,
+        compute_virials: bool = False,
+        compute_stress: bool = False,
+        compute_displacement: bool = False,
+        compute_hessian: bool = False,
+        compute_edge_forces: bool = False,
+        compute_atomic_stresses: bool = False,
+        lammps_mliap: bool = False,
+    ) -> dict[str, torch.Tensor | None]:
+        self._refuse(
+            data,
+            compute_virials,
+            compute_stress,
+            compute_displacement,
+            compute_hessian,
+            compute_atomic_stresses,
+            lammps_mliap,
+        )
 
         # ---- ScaleShiftMACE.forward (mace/modules/models.py), via short_range_block --
         ctx = prepare_graph(
@@ -528,54 +617,17 @@ class MACELR(ScaleShiftMACE):
         inter_e = scatter_sum(node_inter_es, data["batch"], dim=-1, dim_size=num_graphs)
         # ---- end of the ScaleShiftMACE part --------------------------------------
 
-        # Latent charges: bypass scale_shift and E0, exact total-charge projection.
-        q_raw = self.raw_charges(
+        charges, q_raw, charges_projected, shift = self._charges(
+            data,
             node_feats_list,
             node_heads,
             num_atoms_arange,
-            edges=(lengths, data["node_attrs"], data["edge_index"]),
+            lengths,
+            num_graphs,
+            training,
         )
-        total_charge = data.get("total_charge")
-        if total_charge is None:
-            total_charge = torch.zeros(
-                num_graphs, dtype=q_raw.dtype, device=q_raw.device
-            )
-        total_charge = total_charge.reshape(-1)
-        shift = projection_shift(q_raw, data["batch"], total_charge, num_graphs)
-        charges = q_raw + shift[data["batch"]]
-        if training and getattr(self, "_charge_filter_override", None) is not None:
-            raise RuntimeError(
-                "a simulation-time charge filter override is set (set_charge_filter); "
-                "clear it with set_charge_filter(None) before training. A filter meant "
-                "for training belongs in the config: long_range.charge_filter."
-            )
-        charges_projected = charges
-        charge_filter = self.effective_charge_filter
-        if charge_filter is not None:
-            charges = filter_charges(
-                charges, data["batch"], total_charge, num_graphs, charge_filter
-            )
-
-        # Long-range term on the STRAINED positions and cell (see module docstring).
-        pos_lr = data["positions"]
-        cell_lr = displaced_cell(cell, displacement)
-        pbc = data.get("pbc")
-        if pbc is None:
-            pbc = torch.ones((num_graphs, 3), dtype=torch.bool, device=pos_lr.device)
-        head_index = (
-            data["head"]
-            if "head" in data
-            else torch.zeros(num_graphs, dtype=torch.long, device=pos_lr.device)
-        )
-        graph_mask = self.lr_head_enabled[head_index.to(torch.long)]
-        node_lr_energy = self.long_range_energy(
-            pos_lr,
-            charges,
-            cell_lr,
-            data["batch"],
-            pbc.reshape(num_graphs, 3),
-            graph_mask=graph_mask,
-            num_graphs=num_graphs,
+        node_lr_energy = self._long_range(
+            data, charges, cell, displacement, num_graphs
         ).to(inter_e.dtype)
         lr_energy = scatter_sum(
             node_lr_energy, data["batch"], dim=0, dim_size=num_graphs

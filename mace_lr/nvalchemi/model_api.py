@@ -32,7 +32,7 @@ from typing import Any
 import ase.data
 import torch
 
-from mace_lr.io import load_model  # noqa: F401  (re-exported for the engine)
+from mace_lr.io import load_model
 from mace_lr.model.graph import forward_graph, padding_is_inert
 from mace_lr.model.locality import receptive_hops
 
@@ -71,11 +71,14 @@ class EngineModel(torch.nn.Module):
                 raise ValueError(f"head {head!r} not in this model's heads {heads}")
             head = heads.index(head)
         self.head_index = int(head)
-        # Fixed for the model's life; cached because both are device buffers,
+        # Fixed for the model's life; cached because each is a device buffer,
         # and reading one is a host synchronisation the engine's step must not pay.
         self._rcut = float(model.r_max)
         self._num_interactions = int(model.num_interactions.item())
         self._receptive_hops = receptive_hops(model)
+        self._type_map = [
+            ase.data.chemical_symbols[int(z)] for z in model.atomic_numbers
+        ]
         self.head_name = heads[self.head_index]
         n_elements = len(model.atomic_numbers)
         dtype = next(model.parameters()).dtype
@@ -109,7 +112,7 @@ class EngineModel(torch.nn.Module):
         return self._rcut
 
     def get_type_map(self) -> list[str]:
-        return [ase.data.chemical_symbols[int(z)] for z in self.model.atomic_numbers]
+        return list(self._type_map)
 
     @property
     def has_long_range(self) -> bool:

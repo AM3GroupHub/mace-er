@@ -1,7 +1,7 @@
 """Loading models and turning structures into MACE batches.
 
 Shared by the command-line tools, the MD engine and the tests, so every entry
-point loads a model the same way: ``import mace_lr`` first (it registers
+point loads a model the same way: with ``mace_lr`` imported (which registers
 MACELR for unpickling), ``.to(device)`` after ``torch.load`` (``map_location``
 leaves e3nn's compiled constants on the saving device), and a pickled
 cuEquivariance model rebuilt from its weights (it does not survive pickling).
@@ -16,6 +16,8 @@ from typing import Any
 import torch
 from mace import data
 from mace.tools import torch_geometric, utils
+
+from mace_lr.cueq import is_cueq, rebuild, to_cueq
 
 __all__ = ["data_loader", "load_model", "resolve_total_charge_key"]
 
@@ -42,9 +44,6 @@ def load_model(
     ``dtype`` (``"float32"``/``"float64"``) casts it; ``enable_cueq`` converts
     it to cuEquivariance kernels.
     """
-    import mace_lr  # noqa: F401, PLC0415  (registers MACELR for unpickling)
-    from mace_lr.cueq import is_cueq, rebuild, to_cueq  # noqa: PLC0415
-
     model = torch.load(str(path), map_location=device, weights_only=False).to(device)
     if dtype is not None:
         saved = next(model.parameters()).dtype

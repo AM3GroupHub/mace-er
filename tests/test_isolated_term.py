@@ -11,6 +11,7 @@ and a wrong unit conversion.
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -24,17 +25,16 @@ from mace_lr.lr import (
 )
 from mace_lr.lr.reference.ewald_torch import isolated_erf_energy_per_atom
 from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from tests.oracles.point_charges import random_neutral
 
 DT = torch.float64
 ALPHA = 0.4
 
 
 def cluster(n=8, spread=6.0, seed=0, charged=0.0, device="cpu"):
-    rng = np.random.default_rng(seed)
-    pos = torch.tensor(rng.uniform(0.0, spread, size=(n, 3)), dtype=DT, device=device)
-    q = rng.normal(size=n)
-    q = q - q.mean() + charged / n
-    return pos, torch.tensor(q, dtype=DT, device=device)
+    """``random_neutral``'s charges in a ``spread`` cube, without the cell."""
+    pos, q, _ = random_neutral(n, box=spread, seed=seed, device=device, charge=charged)
+    return pos, q
 
 
 def pairwise_erf(pos, q, alpha=ALPHA):
@@ -407,6 +407,24 @@ class TestChunkedKernel:
         assert len(calls) == len(caught) == 1
         for a, b in zip(actual, expected, strict=True):
             torch.testing.assert_close(a, b, atol=1e-13, rtol=0)
+
+    def test_out_of_memory_is_not_mistaken_for_a_compile_failure(self, monkeypatch):
+        """A CUDA out-of-memory error in the compiled blocks propagates (the
+        engine's own back-off handles it): falling back to the eager blocks,
+        which need more memory, would hide it and keep the compile off."""
+        import mace_lr.lr.isolated as isolated
+
+        def oom(*args):
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+        monkeypatch.setattr(isolated, "_COMPILE_OK", True)
+        monkeypatch.setattr(isolated, "_compiled_blocks", lambda: (oom, oom))
+        pos, q = cluster(n=5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with pytest.raises(torch.cuda.OutOfMemoryError):
+                isolated_erf_energy_chunked(pos, q, ALPHA, chunk=2, compile=True)
+        assert isolated._COMPILE_OK
 
     def test_coincident_atoms_stay_finite(self, device):
         pos2 = torch.zeros((2, 3), dtype=DT, device=device)

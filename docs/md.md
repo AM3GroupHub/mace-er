@@ -1,16 +1,17 @@
 # Molecular dynamics on the GPU (`mace_lr.nvalchemi`)
 
 A GPU MD engine for MACE and MACELR models, ported from deepmd-lr: a GPU
-neighbour list, ASE-style integrators, FIRE relaxation, Born charges and
-fields, and spatial partitioning across GPUs. Positions, velocities and
-forces stay on the device; a step reads back a few bytes.
+neighbour list, ASE-style integrators, FIRE, FIRE2 and L-BFGS relaxation,
+Born charges and fields, and spatial partitioning across GPUs, for bulk
+cells, slabs and clusters. Positions, velocities and forces stay on the
+device; a step reads back a few bytes.
 
 ```python
 from ase import units
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from mace_lr.nvalchemi import FIRE2, Langevin, build_evaluator, read_structure
 
-atoms = read_structure("water.xyz")  # bulk cell or slab; a slab gets vacuum
+atoms = read_structure("water.xyz")  # bulk cell, slab or cluster; a slab gets vacuum
 ev = build_evaluator("water.model", atoms)  # one GPU; devices=[...] for several
 
 FIRE2(ev, atoms).run(fmax=0.05, steps=2000)  # relax first
@@ -64,8 +65,9 @@ refused unless `total_charge=` explicitly selects the value for this run.
 `energy_long_range`, `energy_short_range`, `atom_energy`, … and, with
 `compute_virial`, `ev.virial` / `ev.stress`.
 
-The PME mesh is set from the structure's cell, never coarser than `1/(2α)`,
-and kept for the run; the structure's `pbc` picks the 3D or the slab sum.
+The structure's `pbc` picks the 3D, the slab or the isolated sum
+([below](#clusters-and-molecules)). For the periodic sums the PME mesh is set
+from the structure's cell, never coarser than `1/(2α)`, and kept for the run.
 
 ## Integrators
 
@@ -203,11 +205,8 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
   leaves it alone there.
 - Born charges and fields need a receptive field of one `r_max` (one layer,
   or local blocks for layers 2+), and are refused together with
-  `compute_virial` (field) and a charge filter. An independent check for
-  any depth, by explicit autograd Jacobian on the batched model, is
-  `mace_lr.model.born.born_charges_reference`; the untracked experiment
-  script `experiments/test_eval/eval_bec.py` compares Born tensors with DFT
-  ([evaluation.md](evaluation.md)).
+  `compute_virial` (field) and a charge filter. A reference for any depth
+  and the comparison with DFT: [evaluation.md](evaluation.md#born-charges-against-dft).
 
 ## Slabs
 
@@ -219,25 +218,25 @@ cell along the open axis; one that leaves is reported with its index.
 ## Clusters and molecules
 
 A structure with no periodic axis (`pbc F F F`: a molecule, a cluster, a
-droplet) runs on the direct isolated sum, `½ Σ_{i≠j} q_i q_j erf(α r_ij)/r_ij`,
-the same quantity the periodic term converges onto as 1/L³
-([systems.md](systems.md)), with no mesh and no images. It needs no cell:
-`read_structure` and `build_evaluator` take the atoms as they are (a zero
-cell, or whatever dummy cell a file carries, is never read), and the
-neighbour list boxes the atoms itself, nvalchemiops' bounding-box mode: the
-box is fixed at the first search with a small margin, and an atom that later
-leaves it (an evaporating molecule) is clamped into an edge cell of the cell
-list, which keeps the search complete; nothing is reported.
+droplet) runs on the direct isolated sum
+([systems.md](systems.md#molecules-and-clusters)), with no mesh and no
+images. It needs no cell: `read_structure` and `build_evaluator` take the
+atoms as they are (a zero cell, or whatever dummy cell a file carries, is
+never read), and the neighbour list boxes the atoms itself, nvalchemiops'
+bounding-box mode: the box is fixed at the first search with a small margin,
+and an atom that later leaves it (an evaporating molecule) is clamped into
+an edge cell of the cell list, which keeps the search complete; nothing is
+reported.
 
-The sum runs on the chunked all-pairs kernel of `mace_lr.lr.isolated`
-(`SystemIsolatedEnergy`): O(chunk N) memory, one fused reduction per block
-under `torch.compile` on CUDA (a few seconds once per process and system
-size), in the model's dtype. A float32 model pays about 8 ms forward and
+The engine always runs the sum on the chunked kernel
+(`SystemIsolatedEnergy`; `isolated_kernel` and `max_isolated_atoms` do not
+apply), in the model's dtype. A float32 model pays about 8 ms forward and
 37 ms backward per step at 27,000 atoms on a GB10 (0.4 s in float64);
 `long_range={"isolated_dtype": "float64"}` asks for the precise sum. One
-device only (the sum does not partition), no virial (`compute_virial` and the
-barostats are refused: there is no cell to strain), Born charges and a field
-as for a bulk cell. A wire (one periodic axis) is still refused.
+device only (the sum does not partition), no virial (`compute_virial`, the
+barostats and cell relaxation are refused: there is no cell to strain), Born
+charges and a field as for a bulk cell. A wire (one periodic axis) is still
+refused.
 
 ## Cost and memory
 

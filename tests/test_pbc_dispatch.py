@@ -8,6 +8,7 @@ import torch
 from mace.tools.scatter import scatter_sum
 
 from tests.model_utils import (
+    lr_args,
     make_model,
     rocksalt,
     rocksalt_slab,
@@ -16,20 +17,17 @@ from tests.model_utils import (
     water_cluster,
 )
 
-SLAB_LR = {
+SLAB_LR = lr_args(
     # charge_scale 1: charges large enough that the slab correction (quadratic
     # in them) is far above round-off whatever the random draw. No envelope:
     # the synthetic a = 2.8 A rocksalt has Na-Cl contacts at 0.52 covalent-radius
     # sums, inside the default window, which would switch every charge off.
-    "charge_net": {"charge_scale": 1.0, "envelope": None},
-    "reciprocal": {
-        "alpha": 0.5,
-        "method": "reference",
-        "slab_correction": True,
-        "slab_open_axis_length": 30.0,
-    },
-    "heads_enabled": {"other": False},
-}
+    {"charge_scale": 1.0, "envelope": None},
+    heads_enabled={"other": False},
+    accuracy=None,
+    slab_correction=True,
+    slab_open_axis_length=30.0,
+)
 HEADS = ("Default", "other")
 
 

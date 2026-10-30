@@ -27,8 +27,7 @@ from mace_lr.fitting.charge import (
 )
 from mace_lr.model import MACELR
 from tests.model_utils import DT, make_model, to_batch, water_box
-
-LR = {"reciprocal": {"alpha": 0.5, "method": "reference", "accuracy": 1e-9}}
+from tests.model_utils import REFERENCE_LR as LR
 
 
 def _flat(q_rows, totals):

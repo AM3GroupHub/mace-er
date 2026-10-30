@@ -58,9 +58,7 @@ def lr_hessians(
     """Short-range and long-range Hessians, ``[3N, N, 3]`` each.
 
     ``energy_sr`` / ``energy_lr`` are per-graph energies connected to
-    ``positions``; their sum is contracted with a uniform cotangent, so the
-    long-range part never takes nvalchemiops' per-atom Ewald double backward
-    (wrong upstream for a non-uniform cotangent; see tests/test_lr_term.py).
+    ``positions``.
     """
     forces = []
     for energy in (energy_sr, energy_lr):

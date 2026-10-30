@@ -141,6 +141,10 @@ def _call(compiled_fn, eager_fn, *args):
     if compiled_fn is not None and _COMPILE_OK:
         try:
             return compiled_fn(*args)
+        except torch.cuda.OutOfMemoryError:
+            # Memory, not a missing compiler: the eager blocks need more of it,
+            # and the caller's own back-off has to see the error.
+            raise
         except Exception as exc:  # no inductor backend, no triton for this device ...
             _COMPILE_OK = False
             message = str(exc).split("\n", 1)[0]

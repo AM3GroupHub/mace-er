@@ -66,11 +66,13 @@ def _converters():
     import mace.cli.convert_cueq_e3nn as back  # noqa: PLC0415
     import mace.cli.convert_e3nn_cueq as forth  # noqa: PLC0415
 
-    from mace_lr import register  # noqa: PLC0415
+    from mace_lr import register  # noqa: PLC0415  (register imports this module)
 
     register.install_core()
-    forth.extract_config_mace_model = register.extract_config_mace_model
-    back.extract_config_mace_model = register.extract_config_mace_model
+    # Imported before mace_lr (by mace.calculators, say), they hold the stock
+    # extract_config_mace_model; install_cli rebinds them the same way.
+    register._rebind(forth)
+    register._rebind(back)
     return forth.run, back.run
 
 

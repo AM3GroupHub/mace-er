@@ -17,10 +17,15 @@ or ``charge_scale`` in the YAML is refused when the checkpoint is loaded.
 
 from __future__ import annotations
 
+import glob
 import logging
+import os
 import sys
 
-import mace_lr  # noqa: F401  (imports mace first; installs the core patches)
+import torch
+from mace.tools.arg_parser import build_default_arg_parser
+
+from mace_lr.cueq import is_cueq, to_e3nn
 from mace_lr.register import (
     alias_model_args,
     extend_arg_parser,
@@ -30,8 +35,6 @@ from mace_lr.register import (
 
 
 def build_parser():
-    from mace.tools.arg_parser import build_default_arg_parser  # noqa: PLC0415
-
     return extend_arg_parser(build_default_arg_parser())
 
 
@@ -95,7 +98,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
     args = prepare_args(args)
-    from mace.cli.run_train import run  # noqa: PLC0415  (after install_cli rebinding)
+    # Not at the top: importing this module (prepare_args, say) should not
+    # pull in MACE's heavy training CLI.
+    from mace.cli.run_train import run  # noqa: PLC0415
 
     run(args)
     if getattr(args, "mace_lr_cueq", False):
@@ -112,13 +117,6 @@ def write_e3nn_models(args) -> list[str]:
     and the per-tag copies in ``checkpoints_dir``. Checkpoints (state dicts)
     stay in the cuEquivariance layout and restart with ``--enable_cueq True``.
     """
-    import glob  # noqa: PLC0415
-    import os  # noqa: PLC0415
-
-    import torch  # noqa: PLC0415
-
-    from mace_lr.cueq import is_cueq, to_e3nn  # noqa: PLC0415
-
     written = []
     paths = set()
     for folder in {args.model_dir, args.checkpoints_dir}:

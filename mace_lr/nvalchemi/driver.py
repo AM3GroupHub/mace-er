@@ -11,9 +11,8 @@ the gather: the projection onto the total charge, and the reciprocal sum
 (a structure factor over every atom; splitting it across ranks gave 2.0 %
 error at 2 ranks and 36.5 % at 8 in deepmd-lr's measurements).
 
-**The model seam.** deepmd-lr captured DeePMD's descriptor features and took
-three backward passes per partition. MACE takes the engine's edge vectors
-directly (:class:`~mace_lr.nvalchemi.model_api.EngineModel`), so those vectors
+**The model seam.** MACE takes the engine's edge vectors directly
+(:class:`~mace_lr.nvalchemi.model_api.EngineModel`), so those vectors
 -- a differentiable function of the partition's node coordinates and the
 strain -- are the only leaf, and one backward per partition gives the
 short-range force, the charge-response force and both virials::
@@ -34,8 +33,9 @@ plus a skin, and an owned atom's energy and raw charge are complete from its
 own edges: true when ``receptive_hops == 1`` (one interaction layer, or
 ``LocalResidualInteractionBlock`` for layers 2+).
 :meth:`~mace_lr.nvalchemi.model_api.EngineModel.check_supported` refuses
-models that see further on two or more partitions (one partition, the whole
-periodic system, takes any depth).
+models that see further on any partition with a halo; one partition, the
+whole system without a halo (as the evaluator runs it on one device), takes
+any depth.
 
 Devices are handled DistMLIP-style: one process, tensors moved with ``.to()``,
 no ``torch.distributed``; the same device may be named several times, which is
@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -59,7 +60,7 @@ from mace_lr.fitting.charge import (
 from mace_lr.nvalchemi.born import edge_born_response, screening_factor
 from mace_lr.nvalchemi.model_api import EngineModel, as_engine_model
 from mace_lr.nvalchemi.nlist import GpuNeighborList
-from mace_lr.nvalchemi.partition import Partition, partition_system
+from mace_lr.nvalchemi.partition import Partition, partition_system, whole_system
 
 __all__ = [
     "RESPONSE_MODES",
@@ -96,6 +97,42 @@ def symmetric_strain(dtype, device) -> tuple[torch.Tensor, torch.Tensor]:
     return eps, strain
 
 
+def _as_tensor(value: Any, device, dtype=torch.float64) -> torch.Tensor:
+    """``value``, a tensor or anything ``np.asarray`` takes, as a detached
+    ``dtype`` tensor on ``device``."""
+    if isinstance(value, torch.Tensor):
+        return value.detach().to(device=device, dtype=dtype)
+    return torch.as_tensor(
+        np.asarray(value, dtype=np.float64), dtype=dtype, device=device
+    )
+
+
+def _check_options(model: EngineModel, edge_padding: str, response_mode: str) -> None:
+    """Refuse an unknown edge layout or response mode, and the masked layout
+    for a model whose padding edges would not be inert."""
+    if edge_padding not in EDGE_PADDINGS:
+        raise ValueError(
+            f"edge_padding must be one of {EDGE_PADDINGS}, got {edge_padding!r}"
+        )
+    if response_mode not in RESPONSE_MODES:
+        raise ValueError(
+            f"response_mode must be one of {RESPONSE_MODES}, got {response_mode!r}"
+        )
+    if edge_padding == "masked" and not model.padding_is_inert:
+        raise ValueError(
+            "edge_padding='masked' needs edges beyond r_max to be inert, which "
+            "this model's interaction block does not guarantee; use 'compact'"
+        )
+
+
+def _indexed_device(device) -> str:
+    """``"cuda"`` -> ``"cuda:<current>"``; anything else unchanged."""
+    d = torch.device(device)
+    if d.type == "cuda" and d.index is None:
+        d = torch.device("cuda", torch.cuda.current_device())
+    return str(d)
+
+
 def _current_device(device) -> contextlib.AbstractContextManager:
     """Make ``device`` the CUDA current device for the block (cheap, thread-local)."""
     device = torch.device(device)
@@ -108,7 +145,7 @@ def device_replicas(model: EngineModel, devices) -> dict:
     """One model per distinct device; the one already there is used as is."""
     home = next(model.parameters()).device
     replicas = {}
-    for device in {torch.device(d) for d in devices}:
+    for device in {torch.device(_indexed_device(d)) for d in devices}:
         if device == home:
             replicas[device] = model
             continue
@@ -140,13 +177,9 @@ def partition_graph(
     (the recompute pass). Returns ``(graph, node_type_flat, node_coord)``,
     ``node_coord`` being the unstrained leaf.
     """
-    coord_t = (
-        coord
-        if isinstance(coord, torch.Tensor)
-        else torch.as_tensor(np.asarray(coord, dtype=np.float64))
-    )
+    device = _indexed_device(device)
     v = part.views(device, dtype)
-    c = coord_t.detach().to(device=device, dtype=dtype)
+    c = _as_tensor(coord, device, dtype)
     if part.is_whole_system:
         nodes = c
     else:
@@ -185,13 +218,7 @@ def partition_graph(
         nlist.search(nodes)
     leaf = node_coord if requires_grad else node_coord.detach()
     if edge_padding == "compact":
-        # The count is read once per search; a second graph over the same
-        # search (the recompute pass) reuses it.
-        graph = nlist.graph(
-            leaf, strain, dtype=dtype, compact=True,
-            n_real=None if search else getattr(nlist, "_compact_n", None),
-        )  # fmt: skip
-        nlist._compact_n = graph.edge_index.shape[1]
+        graph = nlist.graph(leaf, strain, dtype=dtype, compact=True)
     else:
         graph = nlist.graph(leaf, strain, dtype=dtype, pad_length=pad_length)
     return graph, node_type.reshape(-1), node_coord
@@ -202,6 +229,97 @@ def _forward_one(local: EngineModel, part, graph, node_type):
     energy = out["energy"][: part.n_owned]
     raw = None if out["charge_raw"] is None else out["charge_raw"][: part.n_owned]
     return energy, raw
+
+
+@dataclass
+class _Sum:
+    """A force and, with the virial, a virial, summed over partitions in place."""
+
+    force: torch.Tensor
+    virial: torch.Tensor | None
+
+    def add(self, force: torch.Tensor, virial: torch.Tensor | None) -> None:
+        self.force += force
+        if self.virial is not None:
+            self.virial += virial
+
+    def zeros_like(self) -> _Sum:
+        return _Sum(
+            torch.zeros_like(self.force),
+            None if self.virial is None else torch.zeros_like(self.virial),
+        )
+
+
+@dataclass
+class _Run:
+    """One call of :func:`evaluate_partitioned`: the partitions on their
+    devices, the coordinates on every device, and the sums on the first."""
+
+    parts: list[Partition]
+    devices: list[Any]
+    replicas: dict
+    atype: Any
+    rcut: float
+    dtype: torch.dtype
+    home: torch.device
+    coord: torch.Tensor  # on `home`
+    coord_on: dict
+    compute_virial: bool
+    edge_padding: str
+    recompute: bool
+    total: _Sum
+    atom_energy: torch.Tensor
+    raw_charge: torch.Tensor | None
+
+    @property
+    def n_atoms(self) -> int:
+        return self.coord.shape[0]
+
+    def build(self, part: Partition, device: torch.device, *, search: bool, grad: bool):
+        """One partition's graph (:func:`partition_graph`) and, when it is
+        differentiated with the virial wanted, the strain leaf ``eps``."""
+        eps = strain = None
+        if grad and self.compute_virial:
+            eps, strain = symmetric_strain(self.dtype, device)
+        graph, node_type, node_coord = partition_graph(
+            part,
+            self.coord_on[torch.device(device)],
+            self.atype,
+            self.rcut,
+            device,
+            self.dtype,
+            requires_grad=grad,
+            strain=strain,
+            edge_padding=self.edge_padding,
+            pad_length=2.0 * self.rcut,
+            search=search,
+        )
+        return graph, node_type, node_coord, eps
+
+    def recomputed(self, item: _Launched) -> _Launched:
+        """``item`` again, now with a graph, over its partition's last search:
+        the recompute mode's forward before a Born term or a backward."""
+        graph, node_type, node_coord, eps = self.build(
+            item.part, item.device, search=False, grad=True
+        )
+        energy, raw = _forward_one(
+            self.replicas[item.device], item.part, graph, node_type
+        )
+        return _Launched(item.part, item.device, energy, raw, node_coord, eps, graph)
+
+    def scatter_backward(self, part, node_coord, eps, scalar, *, retain=False):
+        """Force (all nodes, ghosts to their owners) and virial from one scalar."""
+        targets = [node_coord] if eps is None else [node_coord, eps]
+        grads = torch.autograd.grad(scalar, targets, retain_graph=retain)
+        f = torch.zeros((self.n_atoms, 3), dtype=self.dtype, device=self.home)
+        node_f = -grads[0].reshape(part.n_node, 3).detach().to(self.home, self.dtype)
+        if part.is_whole_system:
+            f.copy_(node_f)
+        else:
+            f.index_add_(0, part.views(self.home, self.dtype)["ids"], node_f)
+        if eps is None:
+            return f, None
+        return f, -grads[1].reshape(3, 3).detach().to(self.home, self.dtype)
 
 
 def evaluate_partitioned(
@@ -242,24 +360,66 @@ def evaluate_partitioned(
     model. ``charge`` and ``born_charge`` are reported times
     ``sqrt(eps_inf)``; energies and forces use the model's own charges.
     """
+    model, charge_filter, long_range = _validated(
+        model, charge_filter, compute_born, long_range_energy, edge_padding,
+        response_mode,
+    )  # fmt: skip
+    run = _prepared(
+        model, coord, atype, cell, n_partitions, devices, pbc, dtype, partitions,
+        replicas, compute_virial=compute_virial, compute_born=compute_born,
+        long_range=long_range, edge_padding=edge_padding,
+        recompute=long_range and response_mode == "recompute",
+    )  # fmt: skip
+    launched = _launch(run, long_range)
+    _gather(run, launched)
+
+    energy = run.atom_energy.sum()
+    result: dict[str, Any] = {
+        "energy": energy,
+        "force": run.total.force,
+        "atom_energy": run.atom_energy,
+    }
+    if not long_range:
+        if compute_virial:
+            result["virial"] = run.total.virial
+            result["virial_short_range"] = run.total.virial.clone()
+        return result
+
+    result["energy_short_range"] = energy
+    result.update(
+        _long_range_global(
+            run.coord,
+            cell,
+            run.raw_charge,
+            run.home,
+            dtype,
+            compute_virial=compute_virial,
+            total_charge=total_charge
+            if total_charge_device is None
+            else total_charge_device,
+            term=long_range_energy,
+            charge_filter=charge_filter,
+        )
+    )
+    if compute_born:
+        born = _born(run, launched, result["charge"])
+        result["born_charge"] = born * screening_factor(eps_inf)
+    terms = _backward(run, launched, result["dE_dq"], report_terms)
+    return _assembled(result, run, terms, eps_inf)
+
+
+def _validated(
+    model, charge_filter, compute_born, long_range_energy, edge_padding, response_mode
+):
+    """The engine model, the checked charge filter and whether the model is
+    long-ranged; what the call cannot do is refused."""
     model = as_engine_model(model)
-    if response_mode not in RESPONSE_MODES:
-        raise ValueError(f"response_mode must be one of {RESPONSE_MODES}")
-    if edge_padding not in EDGE_PADDINGS:
-        raise ValueError(f"edge_padding must be one of {EDGE_PADDINGS}")
+    _check_options(model, edge_padding, response_mode)
     charge_filter = check_charge_filter(charge_filter)
     if charge_filter is not None and compute_born:
         raise NotImplementedError(
             "charge_filter cannot be combined with Born charges (compute_born or an "
             "efield) yet: the Born tensor is built from the unfiltered charges"
-        )
-    rcut = model.get_rcut()
-    pad_length = 2.0 * rcut
-    if edge_padding == "masked" and not model.padding_is_inert:
-        raise ValueError(
-            "edge_padding='masked' needs edges beyond r_max to be inert; this "
-            "model's non-linear interaction block (apply_cutoff=True) leaks. Use "
-            "edge_padding='compact'."
         )
     long_range = model.has_long_range
     if long_range and long_range_energy is None:
@@ -271,20 +431,47 @@ def evaluate_partitioned(
         raise ValueError(
             f"Born charges need the charge head, but {model.no_long_range_reason}"
         )
+    return model, charge_filter, long_range
 
+
+def _prepared(
+    model: EngineModel,
+    coord,
+    atype,
+    cell,
+    n_partitions: int,
+    devices,
+    pbc,
+    dtype,
+    partitions,
+    replicas,
+    *,
+    compute_virial: bool,
+    compute_born: bool,
+    long_range: bool,
+    edge_padding: str,
+    recompute: bool,
+) -> _Run:
+    """The partitions (those given, or a decomposition of ``coord``) on their
+    devices and replicas, the coordinates on every device, the zeroed sums."""
+    rcut = model.get_rcut()
     parts = partitions
     if parts is None:
-        host = (
-            coord.detach().cpu().numpy()
-            if isinstance(coord, torch.Tensor)
-            else np.asarray(coord, dtype=np.float64)
-        )
-        parts = partition_system(host, cell, rcut, n_partitions, pbc)
-    model.check_supported(
-        len(parts) if not parts[0].is_whole_system else 1, compute_born
-    )
+        host = _as_tensor(coord, "cpu").numpy()
+        if n_partitions == 1:
+            # The whole system, as the evaluator runs it on one device: no
+            # halo, so every edge of a model of any depth is there.
+            cell_host = _as_tensor(cell, "cpu").numpy().reshape(3, 3)
+            parts = [whole_system(host.shape[0], pbc, cell_host)]
+        else:
+            parts = partition_system(host, cell, rcut, n_partitions, pbc)
+    # A halo of one r_max is incomplete for a model that sees further, even
+    # when it surrounds the only partition.
+    halo = not parts[0].is_whole_system
+    model.check_supported(max(len(parts), 2) if halo else 1, compute_born)
     if devices is None:
         devices = [next(model.parameters()).device] * len(parts)
+    devices = [_indexed_device(d) for d in devices]
     if len(devices) != len(parts):
         raise ValueError(
             f"{len(devices)} devices for {len(parts)} partitions; pass one device "
@@ -294,13 +481,7 @@ def evaluate_partitioned(
         replicas = device_replicas(model, devices)
 
     home = torch.device(devices[0])
-    coord_t = (
-        coord.detach().to(device=home, dtype=dtype)
-        if isinstance(coord, torch.Tensor)
-        else torch.as_tensor(
-            np.asarray(coord, dtype=np.float64), dtype=dtype, device=home
-        )
-    )
+    coord_t = _as_tensor(coord, home, dtype)
     n_atoms = coord_t.shape[0]
     force = torch.zeros((n_atoms, 3), dtype=dtype, device=home)
     atom_energy = torch.zeros(n_atoms, dtype=dtype, device=home)
@@ -312,204 +493,149 @@ def evaluate_partitioned(
         if dev not in coord_on:
             with _current_device(dev):
                 coord_on[dev] = coord_t.to(device=dev, dtype=dtype)
+    return _Run(
+        parts=parts,
+        devices=devices,
+        replicas=replicas,
+        atype=atype,
+        rcut=rcut,
+        dtype=dtype,
+        home=home,
+        coord=coord_t,
+        coord_on=coord_on,
+        compute_virial=compute_virial,
+        edge_padding=edge_padding,
+        recompute=recompute,
+        total=_Sum(force, virial),
+        atom_energy=atom_energy,
+        raw_charge=raw_charge,
+    )
 
-    recompute = long_range and response_mode == "recompute"
 
-    def build(part, device, *, search: bool, grad: bool):
-        eps = strain = None
-        if grad and compute_virial:
-            eps, strain = symmetric_strain(dtype, device)
-        graph, node_type, node_coord = partition_graph(
-            part,
-            coord_on[torch.device(device)],
-            atype,
-            rcut,
-            device,
-            dtype,
-            requires_grad=grad,
-            strain=strain,
-            edge_padding=edge_padding,
-            pad_length=pad_length,
-            search=search,
-        )
-        return graph, node_type, node_coord, eps
-
-    def scatter_backward(part, node_coord, eps, scalar, *, retain: bool = False):
-        """Force (all nodes, ghosts to their owners) and virial from one scalar."""
-        targets = [node_coord] if eps is None else [node_coord, eps]
-        grads = torch.autograd.grad(scalar, targets, retain_graph=retain)
-        f = torch.zeros((n_atoms, 3), dtype=dtype, device=home)
-        node_f = -grads[0].reshape(part.n_node, 3).detach().to(home, dtype)
-        if part.is_whole_system:
-            f.copy_(node_f)
-        else:
-            f.index_add_(0, part.views(home, dtype)["ids"], node_f)
-        w = None if eps is None else -grads[1].reshape(3, 3).detach().to(home, dtype)
-        return f, w
-
-    # ---- launch phase: every partition's forward, no host reads ------------
+def _launch(run: _Run, long_range: bool) -> list[_Launched]:
+    """Every partition's forward, with no host reads; for a short-range model
+    its backward too, which frees the graph."""
     launched: list[_Launched] = []
-    for part, device in zip(parts, devices, strict=True):
+    for part, device in zip(run.parts, run.devices, strict=True):
         device = torch.device(device)
         with _current_device(device):
-            local = replicas[device]
-            graph, node_type, node_coord, eps = build(
-                part, device, search=True, grad=not recompute
+            local = run.replicas[device]
+            graph, node_type, node_coord, eps = run.build(
+                part, device, search=True, grad=not run.recompute
             )
-            if recompute:
+            if run.recompute:
                 with torch.no_grad():
                     energy, raw = _forward_one(local, part, graph, node_type)
                 launched.append(_Launched(part, device, energy, raw, None, None, None))
                 continue
             energy, raw = _forward_one(local, part, graph, node_type)
             if not long_range:
-                # Short range only: the backward can run now and free the graph.
-                f, w = scatter_backward(part, node_coord, eps, energy.sum())
-                force += f
-                if compute_virial:
-                    virial += w
+                f, w = run.scatter_backward(part, node_coord, eps, energy.sum())
+                run.total.add(f, w)
             launched.append(
                 _Launched(part, device, energy, raw, node_coord, eps, graph)
             )
+    return launched
 
-    # ---- gather phase -------------------------------------------------------
+
+def _gather(run: _Run, launched: list[_Launched]) -> None:
+    """The owned atoms' energies and raw charges onto the first device."""
+    home, dtype = run.home, run.dtype
     for item in launched:
         part = item.part
         per_atom = item.energy.detach().to(home, dtype)
         if part.is_whole_system:
-            atom_energy.copy_(per_atom)
-            if long_range:
-                raw_charge.copy_(item.raw.detach().to(home, dtype))
+            run.atom_energy.copy_(per_atom)
+            if run.raw_charge is not None:
+                run.raw_charge.copy_(item.raw.detach().to(home, dtype))
             continue
         owned = part.views(home, dtype)["owned"]
-        atom_energy.index_add_(0, owned, per_atom)
-        if long_range:
-            raw_charge.index_copy_(0, owned, item.raw.detach().to(home, dtype))
+        run.atom_energy.index_add_(0, owned, per_atom)
+        if run.raw_charge is not None:
+            run.raw_charge.index_copy_(0, owned, item.raw.detach().to(home, dtype))
 
-    energy = atom_energy.sum()
-    result: dict[str, Any] = {
-        "energy": energy,
-        "force": force,
-        "atom_energy": atom_energy,
-    }
-    if not long_range:
-        if compute_virial:
-            result["virial"] = virial
-            result["virial_short_range"] = virial.clone()
-        return result
 
-    result["energy_short_range"] = energy
-    result.update(
-        _long_range_global(
-            coord_t,
-            cell,
-            raw_charge,
-            home,
-            dtype,
-            compute_virial=compute_virial,
-            total_charge=total_charge
-            if total_charge_device is None
-            else total_charge_device,
-            term=long_range_energy,
-            charge_filter=charge_filter,
-        )
-    )
-    dE_dq = result["dE_dq"]
-
-    # ---- Born (before the backward that frees the graphs) -------------------
-    born = None
-    if compute_born:
-        born = torch.zeros((n_atoms, 3, 3), dtype=dtype, device=home)
-        for item in launched:
-            part = item.part
-            with _current_device(item.device):
-                graph, raw = item.graph, item.raw
-                if recompute:
-                    local = replicas[item.device]
-                    graph, node_type, _nc, _eps = build(
-                        part, item.device, search=False, grad=True
-                    )
-                    _e, raw = _forward_one(local, part, graph, node_type)
-                (g,) = torch.autograd.grad(raw.sum(), graph.edge_vec, retain_graph=True)
-                node = edge_born_response(
-                    g.to(torch.float64),
-                    graph.edge_vec.detach().to(torch.float64),
-                    graph.edge_index,
-                    graph.edge_mask,
-                    part.n_node,
-                )
-            node = node.reshape(part.n_node, 3, 3).detach().to(home, dtype)
-            if part.is_whole_system:
-                born += node
-            else:
-                born.index_add_(0, part.views(home, dtype)["ids"], node)
-        eye = torch.eye(3, dtype=dtype, device=home)
-        born = born + result["charge"].reshape(-1, 1, 1) * eye
-        result["born_charge"] = born * screening_factor(eps_inf)
-
-    # ---- one backward per partition ----------------------------------------
-    sr_force = torch.zeros_like(force) if report_terms else None
-    sr_virial = (
-        torch.zeros((3, 3), dtype=dtype, device=home)
-        if report_terms and compute_virial
-        else None
-    )
-    response_force = torch.zeros_like(force) if report_terms else None
-    response_virial = (
-        torch.zeros((3, 3), dtype=dtype, device=home)
-        if report_terms and compute_virial
-        else None
-    )
+def _born(run: _Run, launched: list[_Launched], charge: torch.Tensor) -> torch.Tensor:
+    """The Born tensors, unscreened: ``q delta`` plus one VJP of every
+    partition's raw charges (:func:`~mace_lr.nvalchemi.born.edge_born_response`),
+    taken before the backward frees the graphs."""
+    born = torch.zeros((run.n_atoms, 3, 3), dtype=run.dtype, device=run.home)
     for item in launched:
         part = item.part
         with _current_device(item.device):
-            energy_p, raw, node_coord, eps = (
-                item.energy,
-                item.raw,
-                item.node_coord,
-                item.eps,
+            if run.recompute:
+                item = run.recomputed(item)
+            graph = item.graph
+            (g,) = torch.autograd.grad(
+                item.raw.sum(), graph.edge_vec, retain_graph=True
             )
-            if recompute:
-                local = replicas[item.device]
-                graph, node_type, node_coord, eps = build(
-                    part, item.device, search=False, grad=True
-                )
-                energy_p, raw = _forward_one(local, part, graph, node_type)
-            weights = dE_dq[part.views(home, dtype)["owned"]].to(
+            node = edge_born_response(
+                g.to(torch.float64),
+                graph.edge_vec.detach().to(torch.float64),
+                graph.edge_index,
+                graph.edge_mask,
+                part.n_node,
+            )
+        node = node.reshape(part.n_node, 3, 3).detach().to(run.home, run.dtype)
+        if part.is_whole_system:
+            born += node
+        else:
+            born.index_add_(0, part.views(run.home, run.dtype)["ids"], node)
+    eye = torch.eye(3, dtype=run.dtype, device=run.home)
+    return born + charge.reshape(-1, 1, 1) * eye
+
+
+def _backward(
+    run: _Run, launched: list[_Launched], dE_dq: torch.Tensor, report_terms: bool
+) -> tuple[_Sum, _Sum] | None:
+    """One backward per partition, of ``E_sr + raw . dE/dq_raw``, into
+    ``run.total``. With ``report_terms`` the short-range and charge-response
+    parts are taken in two backwards and also returned apart."""
+    terms = (run.total.zeros_like(), run.total.zeros_like()) if report_terms else None
+    for item in launched:
+        part = item.part
+        with _current_device(item.device):
+            if run.recompute:
+                item = run.recomputed(item)
+            node_coord, eps, raw = item.node_coord, item.eps, item.raw
+            weights = dE_dq[part.views(run.home, run.dtype)["owned"]].to(
                 device=raw.device, dtype=raw.dtype
             )
-            if report_terms:
-                f1, w1 = scatter_backward(
-                    part, node_coord, eps, energy_p.sum(), retain=True
+            if terms is not None:
+                f1, w1 = run.scatter_backward(
+                    part, node_coord, eps, item.energy.sum(), retain=True
                 )
-                f2, w2 = scatter_backward(part, node_coord, eps, (raw * weights).sum())
-                sr_force += f1
-                response_force += f2
-                force += f1 + f2
-                if compute_virial:
-                    sr_virial += w1
-                    response_virial += w2
-                    virial += w1 + w2
+                f2, w2 = run.scatter_backward(
+                    part, node_coord, eps, (raw * weights).sum()
+                )
+                terms[0].add(f1, w1)
+                terms[1].add(f2, w2)
+                run.total.add(f1 + f2, None if w1 is None else w1 + w2)
             else:
-                f, w = scatter_backward(
-                    part, node_coord, eps, energy_p.sum() + (raw * weights).sum()
+                f, w = run.scatter_backward(
+                    part, node_coord, eps, item.energy.sum() + (raw * weights).sum()
                 )
-                force += f
-                if compute_virial:
-                    virial += w
+                run.total.add(f, w)
+    return terms
 
-    result["force"] = force + result["force_long_range"]
-    result["atom_energy_short_range"] = atom_energy
-    result["atom_energy"] = atom_energy + result["atom_energy_long_range"]
+
+def _assembled(
+    result: dict, run: _Run, terms: tuple[_Sum, _Sum] | None, eps_inf: float
+) -> dict:
+    """``result`` with the short-range sums and the long-range term added up,
+    the reported parts, and the charges screened."""
+    result["force"] = run.total.force + result["force_long_range"]
+    result["atom_energy_short_range"] = run.atom_energy
+    result["atom_energy"] = run.atom_energy + result["atom_energy_long_range"]
     result["energy"] = result["energy_short_range"] + result["energy_long_range"]
-    if report_terms:
-        result["force_short_range"] = sr_force
-        result["force_charge_response"] = response_force
-    if compute_virial:
-        result["virial"] = virial + result["virial_long_range"]
-        if report_terms:
-            result["virial_short_range"] = sr_virial
-            result["virial_charge_response"] = response_virial
+    if terms is not None:
+        result["force_short_range"] = terms[0].force
+        result["force_charge_response"] = terms[1].force
+    if run.compute_virial:
+        result["virial"] = run.total.virial + result["virial_long_range"]
+        if terms is not None:
+            result["virial_short_range"] = terms[0].virial
+            result["virial_charge_response"] = terms[1].virial
     factor = screening_factor(eps_inf)
     if factor != 1.0:
         result["charge"] = result["charge"] * factor

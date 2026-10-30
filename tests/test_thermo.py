@@ -18,7 +18,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.units import kB
 
 from mace_lr.nvalchemi import DistributedEvaluator, Thermo
-from tests.engine_fixture import DEVICE, build, frame
+from tests.engine_fixture import DEVICE, build, frame_np
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the model runs on GPU"
@@ -27,15 +27,15 @@ pytestmark = pytest.mark.skipif(
 
 def setup(n_mol=8, devices=None, **kwargs):
     model = build()
-    coord, atype, cell = frame(n_mol=n_mol)
+    coord, atype, cell = frame_np(n_mol=n_mol)
     ev = DistributedEvaluator(
         model,
-        atype[0].cpu().numpy(),
-        cell[0].cpu().numpy(),
+        atype,
+        cell,
         devices=[DEVICE] if devices is None else devices,
         **kwargs,
     )
-    return ev, coord[0].cpu().numpy()
+    return ev, coord
 
 
 def make_thermo(ev, positions, temperature=300.0):
@@ -228,6 +228,25 @@ class TestCell:
         th.set_cell(np.asarray(ev.cell) * 1.01)
         assert th.volume == pytest.approx(v0 * 1.01**3, rel=1e-9)
         assert np.allclose(th.cell.numpy()[0], ev.cell)
+
+    def test_a_refused_cell_leaves_the_old_one_in_place(self):
+        """set_cell validates before it stores: a degenerate cell, and on one
+        device a left-handed one (nvalchemiops' cell list refuses it, as the
+        constructor does), raise and leave the evaluator and Thermo as they were."""
+        ev, pos = setup(compute_virial=True)
+        th = make_thermo(ev, pos)
+        before = np.array(ev.cell)
+        for bad, match in (
+            (np.zeros((3, 3)), "degenerate"),
+            (before[[1, 0, 2]], "left-handed"),
+        ):
+            with pytest.raises(ValueError, match=match):
+                ev.set_cell(bad)
+            np.testing.assert_array_equal(ev.cell, before)
+            with pytest.raises(ValueError, match=match):
+                th.set_cell(bad)
+            np.testing.assert_array_equal(ev.cell, before)
+            np.testing.assert_array_equal(th.cell.numpy()[0], before)
 
 
 class TestSetup:

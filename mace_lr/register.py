@@ -9,10 +9,13 @@ every stock model. Two tiers:
 
 * :func:`install_core` -- applied at ``import mace_lr`` (so a pickled
   ``.model`` rebuilt inside a bare ``MACECalculator``, ``extract_model`` or
-  ``remove_pt_head`` works). Touches only ``mace.tools.scripts_utils`` and
+  ``remove_pt_head`` works). In ``mace.tools.scripts_utils`` and
   ``mace.tools.model_script_utils``: the vendored ``extract_config_mace_model``,
   the ``_build_model`` branch that returns MACELR when ``args.lr_arguments`` is
-  set, and the ``charge_readouts`` optimizer group.
+  set, the ``charge_readouts`` optimizer group, ``remove_pt_head`` and
+  ``load_foundations_elements``; in ``mace.modules``: the local block in
+  ``interaction_classes`` and the product block's sync-free cuEquivariance
+  ``forward``.
 * :func:`install_cli` -- called by the wrapper CLIs only. Imports
   ``mace.cli.run_train`` (heavy) and rebinds the names it imported with
   ``from ... import``, plus ``mace.tools.train.MACELoss`` (extra metrics).

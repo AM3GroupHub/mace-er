@@ -273,12 +273,13 @@ class MACELR(ScaleShiftMACE):
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         # A model saved by an older version lacks what was added since and
-        # runs as it was saved: no charge_head_map, no charge envelope, no
-        # simulation-time charge-filter override.
+        # runs as it was saved: no charge_head_map, no charge envelope (the
+        # setting and the buffer), no simulation-time charge-filter override.
         super().__setstate__(state)
         for name in (
             "lr_charge_head_index",
             "lr_charge_envelope",
+            "charge_envelope",
             "_charge_filter_override",
         ):
             if not hasattr(self, name):

@@ -11,6 +11,7 @@ and a wrong unit conversion.
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -24,17 +25,16 @@ from mace_lr.lr import (
 )
 from mace_lr.lr.reference.ewald_torch import isolated_erf_energy_per_atom
 from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from tests.oracles.point_charges import random_neutral
 
 DT = torch.float64
 ALPHA = 0.4
 
 
 def cluster(n=8, spread=6.0, seed=0, charged=0.0, device="cpu"):
-    rng = np.random.default_rng(seed)
-    pos = torch.tensor(rng.uniform(0.0, spread, size=(n, 3)), dtype=DT, device=device)
-    q = rng.normal(size=n)
-    q = q - q.mean() + charged / n
-    return pos, torch.tensor(q, dtype=DT, device=device)
+    """``random_neutral``'s charges in a ``spread`` cube, without the cell."""
+    pos, q, _ = random_neutral(n, box=spread, seed=seed, device=device, charge=charged)
+    return pos, q
 
 
 def pairwise_erf(pos, q, alpha=ALPHA):
@@ -369,9 +369,62 @@ class TestChunkedKernel:
             return isolated_erf_energy_chunked(p, c, ALPHA, chunk=2, compile=False)
 
         assert torch.autograd.gradcheck(fn, inputs, eps=1e-6, atol=1e-6)
-        (grad,) = torch.autograd.grad(fn(*inputs).sum(), inputs[0], create_graph=True)
-        with pytest.raises(RuntimeError):
-            torch.autograd.grad(grad.pow(2).sum(), inputs[1])
+        with pytest.raises(RuntimeError, match="first derivatives only"):
+            torch.autograd.grad(fn(*inputs).sum(), inputs[0], create_graph=True)
+
+    def test_position_dependent_charges_cannot_hide_a_missing_double_backward(self):
+        pos = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.2, 0.3]], requires_grad=True)
+        weight = torch.tensor(0.6, requires_grad=True)
+        q = weight * torch.sin(pos[:, 0] + 0.4)
+        energy = isolated_erf_energy_chunked(pos, q, ALPHA).sum()
+        # once_differentiable alone silently detaches dE/dq: the charge head
+        # still supplies a graph, so a force loss can return a partial gradient.
+        with pytest.raises(RuntimeError, match="first derivatives only"):
+            torch.autograd.grad(energy, pos, create_graph=True)
+
+    def test_compile_failure_warns_once_and_preserves_energy_and_forces(
+        self, monkeypatch
+    ):
+        import mace_lr.lr.isolated as isolated
+
+        calls = []
+
+        def unavailable(*args):
+            calls.append(1)
+            raise RuntimeError()  # even an empty message must allow the fallback
+
+        monkeypatch.setattr(isolated, "_COMPILE_OK", True)
+        monkeypatch.setattr(
+            isolated, "_compiled_blocks", lambda: (unavailable, unavailable)
+        )
+        pos, q = cluster(n=5)
+        weights = torch.linspace(-1.0, 1.0, len(q))
+        expected = self.grads(isolated_erf_energy_per_atom, pos, q, weights)
+        with pytest.warns(RuntimeWarning, match="torch.compile") as caught:
+            actual = self.grads(
+                isolated_erf_energy_chunked, pos, q, weights, chunk=2, compile=True
+            )
+        assert len(calls) == len(caught) == 1
+        for a, b in zip(actual, expected, strict=True):
+            torch.testing.assert_close(a, b, atol=1e-13, rtol=0)
+
+    def test_out_of_memory_is_not_mistaken_for_a_compile_failure(self, monkeypatch):
+        """A CUDA out-of-memory error in the compiled blocks propagates (the
+        engine's own back-off handles it): falling back to the eager blocks,
+        which need more memory, would hide it and keep the compile off."""
+        import mace_lr.lr.isolated as isolated
+
+        def oom(*args):
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+        monkeypatch.setattr(isolated, "_COMPILE_OK", True)
+        monkeypatch.setattr(isolated, "_compiled_blocks", lambda: (oom, oom))
+        pos, q = cluster(n=5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with pytest.raises(torch.cuda.OutOfMemoryError):
+                isolated_erf_energy_chunked(pos, q, ALPHA, chunk=2, compile=True)
+        assert isolated._COMPILE_OK
 
     def test_coincident_atoms_stay_finite(self, device):
         pos2 = torch.zeros((2, 3), dtype=DT, device=device)

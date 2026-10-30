@@ -77,14 +77,20 @@ our `prefactor`.
   blocks at layers 2+ sees exactly `r_max`; `mace_lr.model.receptive_hops`).
   Default
   `alpha: auto = round(2.4 / r_max, 2)` → r_max 6 → 0.40, 5 → 0.48, 4 → 0.60.
-* **Constraint 2 (mesh).** `h ≤ 1/(2α)` is the ceiling; the default
-  `mesh_spacing = min(1.0 Å, 1/(2α))`, used to derive **fixed
-  `mesh_dimensions`** when all training cells are identical. A spacing-derived
+  Above 1e-3 a warning is issued, above 1e-2 the setting is refused (override
+  with `allow_unsafe_alpha: true`).
+* **Constraint 2 (mesh).** `h ≤ 1/(2α)` is the ceiling (1.25 Å at α = 0.4);
+  the default is `mesh_spacing = min(1.0 Å, 1/(2α))`. When all training cells
+  are identical, fix **`mesh_dimensions`** to `ceil(L / h)` instead, e.g. 10³
+  for a 12.43 Å water box at α = 0.4. A spacing-derived
   mesh is a step function of the cell (deepmd-lr measured a 2 % virial jump);
-  prefer fixed dimensions, always for NPT/stress.
+  prefer fixed dimensions, always for NPT/stress. In simulation the
+  calculator and the MD engine enlarge a fixed mesh for bigger cells
+  automatically (never coarser than `1/(2α)`).
 * Expected PME accuracy at the default spacing (order 6): PME − Ewald ≈
   1e-5..1e-4 relative, **non-monotonic in mesh size**. A mesh is validated only
-  by the explicit k-sum on that very mesh (`|E_pme − E_ewald|/|E_ewald| ≤ 1e-4`).
+  by the explicit k-sum on that very mesh (`|E_pme − E_ewald|/|E_ewald| ≤ 1e-4`):
+  `mace_lr_diagnose --check-mesh` ([evaluation.md](evaluation.md)).
 * Spline order 6 default, hard range 3..6: `nvalchemiops` silently returns
   `−E_self` alone for order ≥ 7 (and for orders 5–6 in the 0.3.x releases).
 
@@ -103,7 +109,7 @@ the same mesh — but:
 
 * tight finite-difference gates use `method="reference"` (pure torch) or
   `"ewald"`; PME gets looser, documented gates;
-* `tests/test_pme_physics.py::test_pme_energy_gradient_consistency` pins the
+* `tests/test_pme_physics.py::test_pme_energy_gradient_consistency_pinned` pins the
   residual in `[1e-6, 1e-3]` eV/Å as a *negative expectation*, so an upstream
   fix is noticed and nobody chases it as a mace_lr bug;
 * NVE drift has a small floor; the conservation gate allows

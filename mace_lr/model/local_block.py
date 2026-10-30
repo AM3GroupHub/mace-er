@@ -66,11 +66,6 @@ class LocalResidualInteractionBlock(InteractionBlock):
     takes_envelope: bool = True
 
     def _setup(self) -> None:
-        if not hasattr(self, "cueq_config"):
-            self.cueq_config = None
-        if not hasattr(self, "oeq_config"):
-            self.oeq_config = None
-
         # The sender: a per-layer species embedding, scalars only (the same
         # tensor product MACE's first layer does, models.py ``edge_irreps_first``).
         n_sender = self.edge_irreps.count(o3.Irrep(0, 1))

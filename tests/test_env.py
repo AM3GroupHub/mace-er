@@ -8,15 +8,12 @@ every device the `device` fixture provides.
 import importlib.metadata as metadata
 import os
 import subprocess
-import sys
-from pathlib import Path
 
 import mace
 import pytest
 import torch
 
-REPO = Path(__file__).resolve().parents[1]
-PY = sys.executable
+from tests.paths import PY, REPO
 
 
 def _vtuple(version: str) -> tuple[int, ...]:
@@ -59,6 +56,30 @@ def test_mace_lr_importable_and_guarded():
     assert mace_lr.__version__
     assert "0.3.15" in mace_lr.SUPPORTED_MACE_VERSIONS
     mace_lr.check_environment()  # must not raise in the target env
+
+
+@pytest.mark.parametrize(
+    "version, ok",
+    [("0.4.1", False), ("0.5.0", True), ("0.5.3+cu130", True), ("0.6.0", False)],
+)
+def test_the_guard_wants_nvalchemiops_0_5(monkeypatch, version, ok):
+    """pyproject pins nvalchemi-toolkit-ops >= 0.5.0, < 0.6; the import guard agrees."""
+    import importlib.metadata
+
+    import mace_lr
+
+    real = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: version if name == "nvalchemi-toolkit-ops" else real(name),
+    )
+    monkeypatch.delenv("MACE_LR_ALLOW_VERSION", raising=False)
+    if ok:
+        mace_lr.check_environment()
+    else:
+        with pytest.raises(ImportError, match="nvalchemi-toolkit-ops"):
+            mace_lr.check_environment()
 
 
 # --- the electrostatics package ------------------------------------------------

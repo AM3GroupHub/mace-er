@@ -13,7 +13,7 @@ wrong. The message names the fix; this page says why.
 | `--charge_shift_weight needs --model MACELR` | only MACELR has charges | |
 | `--use_last_readout_only True with --num_interactions 1` | one layer and that flag leave no readout at all | drop the flag |
 | `charge_net.neuron[-1]=… must equal the energy readout MLP width` | multi-head `mlp` charge heads are sliced with the energy readouts' width | match `neuron[-1]` to `--MLP_irreps` |
-| `--enable_cueq` / `--enable_oeq` refused | not supported for MACELR yet | train without |
+| `MACELR does not support --enable_oeq` / `--only_cueq is not supported` | not supported for MACELR ([training.md](training.md#cuequivariance)) | `--enable_cueq True`, or train without |
 | `a simulation-time charge filter override is set` | training with an override would train one model and save another | put the filter in `long_range.charge_filter` |
 | `slab graph … fills …% of its open axis` | the slab correction needs vacuum | increase `slab_open_axis_length` |
 | `2D-periodic … needs slab_correction: true` | a slab summed as a 3D crystal interacts with its images through the vacuum | set `slab_correction: true` |
@@ -52,6 +52,6 @@ wrong. The message names the fix; this page says why.
 | `charge_filter cannot be combined with Born charges` | the Born tensor is built from unfiltered charges | `charge_filter=False` |
 | `atom i is … outside the cell along the open axis` | past the face the long-range sum puts the atom across the vacuum | more vacuum (`read_structure(..., vacuum=30.0)`) |
 | `RelaxationError: … energy rose` / `topology` / `not converged` | the relaxation went somewhere the model should not go | pre-relax with a classical force field; `check=False` to accept |
-| `MDInstabilityError` | the temperature passed `max_temperature` | smaller timestep, relax first, check the wall scan ([evaluation.md](evaluation.md)) |
+| `MDInstabilityError` | the temperature passed `max_temperature` | smaller timestep, relax first, check short contacts (the charge envelope, [training.md](training.md)) |
 | `a device ran out of memory, so the halo skin was reduced` | the halo was too large for the device | nothing; or `response_mode="recompute"` |
 | a slow energy drift in NVE that does not shrink with the timestep | PME's energy/gradient culling floor | use a smaller drift budget, or `method: ewald` to confirm |

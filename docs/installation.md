@@ -7,7 +7,7 @@ they are.
 
 ```bash
 conda activate mace
-pip install "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest pytest-xdist
+pip install "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest
 pip install -e . --no-deps
 pip check
 ```
@@ -68,4 +68,4 @@ from mace_lr.model import MACELR
 - LAMMPS: the warp kernels cannot be TorchScripted and MACE's ML-IAP path
   passes no cell; use the GPU MD engine ([md.md](md.md));
 - `--enable_oeq` and `--only_cueq` for MACELR models (`--enable_cueq True`
-  works).
+  works; [training.md](training.md#cuequivariance)).

@@ -8,7 +8,6 @@ int64 batch_idx) are pinned so that an upstream change is noticed.
 
 from __future__ import annotations
 
-import itertools
 import math
 
 import pytest
@@ -24,28 +23,15 @@ from nvalchemiops.torch.interactions.electrostatics.pme import (
 from nvalchemiops.torch.neighbors import neighbor_list
 
 from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from tests.oracles.point_charges import MADELUNG_NACL, nacl
 
-MADELUNG_NACL = 1.7475645946331821
 SPLINE_ORDER = 6
 DT = torch.float64
 
 
-def nacl(reps, a=1.0, device="cpu"):
-    pos, q = [], []
-    for s in itertools.product(range(reps), repeat=3):
-        for i, j, k in itertools.product(range(2), repeat=3):
-            pos.append([(s[0] + i / 2) * a, (s[1] + j / 2) * a, (s[2] + k / 2) * a])
-            q.append(1.0 if (i + j + k) % 2 == 0 else -1.0)
-    return (
-        torch.tensor(pos, dtype=DT, device=device),
-        torch.tensor(q, dtype=DT, device=device),
-        torch.eye(3, dtype=DT, device=device) * (a * reps),
-    )
-
-
 def test_full_engine_reproduces_the_madelung_constant(device):
     """Absolute PME energy is right (real + reciprocal + corrections), not merely self-consistent."""
-    pos, q, cell = nacl(reps=3, device=device)
+    pos, q, cell = nacl(reps=3, a=1.0, device=device)
     pbc = torch.tensor([True] * 3, device=device)
     nl, ptr, shifts = neighbor_list(
         pos,
@@ -74,7 +60,7 @@ def test_full_engine_reproduces_the_madelung_constant(device):
 @pytest.mark.parametrize("order", [3, 4, 5, 6])
 def test_reciprocal_sum_is_present_for_supported_spline_orders(device, order):
     """Guard the silent-failure mode: recip must not collapse to -self_energy."""
-    pos, q, cell = nacl(reps=2, device=device)
+    pos, q, cell = nacl(reps=2, a=1.0, device=device)
     alpha = 2.0
     self_energy = alpha / math.sqrt(math.pi) * float((q * q).sum())
     got = float(
@@ -93,7 +79,7 @@ def test_reciprocal_sum_is_present_for_supported_spline_orders(device, order):
 
 def test_unsupported_spline_order_silently_drops_the_reciprocal_sum(device):
     """Pins the hazard our MAX_SPLINE_ORDER = 6 guards against (fails if upstream fixes it)."""
-    pos, q, cell = nacl(reps=2, device=device)
+    pos, q, cell = nacl(reps=2, a=1.0, device=device)
     alpha = 2.0
     self_energy = alpha / math.sqrt(math.pi) * float((q * q).sum())
     try:
@@ -108,7 +94,7 @@ def test_unsupported_spline_order_silently_drops_the_reciprocal_sum(device):
                 energy_reduction="system",
             )
         )
-    except Exception:  # noqa: BLE001 -- raising would be an acceptable upstream fix
+    except Exception:
         pytest.skip(
             "nvalchemiops now refuses spline_order 7; relax MAX_SPLINE_ORDER deliberately"
         )
@@ -237,7 +223,7 @@ def test_zero_cell_gives_nan_silently(device):
             batch_idx=torch.zeros(4, dtype=torch.int32, device=device),
             energy_reduction="system",
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pytest.skip("nvalchemiops now refuses a zero cell")
     assert torch.isnan(energy).any() or torch.isinf(energy).any()
 

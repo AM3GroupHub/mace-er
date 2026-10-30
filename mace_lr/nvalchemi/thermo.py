@@ -45,6 +45,10 @@ import numpy as np
 import torch
 import warp as wp
 from ase.units import kB
+from nvalchemiops.dynamics.integrators import (
+    compute_pressure_tensor,
+    vec9d,
+)
 from nvalchemiops.dynamics.utils import (
     compute_kinetic_energy,
     remove_com_motion,
@@ -191,13 +195,13 @@ class Thermo:
         self._momentum = self.zeros(1, dtype=wp.vec3d)
         self._total_mass = self.zeros(1)
         self._com = self.zeros(1, dtype=wp.vec3d)
-        #: Pressure tensor as a device array (vec9d), built on first use
-        #: by `update_pressure` -- see the lazy import there.
-        self.press_w = None
-        self._virial_w = None
-        self._kin_w = None
-        self._press_probe = None
-        self._kin_probe = None
+        #: Pressure tensor as a device array (vec9d), refreshed by
+        #: `update_pressure`.
+        self.press_w = self.zeros(1, dtype=vec9d)
+        self._virial_w = self.zeros(1, dtype=vec9d)
+        self._kin_w = self.zeros((1, 9))
+        self._press_probe = self.zeros(1, dtype=vec9d)
+        self._kin_probe = self.zeros((1, 9))
 
         self.energy = float("nan")
         self._symbols = [
@@ -297,13 +301,17 @@ class Thermo:
         """Push the cell to the evaluator and refresh the volume.
 
         Call this after a barostat has moved :attr:`cell`. It is the one seam
-        where the device-side cell, the evaluator's host copy and the cached
-        partitioning are brought back into agreement, in that order -- doing
-        them in three places is how they drift apart.
+        where the evaluator's host copy, the cached partitioning and the
+        device-side cell are brought back into agreement -- doing them in
+        three places is how they drift apart. The evaluator goes first: a cell
+        it refuses leaves everything as it was.
         """
-        if cell is not None:
-            self.cell.assign(np.asarray(cell, dtype=np.float64).reshape(1, 3, 3))
-        self.evaluator.set_cell(self.cell.numpy()[0])
+        if cell is None:
+            self.evaluator.set_cell(self.cell.numpy()[0])
+        else:
+            cell = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+            self.evaluator.set_cell(cell)
+            self.cell.assign(cell.reshape(1, 3, 3))
         self.volume_w.fill_(self.evaluator.volume)
         self._cell_version_seen = self.evaluator.cell_version
 
@@ -314,8 +322,7 @@ class Thermo:
         lattice vectors as rows, on this device. It is copied into
         :attr:`cell`, handed to the evaluator (:meth:`DistributedEvaluator.
         set_cell_device`) and its volume computed into :attr:`volume_w`, all
-        on the device. The old seam downloaded the cell, uploaded it, and
-        downloaded it again, every step.
+        on the device.
         """
         h = cell.detach().to(device=self.device, dtype=torch.float64).reshape(3, 3)
         wp.to_torch(self.cell).reshape(3, 3).copy_(h)
@@ -400,9 +407,9 @@ class Thermo:
         before feeding one, in the direction where an error is silent.
 
         From the current velocities and the virial of the last evaluation,
-        computed into scratch of its own, never into :attr:`press_w`. The
-        barostat consumes ``press_w``, and when this getter refreshed it, a
-        log row changed the pressure the next barostat half-step saw.
+        computed into scratch of its own, never into :attr:`press_w`: the
+        barostat consumes ``press_w``, and a log row must not change the
+        pressure the next barostat half-step sees.
         """
         self._pressure_into(probe=True)
         p = self._press_probe.numpy()[0]
@@ -420,14 +427,6 @@ class Thermo:
 
     def _pressure_into(self, probe: bool) -> None:
         """The pressure tensor into the getter's scratch or into ``press_w``."""
-        # Imported lazily: `vec9d` lives in the one nvalchemiops module with a
-        # packaging bug (`flat_virial_to_vec9` is exported but undefined), and
-        # an upstream break should not take out `import mace_lr.nvalchemi`.
-        from nvalchemiops.dynamics.integrators import (
-            compute_pressure_tensor,
-            vec9d,
-        )
-
         virial = getattr(self.evaluator, "virial_dev", None)
         if virial is None:
             raise ValueError(
@@ -435,16 +434,10 @@ class Thermo:
                 "compute_virial=True (or call set_compute_virial(True)) and "
                 "evaluate first."
             )
-        if self.press_w is None:
-            self._virial_w = wp.zeros(1, dtype=vec9d, device=self.device)
-            self.press_w = wp.zeros(1, dtype=vec9d, device=self.device)
-            self._kin_w = wp.zeros((1, 9), dtype=wp.float64, device=self.device)
-            self._press_probe = wp.zeros(1, dtype=vec9d, device=self.device)
-            self._kin_probe = wp.zeros((1, 9), dtype=wp.float64, device=self.device)
         # Shared by both paths: it only ever holds the evaluator's virial, so
         # either path rewrites it with the same numbers. Device to device: the
-        # evaluator keeps the virial on the device, and re-uploading its host
-        # copy was a pageable copy that stalled every barostat step.
+        # evaluator keeps the virial on the device, and a pageable upload of
+        # its host copy would stall every barostat step.
         wp.to_torch(self._virial_w).reshape(9).copy_(
             virial.detach().reshape(9).to(torch.float64)
         )
@@ -513,7 +506,7 @@ class Thermo:
             cell=np.asarray(self.evaluator.cell),
             masses=self._m.detach().cpu().numpy(),
             velocities=self._v.detach().cpu().numpy(),
-            pbc=getattr(self.evaluator, "pbc", True),
+            pbc=self.evaluator.pbc,
         )
         if len(self.fixed):
             atoms.set_constraint(FixAtoms(indices=self.fixed))

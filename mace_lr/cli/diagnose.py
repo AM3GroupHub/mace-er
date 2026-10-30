@@ -20,13 +20,15 @@ import sys
 import time
 
 import ase.data
-import ase.io
 import torch
-from mace.tools import torch_tools
 
-import mace_lr  # noqa: F401
+from mace_lr.cli._common import (
+    add_device_options,
+    add_loader_options,
+    load,
+    read_frames,
+)
 from mace_lr.fitting.charge import unflip_sign_for_reporting
-from mace_lr.io import data_loader, load_model
 from mace_lr.model import MACELR
 
 MESH_CHECK_TOL = 1e-4
@@ -38,14 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--model", required=True)
     parser.add_argument("--configs", required=True, help="xyz frames to evaluate")
-    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
-    parser.add_argument(
-        "--default_dtype", choices=["float32", "float64"], default="float64"
-    )
-    parser.add_argument("--batch_size", type=int, default=8)
+    add_device_options(parser, batch_size=8)
     parser.add_argument("--max_frames", type=int, default=50)
-    parser.add_argument("--head", type=str, default=None)
-    parser.add_argument("--total_charge_key", type=str, default="total_charge")
+    add_loader_options(parser)
     parser.add_argument(
         "--check-mesh",
         dest="check_mesh",
@@ -66,7 +63,7 @@ def _evaluate(model, loader, device):
     for batch in loader:
         batch = batch.to(device)
         out = model(batch.to_dict(), compute_force=False)
-        if getattr(model, "lr_charge_envelope", None) is not None:
+        if model.lr_charge_envelope is not None:
             pos, ei = batch["positions"], batch["edge_index"]
             lengths = torch.linalg.vector_norm(
                 pos[ei[1]] - pos[ei[0]] + batch["shifts"], dim=1, keepdim=True
@@ -97,19 +94,10 @@ def _evaluate(model, loader, device):
 
 
 def run(args: argparse.Namespace) -> dict:
-    torch_tools.set_default_dtype(args.default_dtype)
-    device = torch_tools.init_device(args.device)
-    model = load_model(args.model, device=args.device, dtype=args.default_dtype)
+    model, device = load(args)
     if not isinstance(model, MACELR):
         raise ValueError(f"{args.model} is a {type(model).__name__}, not a MACELR")
-    atoms_list = ase.io.read(args.configs, index=f":{args.max_frames}")
-    loader = data_loader(
-        model,
-        atoms_list,
-        head=args.head,
-        total_charge_key=args.total_charge_key,
-        batch_size=args.batch_size,
-    )
+    atoms_list, loader = read_frames(args, model, f":{args.max_frames}")
     total, lr, inter, charges, numbers, n_atoms, elapsed, envelope_min = _evaluate(
         model, loader, device
     )

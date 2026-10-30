@@ -65,7 +65,6 @@ own; everything else happens at intervals.
 from __future__ import annotations
 
 import datetime
-import functools
 import hashlib
 import json
 import math
@@ -73,15 +72,35 @@ import os
 import pathlib
 import sys
 import time
-import types
 import warnings
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import numpy as np
+import warp as wp
 from ase import Atoms, units
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.constraints import FixAtoms
+from nvalchemiops.dynamics.integrators import (
+    langevin_baoab_finalize,
+    langevin_baoab_half_step,
+    nhc_compute_chain_energy,
+    nhc_compute_masses,
+    nhc_position_update,
+    nhc_thermostat_chain_update,
+    nhc_velocity_half_step,
+    nph_barostat_half_step,
+    nph_velocity_half_step,
+    npt_barostat_half_step,
+    npt_cell_update,
+    npt_position_update,
+    npt_thermostat_half_step,
+    npt_velocity_half_step,
+    vec9d,
+    velocity_rescale,
+    velocity_verlet_position_update,
+    velocity_verlet_velocity_finalize,
+)
 
 from mace_lr.nvalchemi.thermo import Thermo, _fixed_atoms
 
@@ -97,50 +116,12 @@ __all__ = [
 ]
 
 #: Bumped whenever the checkpoint layout changes.
-CHECKPOINT_VERSION = (
-    3  # mace-lr: total_charge/head/num_interactions replace charge_spin
-)
+CHECKPOINT_VERSION = 3
 
 
 class MDInstabilityError(RuntimeError):
     """The trajectory left physical territory (non-finite energy, or a
     temperature above ``max_temperature``)."""
-
-
-@functools.cache
-def _kernels() -> types.SimpleNamespace:
-    """nvalchemiops' integrator kernels, imported on first use.
-
-    Lazily, like `Thermo.update_pressure`: an upstream break in that module
-    should not take out `import mace_lr.nvalchemi`.
-    """
-    from nvalchemiops.dynamics import integrators as k
-
-    return types.SimpleNamespace(
-        **{
-            name: getattr(k, name)
-            for name in (
-                "velocity_verlet_position_update",
-                "velocity_verlet_velocity_finalize",
-                "langevin_baoab_half_step",
-                "langevin_baoab_finalize",
-                "nhc_compute_masses",
-                "nhc_thermostat_chain_update",
-                "nhc_velocity_half_step",
-                "nhc_position_update",
-                "nhc_compute_chain_energy",
-                "npt_thermostat_half_step",
-                "npt_barostat_half_step",
-                "npt_velocity_half_step",
-                "npt_position_update",
-                "npt_cell_update",
-                "nph_barostat_half_step",
-                "nph_velocity_half_step",
-                "velocity_rescale",
-            )
-        },
-        vec9d=k.npt.vec9d,
-    )
 
 
 # ----------------------------------------------------------------------------
@@ -193,7 +174,7 @@ def _check_atoms(evaluator: Any, atoms: Atoms) -> None:
             "pass the Atoms the evaluator was built from"
         )
     _fixed_atoms(atoms)
-    expected_pbc = tuple(getattr(evaluator, "pbc", (True, True, True)))
+    expected_pbc = tuple(evaluator.pbc)
     if tuple(bool(p) for p in atoms.pbc) != expected_pbc:
         raise ValueError(
             f"atoms.pbc is {atoms.pbc.tolist()} but the evaluator was built for "
@@ -205,6 +186,48 @@ def _check_atoms(evaluator: Any, atoms: Atoms) -> None:
             "atoms.cell differs from the evaluator's cell. After an NPT stage "
             "pass that stage's atoms (it carries the new cell), or call "
             "evaluator.set_cell(atoms.cell) deliberately"
+        )
+
+
+#: What a barostat (``cell=``) or a cell relaxation (``relax_cell=``) lets the
+#: cell do.
+_CELL_MODES = ("isotropic", "orthorhombic", "full")
+
+
+def _check_cell_move(
+    evaluator: Any,
+    atoms: Atoms,
+    mode: str,
+    *,
+    who: str,
+    option: str,
+    if_open: str,
+    if_fixed: str,
+) -> None:
+    """Refuse a cell move the system does not allow: along an open axis, with
+    fixed atoms, without the virial, or ``"orthorhombic"`` on a sheared cell.
+    ``who`` moves the cell, as its keyword ``option`` asks; ``if_open`` and
+    ``if_fixed`` say what to run instead."""
+    if not all(evaluator.pbc):
+        raise ValueError(
+            f"{who} moves the cell, and an open axis is not a periodic length a "
+            f"pressure can act on; {if_open}"
+        )
+    if len(_fixed_atoms(atoms)):
+        raise ValueError(
+            f"{who} strains every position with the cell, so fixed atoms would "
+            f"not stay fixed; {if_fixed}"
+        )
+    if not evaluator.compute_virial:
+        raise ValueError(
+            f"{who} needs the virial: build the evaluator with compute_virial=True "
+            "or call evaluator.set_compute_virial(True)"
+        )
+    h = np.asarray(evaluator.cell, dtype=np.float64)
+    if mode == "orthorhombic" and np.any(h != np.diag(np.diag(h))):
+        raise ValueError(
+            f"{option}='orthorhombic' moves the three lengths of a diagonal cell, "
+            "and this cell is sheared; use 'full'"
         )
 
 
@@ -275,6 +298,17 @@ class _Trajectory:
         (self.writer if self.kind == "traj" else self.fh).close()
 
 
+def _charges_and_born(evaluator: Any) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """The last evaluation's charges ``(n,)`` and Born tensors ``(n, 9)``, as
+    host copies in ASE's layout; None for what it did not compute."""
+    res = evaluator.results
+    charge, born = res.get("charge"), res.get("born_charge")
+    return (
+        None if charge is None else np.asarray(charge).reshape(-1).copy(),
+        None if born is None else np.asarray(born).reshape(-1, 9).copy(),
+    )
+
+
 def _sync_atoms(atoms: Atoms, thermo: Thermo, *, results: bool = True) -> dict:
     """Copy the device state into ``atoms``; return what was written.
 
@@ -288,11 +322,8 @@ def _sync_atoms(atoms: Atoms, thermo: Thermo, *, results: bool = True) -> dict:
     atoms.set_positions(thermo.positions.numpy(), apply_constraint=False)
     atoms.set_velocities(thermo.velocities.numpy())
     if results and math.isfinite(thermo.energy):
-        extra = {}
-        res = ev.results if hasattr(ev, "results") else {}
-        charge = res.get("charge") if res else None
-        if charge is not None:
-            extra["charges"] = np.asarray(charge).reshape(-1).copy()
+        charges, born = _charges_and_born(ev)
+        extra = {} if charges is None else {"charges": charges}
         # The model's forces, the fixed atoms' included: ASE applies the
         # constraint itself on get_forces(), as with any calculator.
         atoms.calc = SinglePointCalculator(
@@ -301,11 +332,8 @@ def _sync_atoms(atoms: Atoms, thermo: Thermo, *, results: bool = True) -> dict:
             forces=thermo.get_forces(apply_constraint=False),
             **extra,
         )
-        born = res.get("born_charge") if res else None
         if born is not None:
-            atoms.arrays["born_charges"] = (
-                np.asarray(born).reshape(len(atoms), 9).copy()
-            )
+            atoms.arrays["born_charges"] = born
     return {
         "positions": atoms.get_positions().copy(),
         "momenta": atoms.get_momenta().copy(),
@@ -329,25 +357,22 @@ def _fingerprint(evaluator: Any, masses: np.ndarray, fixed: Any = ()) -> dict:
         if evaluator.efield is None
         else [float(x) for x in evaluator.efield],
         "eps_inf": float(evaluator.eps_inf),
-        "total_charge": float(getattr(evaluator, "total_charge", 0.0)),
-        "head": getattr(evaluator, "head", None),
-        "num_interactions": int(getattr(evaluator.model, "num_interactions", 1)),
+        "total_charge": float(evaluator.total_charge),
+        "head": evaluator.head,
+        "num_interactions": int(evaluator.model.num_interactions),
         "compute_virial": bool(evaluator.compute_virial),
     }
-    hops = int(
-        getattr(evaluator.model, "receptive_hops", fingerprint["num_interactions"])
-    )
+    hops = int(evaluator.model.receptive_hops)
     if hops != fingerprint["num_interactions"]:
         # A local stack (layers 2+ strictly local): recorded only when it
         # differs from the depth, so older checkpoints still restore.
         fingerprint["receptive_hops"] = hops
-    pbc = [bool(p) for p in getattr(evaluator, "pbc", (True, True, True))]
+    pbc = [bool(p) for p in evaluator.pbc]
     if not all(pbc):
-        # The boundary is physics, as the field is: a slab sums its images
-        # differently. Recorded for a slab only, so checkpoints from before
-        # slabs ran here still restore.
+        # The boundary is physics, as the field is; recorded only off the
+        # bulk default, so older checkpoints still restore.
         fingerprint["pbc"] = pbc
-    if getattr(evaluator, "charge_sign_setting", "auto") != "auto":
+    if evaluator.charge_sign_setting != "auto":
         # A fixed sign changes the field force; recorded only when set, so
         # older checkpoints still restore.
         fingerprint["charge_sign"] = float(evaluator.charge_sign_setting)
@@ -359,12 +384,50 @@ def _fingerprint(evaluator: Any, masses: np.ndarray, fixed: Any = ()) -> dict:
     return fingerprint
 
 
+class _Stage:
+    """What the MD classes and the relaxations share: a Thermo of their own on
+    the shared evaluator, a log and a trajectory."""
+
+    thermo: Thermo
+    atoms: Atoms
+    _logger: _Logger | None
+    _traj: _Trajectory | None
+
+    @property
+    def evaluator(self) -> Any:
+        """The evaluator this object and its Thermo share. Read-only: the
+        only reference is the Thermo's, so the two cannot diverge."""
+        return self.thermo.evaluator
+
+    def close(self) -> None:
+        """Close the log and trajectory files."""
+        if self._logger is not None:
+            self._logger.close()
+        if self._traj is not None:
+            self._traj.close()
+
+    def _traj_frame(self, positions: Any, cell: Any, **kwargs: Any) -> Atoms:
+        """A trajectory frame at this geometry: ``atoms``' species and
+        ``pbc``, the fixed atoms held by ``FixAtoms``; ``kwargs`` go to
+        ``Atoms``."""
+        frame = Atoms(
+            self.atoms.get_chemical_symbols(),
+            positions=positions,
+            cell=cell,
+            pbc=self.atoms.pbc,
+            **kwargs,
+        )
+        if len(self.thermo.fixed):
+            frame.set_constraint(FixAtoms(indices=self.thermo.fixed))
+        return frame
+
+
 # ----------------------------------------------------------------------------
 # The base class
 # ----------------------------------------------------------------------------
 
 
-class MolecularDynamics:
+class MolecularDynamics(_Stage):
     """The step loop, logging, trajectory, observers and checkpoints.
 
     Subclasses implement :meth:`step` -- the kernels around exactly one
@@ -489,12 +552,6 @@ class MolecularDynamics:
     # --- the shared evaluator ----------------------------------------------
 
     @property
-    def evaluator(self) -> Any:
-        """The evaluator this object and its Thermo share. Read-only: the
-        only reference is the Thermo's, so the two cannot diverge."""
-        return self.thermo.evaluator
-
-    @property
     def results(self) -> Any:
         """The evaluator's results from the last evaluation."""
         return self.evaluator.results
@@ -562,9 +619,6 @@ class MolecularDynamics:
         finally:
             if math.isfinite(self.thermo.energy):
                 self._snapshot = _sync_atoms(self.atoms, self.thermo)
-            for out in (self._logger, self._traj):
-                if out is not None and hasattr(out, "fh"):
-                    out.fh.flush()
 
     def stop(self) -> None:
         """End the run at the end of the current step, writing the checkpoint
@@ -729,15 +783,9 @@ class MolecularDynamics:
 
     def _write_frame(self) -> None:
         props = self.trajectory_properties
-        frame = Atoms(
-            self.atoms.get_chemical_symbols(),
-            positions=self.atoms.get_positions(),
-            cell=self.atoms.cell,
-            pbc=self.atoms.pbc,
-            masses=self._masses,
+        frame = self._traj_frame(
+            self.atoms.get_positions(), self.atoms.cell, masses=self._masses
         )
-        if len(self.thermo.fixed):
-            frame.set_constraint(FixAtoms(indices=self.thermo.fixed))
         if "velocities" in props:
             frame.set_momenta(self.atoms.get_momenta())
         results = {}
@@ -745,25 +793,16 @@ class MolecularDynamics:
             results["energy"] = self.thermo.energy
         if "forces" in props:
             results["forces"] = self.thermo.get_forces(apply_constraint=False)
-        res = self.evaluator.results
-        if "charges" in props and res.get("charge") is not None:
-            results["charges"] = np.asarray(res["charge"]).reshape(-1).copy()
-        if "born_charges" in props and res.get("born_charge") is not None:
-            frame.arrays["born_charges"] = (
-                np.asarray(res["born_charge"]).reshape(-1, 9).copy()
-            )
+        charges, born = _charges_and_born(self.evaluator)
+        if "charges" in props and charges is not None:
+            results["charges"] = charges
+        if "born_charges" in props and born is not None:
+            frame.arrays["born_charges"] = born
         if results:
             frame.calc = SinglePointCalculator(frame, **results)
         frame.info["step"] = self.nsteps
         frame.info["time_ps"] = self._time / (1000 * units.fs)
         self._traj.write(frame)
-
-    def close(self) -> None:
-        """Close the log and trajectory files."""
-        if self._logger is not None:
-            self._logger.close()
-        if self._traj is not None:
-            self._traj.close()
 
     # --- diagnostics ----------------------------------------------------------
 
@@ -966,14 +1005,12 @@ class VelocityVerlet(MolecularDynamics):
     or timestep. Its fluctuation falls ~4x when the timestep is halved."""
 
     def step(self) -> None:
-        k, th = _kernels(), self.thermo
-        k.velocity_verlet_position_update(
+        th = self.thermo
+        velocity_verlet_position_update(
             th.positions, th.velocities, th.forces, th.masses, self.dt
         )
         th.evaluate()
-        k.velocity_verlet_velocity_finalize(
-            th.velocities, th.forces, th.masses, self.dt
-        )
+        velocity_verlet_velocity_finalize(th.velocities, th.forces, th.masses, self.dt)
 
     def conserved_energy(self) -> float:
         return self.thermo.total_energy
@@ -1022,7 +1059,7 @@ class VelocityRescaling(VelocityVerlet):
         t = self.thermo.temperature  # a host read, every interval only
         if t > 0 and abs(t - self.temperature_K) > self.tolerance:
             self._scale.fill_(math.sqrt(self.temperature_K / t))
-            _kernels().velocity_rescale(self.thermo.velocities, self._scale)
+            velocity_rescale(self.thermo.velocities, self._scale)
             self.rescales += 1
 
     def conserved_energy(self) -> None:
@@ -1082,8 +1119,8 @@ class Langevin(MolecularDynamics):
         self.kT.fill_(units.kB * self.temperature_K)
 
     def step(self) -> None:
-        k, th = _kernels(), self.thermo
-        k.langevin_baoab_half_step(
+        th = self.thermo
+        langevin_baoab_half_step(
             th.positions,
             th.velocities,
             th.forces,
@@ -1094,7 +1131,7 @@ class Langevin(MolecularDynamics):
             (self.seed + self.nsteps) % 2**31,
         )
         th.evaluate()
-        k.langevin_baoab_finalize(th.velocities, th.forces, th.masses, self.dt)
+        langevin_baoab_finalize(th.velocities, th.forces, th.masses, self.dt)
         if self._fix_com:
             th.remove_com_motion()
 
@@ -1147,9 +1184,7 @@ class NoseHooverChainNVT(MolecularDynamics):
                 "only tloop=1 (one 3-stage Yoshida-Suzuki sweep) is supported"
             )
         super().__init__(evaluator, atoms, timestep, **kwargs)
-        import warp as wp
-
-        th, k = self.thermo, _kernels()
+        th = self.thermo
         self.temperature_K, self.tdamp = float(temperature_K), float(tdamp)
         self.tchain, self.tloop = int(tchain), 1
         self.kT = th.scalar(units.kB * self.temperature_K)
@@ -1158,7 +1193,7 @@ class NoseHooverChainNVT(MolecularDynamics):
         ndof_i32 = wp.array(np.array([ndof]), dtype=wp.int32, device=th.device)
         self.eta, self.eta_dot = th.zeros(self.tchain), th.zeros(self.tchain)
         self.eta_mass = th.zeros(self.tchain)
-        k.nhc_compute_masses(
+        nhc_compute_masses(
             ndof_i32, self.kT, th.scalar(self.tdamp), self.tchain, self.eta_mass
         )
         self._ke2, self._step_scale, self._dt_chain = (
@@ -1172,7 +1207,7 @@ class NoseHooverChainNVT(MolecularDynamics):
     def _chain(self) -> None:
         th = self.thermo
         self._total_scale.fill_(1.0)
-        _kernels().nhc_thermostat_chain_update(
+        nhc_thermostat_chain_update(
             th.velocities,
             th.masses,
             self.eta,
@@ -1189,20 +1224,18 @@ class NoseHooverChainNVT(MolecularDynamics):
         )
 
     def step(self) -> None:
-        k, th = _kernels(), self.thermo
+        th = self.thermo
         self._chain()
-        k.nhc_velocity_half_step(th.velocities, th.forces, th.masses, self.dt)
-        k.nhc_position_update(th.positions, th.velocities, self.dt)
+        nhc_velocity_half_step(th.velocities, th.forces, th.masses, self.dt)
+        nhc_position_update(th.positions, th.velocities, self.dt)
         th.evaluate()
-        k.nhc_velocity_half_step(th.velocities, th.forces, th.masses, self.dt)
+        nhc_velocity_half_step(th.velocities, th.forces, th.masses, self.dt)
         self._chain()
 
     def conserved_energy(self) -> float:
-        import warp as wp
-
         th = self.thermo
         half_eta = wp.array(0.5 * self.eta.numpy(), dtype=wp.float64, device=th.device)
-        _kernels().nhc_compute_chain_energy(
+        nhc_compute_chain_energy(
             half_eta,
             self.eta_dot,
             self.eta_mass,
@@ -1236,8 +1269,8 @@ class NoseHooverChainNVT(MolecularDynamics):
         self.eta_dot.assign(arrays["eta_dot"])
 
 
-#: What a barostat lets the cell do, and nvalchemiops' name for each mode.
-_BAROSTAT_MODES = {
+#: nvalchemiops' name for each cell mode, in its NPT and NPH velocity kernels.
+_KERNEL_MODES = {
     "isotropic": "isotropic",
     "orthorhombic": "anisotropic",
     "full": "triclinic",
@@ -1290,38 +1323,23 @@ class _MTKBarostat(MolecularDynamics):
     ) -> None:
         _check_evaluator(evaluator)
         name = type(self).__name__
-        if not all(getattr(evaluator, "pbc", (True, True, True))):
+        _check_cell_move(
+            evaluator,
+            atoms,
+            cell,
+            who=name,
+            option="cell",
+            if_open="run a slab or a cluster in NVE or NVT (a slab's in-plane "
+            "pressure is not controlled)",
+            if_fixed="hold them in NVT or NVE, at a cell reached without them",
+        )
+        if cell not in _CELL_MODES:
             raise ValueError(
-                f"{name} moves the cell, and an open axis is not a periodic "
-                "length a pressure can act on; run a slab or a cluster in NVE "
-                "or NVT (a slab's in-plane pressure is not controlled)"
-            )
-        if len(_fixed_atoms(atoms)):
-            raise ValueError(
-                f"{name} strains every position with the cell, so fixed atoms "
-                "would not stay fixed; hold them in NVT or NVE, at a cell "
-                "reached without them"
-            )
-        if not evaluator.compute_virial:
-            raise ValueError(
-                f"{name} needs the virial: build the evaluator with "
-                "compute_virial=True or call evaluator.set_compute_virial(True)"
-            )
-        if cell not in _BAROSTAT_MODES:
-            raise ValueError(
-                f"cell must be one of {', '.join(_BAROSTAT_MODES)}; got {cell!r}"
-            )
-        h = np.asarray(evaluator.cell, dtype=np.float64)
-        if cell == "orthorhombic" and np.any(h != np.diag(np.diag(h))):
-            raise ValueError(
-                "cell='orthorhombic' moves the three lengths of a diagonal cell, "
-                "and this cell is sheared; use 'full'"
+                f"cell must be one of {', '.join(_CELL_MODES)}; got {cell!r}"
             )
         if not pdamp > 0:
             raise ValueError("pdamp must be positive")
         super().__init__(evaluator, atoms, timestep, **kwargs)
-        import warp as wp
-
         th = self.thermo
         self.cell_mode = cell
         self.pressure_au, self.pdamp = float(pressure_au), float(pdamp)
@@ -1348,10 +1366,11 @@ class _MTKBarostat(MolecularDynamics):
             self.target_p = wp.array([[p, p, p]], dtype=wp.vec3d, device=th.device)
         else:
             self.target_p = wp.array(
-                [(p * np.eye(3)).reshape(9)], dtype=_kernels().vec9d, device=th.device
+                [(p * np.eye(3)).reshape(9)], dtype=vec9d, device=th.device
             )
-        self._velocity_mode = _BAROSTAT_MODES[cell]
+        self._velocity_mode = _KERNEL_MODES[cell]
         # The kernels' cell: ASE's, transposed (lattice vectors as columns).
+        h = np.asarray(evaluator.cell, dtype=np.float64)
         self._h = wp.array(
             h.T.reshape(1, 3, 3).copy(), dtype=wp.mat33d, device=th.device
         )
@@ -1362,13 +1381,9 @@ class _MTKBarostat(MolecularDynamics):
 
     def _drift(self) -> None:
         """Positions, then the cell, then the evaluator."""
-        k, th = _kernels(), self.thermo
-        k.npt_position_update(
-            th.positions, th.velocities, self._h, self.cell_v, self.dt
-        )
-        k.npt_cell_update(self._h, self.cell_v, self.dt)
-        import warp as wp
-
+        th = self.thermo
+        npt_position_update(th.positions, th.velocities, self._h, self.cell_v, self.dt)
+        npt_cell_update(self._h, self.cell_v, self.dt)
         # The kernels hold the cell transposed; hand it over on the device.
         th.set_cell_device(wp.to_torch(self._h).reshape(3, 3).T)
 
@@ -1451,8 +1466,6 @@ class MTKNPT(_MTKBarostat):
             barostat_temperature_K=temperature_K,
             **kwargs,
         )
-        import warp as wp
-
         th = self.thermo
         self.temperature_K = float(temperature_K)
         self.tdamp = float(tdamp)
@@ -1468,7 +1481,7 @@ class MTKNPT(_MTKBarostat):
 
     def _thermostat(self) -> None:
         th = self.thermo
-        _kernels().npt_thermostat_half_step(
+        npt_thermostat_half_step(
             self.eta,
             self.eta_dot,
             th.ke_w,
@@ -1481,7 +1494,7 @@ class MTKNPT(_MTKBarostat):
 
     def _barostat(self) -> None:
         th = self.thermo
-        _kernels().npt_barostat_half_step(
+        npt_barostat_half_step(
             self.cell_v,
             th.press_w,
             self.target_p,
@@ -1494,7 +1507,7 @@ class MTKNPT(_MTKBarostat):
 
     def _kick(self) -> None:
         th = self.thermo
-        _kernels().npt_velocity_half_step(
+        npt_velocity_half_step(
             th.velocities,
             th.masses,
             th.forces,
@@ -1589,7 +1602,7 @@ class MTKNPH(_MTKBarostat):
 
     def _barostat(self) -> None:
         th = self.thermo
-        _kernels().nph_barostat_half_step(
+        nph_barostat_half_step(
             self.cell_v,
             th.press_w,
             self.target_p,
@@ -1602,7 +1615,7 @@ class MTKNPH(_MTKBarostat):
 
     def _kick(self) -> None:
         th = self.thermo
-        _kernels().nph_velocity_half_step(
+        nph_velocity_half_step(
             th.velocities,
             th.masses,
             th.forces,

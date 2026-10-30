@@ -1,8 +1,8 @@
 # 01-bulk: periodic water, joint model with local layers
 
 20 frames of deepmd-lr's RPBE-D3 water (192 atoms, 12.429 Å cube, energies and
-forces as `REF_energy`/`REF_forces`; produced by
-`scripts/xyz_add_ref_keys.py` from `deepmd-lr/examples/01-bulk/train-H2O_RPBE-D3.xyz`).
+forces as `REF_energy`/`REF_forces`; converted from
+`deepmd-lr/examples/01-bulk/train-H2O_RPBE-D3.xyz`).
 A smoke example: it exercises the whole training path in about a minute on
 the GB10, it does not produce a useful potential. The model has two
 interaction layers, the second a `LocalResidualInteractionBlock`
@@ -15,7 +15,6 @@ charges, like a one-layer model (see [docs/training.md](../../docs/training.md))
 ./train.sh --restart_latest --max_num_epochs 20
 mace_lr_eval_configs --model water_lr.model --configs water_20frames.xyz --output eval.xyz --device cuda
 mace_lr_diagnose     --model water_lr.model --configs water_20frames.xyz --device cuda --check-mesh
-mace_lr_headroom     --configs water_20frames.xyz --r_max 6.0 --charges "O:-0.8,H:0.4"
 ```
 
 `long_range.yaml` is deepmd-lr's block: α = 0.4 for `r_max` 6 Å, a fixed 10³

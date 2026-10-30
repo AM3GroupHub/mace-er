@@ -1,4 +1,4 @@
-"""The CLI tools: ``mace_lr_eval_configs`` (and MACE's ``mace_eval_configs``), ``mace_lr_diagnose``, ``mace_lr_headroom``."""
+"""The CLI tools: ``mace_lr_eval_configs`` (and MACE's ``mace_eval_configs``) and ``mace_lr_diagnose``."""
 
 from __future__ import annotations
 
@@ -9,17 +9,13 @@ import subprocess
 import sys
 
 import ase.io
-import numpy as np
 import pytest
 import torch
 
-from mace_lr.cli import diagnose, eval_configs, headroom
+from mace_lr.cli import diagnose, eval_configs
 from mace_lr.io import data_loader, load_model
 from tests.model_utils import PME_LR, make_model, water_box, water_cluster
-
-WATER20 = os.path.join(
-    os.path.dirname(__file__), "..", "examples", "01-bulk", "water_20frames.xyz"
-)
+from tests.paths import WATER20
 
 
 @pytest.fixture
@@ -215,61 +211,11 @@ def test_diagnose_reports_and_checks_the_mesh(device, tmp_path, tiny_model_file)
     assert (tmp_path / "report.json").exists()
 
 
-def test_headroom_with_a_charge_map_and_with_a_model(device, tiny_model_file):
-    by_map = headroom.run(
-        argparse.Namespace(
-            configs=WATER20,
-            r_max=6.0,
-            charges="O:-0.8,H:0.4",
-            model=None,
-            forces_key="REF_forces",
-            alpha=0.5,
-            max_frames=2,
-            device=device,
-        )
-    )
-    assert by_map["frames"] == 2 and 0.0 < by_map["headroom_share"] < 1.0
-    # the answer is the exact Ewald total minus the inside-cutoff sum: independent of alpha
-    other_alpha = headroom.run(
-        argparse.Namespace(
-            configs=WATER20,
-            r_max=6.0,
-            charges="O:-0.8,H:0.4",
-            model=None,
-            forces_key="REF_forces",
-            alpha=0.35,
-            max_frames=2,
-            device=device,
-        )
-    )
-    assert (
-        abs(
-            other_alpha["rms_force_beyond_cutoff_eV_A"]
-            - by_map["rms_force_beyond_cutoff_eV_A"]
-        )
-        <= 1e-6 * by_map["rms_force_beyond_cutoff_eV_A"]
-    )
-    by_model = headroom.run(
-        argparse.Namespace(
-            configs=WATER20,
-            r_max=6.0,
-            charges=None,
-            model=tiny_model_file,
-            forces_key="REF_forces",
-            alpha=0.5,
-            max_frames=1,
-            device=device,
-        )
-    )
-    assert by_model["frames"] == 1 and np.isfinite(by_model["headroom_share"])
-
-
 def test_console_scripts_exist():
     for name in (
         "mace_lr_run_train",
         "mace_lr_eval_configs",
         "mace_lr_diagnose",
-        "mace_lr_headroom",
     ):
         exe = os.path.join(os.path.dirname(sys.executable), name)
         assert os.path.exists(exe), name

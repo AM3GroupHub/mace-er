@@ -38,7 +38,7 @@ import torch
 from ase.calculators.calculator import all_changes
 from mace.calculators import MACECalculator
 
-import mace_lr  # noqa: F401  (registers the patches so pickled MACELR files load)
+from mace_lr.cueq import is_cueq, rebuild, to_cueq
 from mace_lr.io import resolve_total_charge_key
 from mace_lr.model import MACELR
 
@@ -91,8 +91,6 @@ class LongRangeCalculator(MACECalculator):
             compile_mode=None,
             **kwargs,
         )
-        from mace_lr.cueq import is_cueq, rebuild, to_cueq  # noqa: PLC0415
-
         # Our converter, not MACECalculator's: it serialises the long-range
         # block and keeps the models on their device. A pickled cuEquivariance
         # model is rebuilt from its weights (it does not survive pickling).
@@ -143,11 +141,7 @@ class LongRangeCalculator(MACECalculator):
             return  # slabs and molecules keep the model's settings
         cell = torch.tensor(np.asarray(atoms.cell.array), dtype=torch.float64)
         for model in self._pme_models():
-            term = model.long_range_energy
-            follow = term.mesh_follow_cell
-            term.mesh_follow_cell = True
-            mesh = term.mesh_for_cell(cell)
-            term.mesh_follow_cell = follow
+            mesh = model.long_range_energy.mesh_for_cell(cell, follow=True)
             model.set_long_range(mesh_dimensions=list(mesh), mesh_follow_cell=False)
         self._mesh_frozen = True
 

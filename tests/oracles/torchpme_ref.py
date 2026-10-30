@@ -31,9 +31,9 @@ def torchpme_full_coulomb(
     and ``charges`` (the neighbour list is built from detached positions and
     the distances are recomputed differentiably from the shifts).
     """
-    import torchpme  # noqa: PLC0415  (test-only dependency)
-    from ase import Atoms  # noqa: PLC0415
-    from ase.neighborlist import neighbor_list  # noqa: PLC0415
+    import torchpme
+    from ase import Atoms
+    from ase.neighborlist import neighbor_list
 
     smearing = 1.0 / (math.sqrt(2.0) * alpha)
     k_cutoff = 2.0 * alpha * math.sqrt(-math.log(accuracy))

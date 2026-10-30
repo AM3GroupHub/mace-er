@@ -75,6 +75,7 @@ match between training and MD.
 from __future__ import annotations
 
 import math
+import sys
 import warnings
 from typing import Any
 
@@ -394,6 +395,17 @@ def _check_pbc_pairing(
     if n_periodic == 1:
         raise NotImplementedError("1D-periodic (wire) systems are not supported")
     return pbc
+
+
+def _warn_caller(message: str) -> None:
+    """``warnings.warn`` attributed to the first frame outside this module and
+    ``torch.nn.Module.__call__``: the code that called the term, whatever the
+    depth of helpers in between."""
+    skip = (__file__, torch.nn.modules.module.__file__)
+    frame, level = sys._getframe(0), 1  # noqa: SLF001
+    while frame is not None and frame.f_code.co_filename in skip:
+        frame, level = frame.f_back, level + 1
+    warnings.warn(message, UserWarning, stacklevel=level)
 
 
 def _supplied(value: Any, unset: Any) -> bool:
@@ -778,12 +790,11 @@ class LongRangeEnergy(torch.nn.Module):
             l_par = float(max(cell[g, p1].detach().norm(), cell[g, p2].detach().norm()))
             l_vac = (1.0 - extent) * float(length)
             if l_vac < SLAB_VACUUM_RATIO * l_par:
-                warnings.warn(
+                _warn_caller(
                     f"slab graph {g}: vacuum {l_vac:.1f} A is less than "
                     f"{SLAB_VACUUM_RATIO} x the in-plane length {l_par:.1f} A; the "
                     "Yeh-Berkowitz residual scales as exp(-2 pi L_vac / L_par) -- "
-                    "lengthen the open axis (slab_open_axis_length).",
-                    stacklevel=4,  # the caller of forward
+                    "lengthen the open axis (slab_open_axis_length)."
                 )
         return positions, cell
 

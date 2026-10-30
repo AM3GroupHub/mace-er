@@ -158,6 +158,41 @@ class TestInstallation:
         with pytest.raises(FileNotFoundError):
             register.read_lr_arguments("no_such_file.yaml")
 
+    def test_config_yaml_nests_the_long_range_block(self, tmp_path):
+        """One --config YAML holds every flag; the long_range block nests under
+        lr_arguments (configargparse hands the mapping over as its Python repr)
+        and the command line overrides the file."""
+        from mace.tools.arg_parser import build_default_arg_parser
+
+        config = tmp_path / "train.yaml"
+        config.write_text(
+            "name: x\n"
+            "model: MACELR\n"
+            "train_file: x.xyz\n"
+            "r_max: 5.0\n"
+            "train_charge_head_only: true\n"
+            "lr_arguments:\n"
+            "  charge_net: {type: mlp, neuron: [64], charge_scale: 0.1}\n"
+            "  reciprocal:\n"
+            "    alpha: 0.4\n"
+            "    mesh_dimensions: [10, 10, 10]\n"
+            "    slab_correction: false\n"
+        )
+        parser = register.extend_arg_parser(build_default_arg_parser())
+        args = parser.parse_args(["--config", str(config), "--r_max", "6.0"])
+        assert register.read_lr_arguments(args.lr_arguments) == {
+            "charge_net": {"type": "mlp", "neuron": [64], "charge_scale": 0.1},
+            "reciprocal": {
+                "alpha": 0.4,
+                "mesh_dimensions": [10, 10, 10],
+                "slab_correction": False,
+            },
+        }
+        assert args.model == "MACELR" and args.train_charge_head_only
+        assert args.r_max == 6.0
+        with pytest.raises(ValueError, match="neither valid JSON"):
+            register.read_lr_arguments("{'reciprocal': ")
+
 
 class TestOptimizerGroups:
     def test_charge_readouts_group_is_last_and_coverage_is_exact(self, device):

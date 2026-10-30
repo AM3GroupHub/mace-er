@@ -324,7 +324,7 @@ class TestBuffers:
         cell.mul_(scale)
         cell[0, 1, 0] += box * shear
         x = coord * scale
-        assert lst.cell_changed_device() is False
+        assert lst.cell_changed_device() is None  # nothing to resize or report
         lst.search(x[0])
         while bool(lst.status[:2].any()):
             lst.grow()

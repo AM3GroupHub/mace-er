@@ -658,12 +658,13 @@ class GpuNeighborList:
 
     # ------------------------------------------------------------- cell change
 
-    def cell_changed_device(self) -> bool:
+    def cell_changed_device(self) -> None:
         """Refresh the radius at the next search, without resizing or syncing.
 
         The build recomputes bin counts within the existing allocation; the
         query must use a radius derived from those counts and the new cell.
         An initially large box can contract into the small-box regime too.
+        A cell change never needs a resize (the buffers are sized by the atom
+        count), so there is nothing to report.
         """
         self._cell_changed = self.periodic and self._cache is not None
-        return False

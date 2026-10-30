@@ -284,6 +284,20 @@ def test_long_range_energy_for_a_cluster():
         model.long_range_energy_for(
             np.eye(3) * 12.0, [True] * 3, {"isolated_dtype": "float32"}
         )
+    # an unknown method is refused here too, where the cluster term would
+    # otherwise drop it without a word
+    with pytest.raises(ValueError, match="method must be one of"):
+        model.long_range_energy_for(cell, [False] * 3, {"method": "bogus"})
+
+
+def test_slab_correction_is_stored_as_a_bool():
+    """An integer flag from a settings file serialises back as a bool."""
+    term = SystemLongRangeEnergy(
+        alpha=0.5, method="ewald", accuracy=1e-10, slab_correction=1,
+        pbc=[True, True, False],
+    )  # fmt: skip
+    assert term.slab_correction is True
+    assert term.serialize()["slab_correction"] is True
 
 
 def test_a_missing_box_points_at_the_isolated_sum():

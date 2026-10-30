@@ -1153,7 +1153,6 @@ class DistributedEvaluator:
         # after the buffer has grown; this happens on the first steps of a
         # run, if at all, and the growth is kept.
         for _ in range(MAX_LIST_GROWTHS):
-            self._apply_charge_sign(out)
             energy, flags, virial = self._readback(out, tracked)
             if not (flags[STATUS_MATRIX_OVERFLOW] or flags[STATUS_EDGE_OVERFLOW]):
                 break
@@ -1170,6 +1169,9 @@ class DistributedEvaluator:
                 f"the neighbour list overflowed {MAX_LIST_GROWTHS} times in one "
                 "step; the system's density is not what the list was sized for"
             )
+        # After the overflow check: a truncated graph's charges must not
+        # decide the "auto" sign for the rest of the run.
+        self._apply_charge_sign(out)
         if flags[STATUS_OPEN_FACE]:
             self._raise_open_face(tracked)
 

@@ -778,6 +778,17 @@ def dipolar_slab(box_z, n=64, box_xy=14.0, device="cpu", extra_charge=0.0):
 
 
 class TestSlabCorrection:
+    def test_a_thin_vacuum_warns_at_the_caller(self, device):
+        """The warning is attributed to the code that called the term, not to
+        torch's ``Module.__call__`` nor to a helper of ``forward``."""
+        # sheets at z = 3 and 7 A in a 20 A box: 16 A of vacuum < 1.5 x 14 A
+        pos, q, cell, pbc = dipolar_slab(20.0, device=device)
+        term = LongRangeEnergy(alpha=0.4, **TIGHT, slab_correction=True)
+        with pytest.warns(UserWarning, match="vacuum") as record:
+            term(pos, q, cell, pbc=pbc)
+        ours = [w for w in record if "vacuum" in str(w.message)]
+        assert ours and ours[0].filename == __file__
+
     def _energy(self, box_z, device, **kwargs):
         pos, q, cell, pbc = dipolar_slab(box_z, device=device)
         term = LongRangeEnergy(alpha=0.4, mesh_spacing=0.8, **kwargs)

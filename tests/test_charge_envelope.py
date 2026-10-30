@@ -229,6 +229,11 @@ def test_state_dict_and_config_round_trip(device, tmp_path):
     del old.charge_envelope
     assert old.envelope_factors(*edges_of(data)) is None
     assert torch.isfinite(old(data)["energy"]).all()
+    torch.save(old, tmp_path / "no_envelope.model")  # __setstate__ fills the default
+    assert (
+        load_model(str(tmp_path / "no_envelope.model"), device=device).charge_envelope
+        is None
+    )
     # and its settings keep saying so after a round trip through pickle
     import pickle
 

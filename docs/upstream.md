@@ -19,9 +19,9 @@ upstream defects found along the way. Paths are relative to the installed
 | vendored `extract_config_mace_model` (+ `lr_arguments` in the config) | `tools/scripts_utils.py:227-229` (class-name early return), body `227-325` | add `"MACELR"` and serialise `lr_arguments` |
 | `get_params_options` gains a `charge_readouts` group | `tools/scripts_utils.py:786-878` | one more parameter group (no catch-all exists today) |
 | `remove_pt_head`'s slicing rules — kept: MACELR's state-dict keys obey its substring rules (`tests/test_state_dict_keys.py`); the wrapper below only adds the `charge_head_map` step | `tools/scripts_utils.py:388-461` (`397`, `405`, `415-458`) | nothing, provided the naming rule holds |
-| vendored `extract_config_mace_model` stores a real `MLP_irreps` for one-layer models (0.3.15 stores the int `1`, which crashes `remove_pt_head`) | `tools/scripts_utils.py:258-262, 283-287` | `o3.Irreps("1x0e")` for `num_interactions == 1` (0.3.16 does this) |
-| `remove_pt_head` wrapper (also rebound in `cli/run_train.py`, `cli/select_head.py`): a head mapped by `charge_head_map` takes its owner's sliced charge head | `tools/scripts_utils.py:369-461` | nothing upstream; MACELR-specific |
-| `get_loss_fn` / `get_swa` wrapped (bound in `cli/run_train.py`) to add the neutrality penalty | `tools/scripts_utils.py:629-780` | a loss-wrapper hook |
+| vendored `extract_config_mace_model` stores a real `MLP_irreps` for one-layer models (0.3.15 stores the int `1`, which crashes `remove_pt_head`) | `tools/scripts_utils.py:274-278` | `o3.Irreps("1x0e")` for `num_interactions == 1` (0.3.16 does this) |
+| `remove_pt_head` wrapper (also rebound in `cli/run_train.py`, `cli/select_head.py`): a head mapped by `charge_head_map` takes its owner's sliced charge head | `tools/scripts_utils.py:356-461` | nothing upstream; MACELR-specific |
+| `get_loss_fn` / `get_swa` wrapped (bound in `cli/run_train.py`) to add the neutrality penalty | `tools/scripts_utils.py:629-778` | a loss-wrapper hook |
 | `--enable_cueq True` for MACELR: the wrapper clears the flag and a `configure_model` wrapper (bound in `cli/run_train.py`) converts after the model is built; saved models rewritten as e3nn | `cli/run_train.py:775-778` (class-name `assert`), `1041-1043` | add the class to the allow-list |
 | `EquivariantProductBasisBlock.forward`: cuEquivariance path uses `argmax` instead of `torch.nonzero` (no host sync) | `modules/blocks.py:444` | `node_attrs.argmax(dim=1)` |
 | `eval_configs` reads `total_charge`/`charges` keys | `cli/eval_configs.py:141` (BEC gate), `160` (default empty `KeySpecification()`) | use `KeySpecification.from_defaults()` and expose the key flags |
@@ -48,9 +48,9 @@ hides it).
 ### ACEsuit/mace 0.3.15 — one-layer multi-head models cannot be reduced by `remove_pt_head`
 
 `extract_config_mace_model` stores `MLP_irreps = 1` (an int) whenever
-`num_interactions == 1` (`tools/scripts_utils.py:258-262, 283-287`), and
+`num_interactions == 1` (`tools/scripts_utils.py:274-278`), and
 `remove_pt_head` then fails at `model_config["MLP_irreps"].count((0, 1))`
-(`tools/scripts_utils.py:409`) with `AttributeError: 'int' object has no
+(`tools/scripts_utils.py:399`) with `AttributeError: 'int' object has no
 attribute 'count'` for every one-layer model with more than one head —
 i.e. every one-layer multi-head fine-tune. 0.3.16 stores `o3.Irreps("1x0e")`.
 The vendored copy in `mace_lr/register.py` does the same for `MACELR` (with
@@ -69,7 +69,7 @@ the combination for every model.
 `mace/modules/utils.py::prepare_graph` binds `positions = data["positions"]`
 and `cell = data["cell"]` **before** `get_symmetric_displacement` and then
 writes the strained positions only back into `data["positions"]`
-(`utils.py:607-608, 623`); the strained cell computed at `utils.py:99-100` is
+(`utils.py:606-607, 622`); the strained cell computed at `utils.py:100-101` is
 used for the edge shifts and discarded. `GraphContext.positions/cell` are
 therefore unstrained. `MACELES.forward` feeds exactly those to `les`
 (`modules/extensions.py:216-217`), so `∂E_lr/∂D ≡ 0`: the long-range

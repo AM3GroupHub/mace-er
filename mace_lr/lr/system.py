@@ -161,7 +161,7 @@ class SystemLongRangeEnergy(torch.nn.Module):
 
         self.alpha = resolved["alpha"]
         self.method = method
-        self.slab_correction = slab_correction
+        self.slab_correction = bool(slab_correction)
         self.pbc = pbc
         #: Refuse a degenerate cell at every call. That check reads the device,
         #: so a driver that validates the cell on the host when it changes

@@ -282,6 +282,8 @@ class TestConfiguration:
             {"slab_correction": True},
             {"pbc": [True, True, False]},
             {"mesh_dimensions": [8, 8, 8]},
+            {"mesh_dimensions": np.array([8, 8, 8])},  # no elementwise `!=`
+            {"pbc": np.array([True, True, False])},
             {"k_cutoff": 1.0},
             {"slab_open_axis_length": 40.0},
         ):

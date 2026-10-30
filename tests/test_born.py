@@ -267,6 +267,64 @@ def test_charge_sign_convention_fixes_the_field_force(model):
     assert charged.results["charge"].sum() == pytest.approx(1.0, abs=1e-10)
 
 
+def test_cluster_born_matches_the_explicit_jacobian(model):
+    """No periodic axis: the engine's Born tensors on the isolated sum equal
+    the autograd reference and keep the sum rule, as the docs promise."""
+    from mace_lr.model.born import born_charges_reference
+    from tests.engine_fixture import arrays_of, as_cluster, atoms_of, frame
+
+    atoms = as_cluster(atoms_of(*frame(n_mol=12, box=12.0, seed=3)), centre=True)
+    coord, atype, cell = arrays_of(atoms)
+    ev = DistributedEvaluator(
+        model, atype, cell, devices=[DEVICE], pbc=(False, False, False),
+        memory_headroom=None, compute_born=True, charge_sign=1.0,
+    )  # fmt: skip
+    ev(coord)
+    engine = np.asarray(ev.results["born_charge"])
+    np.testing.assert_allclose(engine, born_charges_reference(model, atoms), atol=1e-8)
+    np.testing.assert_allclose(engine.sum(0), np.zeros((3, 3)), atol=1e-10)
+
+
+def test_auto_sign_is_read_off_an_accepted_step(model, monkeypatch):
+    """A step whose neighbour list overflowed is redone; the charges of the
+    truncated graph must not decide the "auto" sign for the rest of the run."""
+    from mace_lr.nvalchemi.nlist import STATUS_EDGE_OVERFLOW
+
+    coord, atype, cell = molecules_in_big_box()
+    clean = DistributedEvaluator(
+        model, atype, cell, devices=[DEVICE], memory_headroom=None
+    )
+    clean(coord)
+    ev = DistributedEvaluator(
+        model, atype, cell, devices=[DEVICE], memory_headroom=None
+    )
+    calls = {"n": 0}
+    evaluate, status = ev._evaluate, ev._device_status
+
+    def first_step_truncated(tracked):
+        out = evaluate(tracked)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            out["charge"] = -out["charge"]  # what a truncated graph might give
+        return out
+
+    def first_step_overflowed(tracked):
+        flags = status(tracked)
+        if calls["n"] == 1:
+            flags[STATUS_EDGE_OVERFLOW] = 1
+        return flags
+
+    monkeypatch.setattr(ev, "_evaluate", first_step_truncated)
+    monkeypatch.setattr(ev, "_device_status", first_step_overflowed)
+    monkeypatch.setattr(ev, "_grow_lists", lambda: None)
+    with pytest.warns(RuntimeWarning, match="widened"):
+        ev(coord)
+    assert calls["n"] == 2 and ev.charge_sign == clean.charge_sign
+    np.testing.assert_allclose(
+        ev.results["charge"], clean.results["charge"], atol=1e-12
+    )
+
+
 def _atoms_of(model, coord, atype, cell):
     from ase import Atoms
 

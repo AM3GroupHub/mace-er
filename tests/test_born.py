@@ -267,6 +267,24 @@ def test_charge_sign_convention_fixes_the_field_force(model):
     assert charged.results["charge"].sum() == pytest.approx(1.0, abs=1e-10)
 
 
+def test_cluster_born_matches_the_explicit_jacobian(model):
+    """No periodic axis: the engine's Born tensors on the isolated sum equal
+    the autograd reference and keep the sum rule, as the docs promise."""
+    from mace_lr.model.born import born_charges_reference
+    from tests.engine_fixture import arrays_of, as_cluster, atoms_of, frame
+
+    atoms = as_cluster(atoms_of(*frame(n_mol=12, box=12.0, seed=3)), centre=True)
+    coord, atype, cell = arrays_of(atoms)
+    ev = DistributedEvaluator(
+        model, atype, cell, devices=[DEVICE], pbc=(False, False, False),
+        memory_headroom=None, compute_born=True, charge_sign=1.0,
+    )  # fmt: skip
+    ev(coord)
+    engine = np.asarray(ev.results["born_charge"])
+    np.testing.assert_allclose(engine, born_charges_reference(model, atoms), atol=1e-8)
+    np.testing.assert_allclose(engine.sum(0), np.zeros((3, 3)), atol=1e-10)
+
+
 def test_auto_sign_is_read_off_an_accepted_step(model, monkeypatch):
     """A step whose neighbour list overflowed is redone; the charges of the
     truncated graph must not decide the "auto" sign for the rest of the run."""

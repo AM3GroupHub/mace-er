@@ -396,6 +396,15 @@ def _check_pbc_pairing(
     return pbc
 
 
+def _supplied(value: Any, unset: Any) -> bool:
+    """Whether ``value`` is something other than its unset marker. ``is`` for a
+    None marker, so an array value (mesh_dimensions, pbc) is never compared
+    elementwise."""
+    if unset is None or value is None:
+        return value is not unset
+    return bool(value != unset)
+
+
 def _check_isolated_kernel(max_isolated_atoms: int, isolated_kernel: str) -> None:
     if max_isolated_atoms < 1:
         raise ValueError(f"max_isolated_atoms must be >= 1, got {max_isolated_atoms}")
@@ -1136,7 +1145,7 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
                 ("slab_open_axis_length", slab_open_axis_length, None),
                 ("mesh_follow_cell", kwargs.pop("mesh_follow_cell", False), False),
             )
-            if value != unset
+            if _supplied(value, unset)
         ]
         if kwargs:
             supplied += sorted(kwargs)

@@ -267,6 +267,46 @@ def test_charge_sign_convention_fixes_the_field_force(model):
     assert charged.results["charge"].sum() == pytest.approx(1.0, abs=1e-10)
 
 
+def test_auto_sign_is_read_off_an_accepted_step(model, monkeypatch):
+    """A step whose neighbour list overflowed is redone; the charges of the
+    truncated graph must not decide the "auto" sign for the rest of the run."""
+    from mace_lr.nvalchemi.nlist import STATUS_EDGE_OVERFLOW
+
+    coord, atype, cell = molecules_in_big_box()
+    clean = DistributedEvaluator(
+        model, atype, cell, devices=[DEVICE], memory_headroom=None
+    )
+    clean(coord)
+    ev = DistributedEvaluator(
+        model, atype, cell, devices=[DEVICE], memory_headroom=None
+    )
+    calls = {"n": 0}
+    evaluate, status = ev._evaluate, ev._device_status
+
+    def first_step_truncated(tracked):
+        out = evaluate(tracked)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            out["charge"] = -out["charge"]  # what a truncated graph might give
+        return out
+
+    def first_step_overflowed(tracked):
+        flags = status(tracked)
+        if calls["n"] == 1:
+            flags[STATUS_EDGE_OVERFLOW] = 1
+        return flags
+
+    monkeypatch.setattr(ev, "_evaluate", first_step_truncated)
+    monkeypatch.setattr(ev, "_device_status", first_step_overflowed)
+    monkeypatch.setattr(ev, "_grow_lists", lambda: None)
+    with pytest.warns(RuntimeWarning, match="widened"):
+        ev(coord)
+    assert calls["n"] == 2 and ev.charge_sign == clean.charge_sign
+    np.testing.assert_allclose(
+        ev.results["charge"], clean.results["charge"], atol=1e-12
+    )
+
+
 def _atoms_of(model, coord, atype, cell):
     from ase import Atoms
 

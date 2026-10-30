@@ -7,8 +7,9 @@ from pathlib import Path
 
 #: The checkout (scripts/, examples/); the working directory of subprocesses.
 REPO = Path(__file__).resolve().parents[1]
-#: 20 frames of 192-atom water (12.43 A cell) and the long-range block trained on it.
+#: 20 frames of 192-atom water (12.43 A cell; examples/01-bulk) and the long-range
+#: block the training tests pass with --lr_arguments.
 WATER20 = str(REPO / "examples" / "01-bulk" / "water_20frames.xyz")
-LR_YAML = str(REPO / "examples" / "01-bulk" / "long_range.yaml")
+LR_YAML = str(Path(__file__).resolve().parent / "long_range.yaml")
 #: The interpreter running the tests, for subprocesses.
 PY = sys.executable

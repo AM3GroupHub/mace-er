@@ -49,6 +49,7 @@ tests/
               and the shared point-charge systems
   model_utils.py, engine_fixture.py   model and system builders
   paths.py, training_cli.py           repository paths, the training command line
+  long_range.yaml                     the block the training runs use
 ```
 
 ## How the plugin hooks into MACE

@@ -1,0 +1,24 @@
+# Stage 3, FT: everything trains, from the LR model, at a tenth of the
+# learning rate; small, nonzero charges can grow as both contributions adapt
+# to the energy/force loss. The long_range block must be the LR stage's (alpha
+# cannot change on trained weights); the charge head is transferred with the
+# readouts.
+name: water_ft
+model: MACELR
+lr_arguments: long_range.yaml
+foundation_model: water_lr.model
+multiheads_finetuning: false
+E0s: foundation
+train_file: ../01-bulk/water_20frames.xyz
+valid_fraction: 0.2
+
+loss: weighted
+energy_weight: 1.0
+forces_weight: 100.0
+batch_size: 4
+clip_grad: 10.0
+default_dtype: float64
+seed: 1
+
+lr: 0.001
+max_num_epochs: 10        # 300 on the full set

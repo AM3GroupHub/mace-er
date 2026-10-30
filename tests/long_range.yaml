@@ -1,4 +1,5 @@
-# deepmd-lr's `long_range` block, verbatim. Passed with --lr_arguments.
+# deepmd-lr's `long_range` block, verbatim: what the training tests pass with
+# --lr_arguments (examples/01-bulk/train.yaml nests the same block).
 charge_net:
   type: copy_readouts      # one copy of every MACE energy readout (default); or `mlp`
   charge_scale: 0.1        # 0.1 from scratch, 0.01 when grafting onto trained weights

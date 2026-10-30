@@ -284,6 +284,10 @@ def test_long_range_energy_for_a_cluster():
         model.long_range_energy_for(
             np.eye(3) * 12.0, [True] * 3, {"isolated_dtype": "float32"}
         )
+    # an unknown method is refused here too, where the cluster term would
+    # otherwise drop it without a word
+    with pytest.raises(ValueError, match="method must be one of"):
+        model.long_range_energy_for(cell, [False] * 3, {"method": "bogus"})
 
 
 def test_a_missing_box_points_at_the_isolated_sum():

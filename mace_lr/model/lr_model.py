@@ -51,7 +51,12 @@ from mace_lr.fitting.charge import (
     projection_shift,
 )
 from mace_lr.lr.system import system_long_range_energy
-from mace_lr.lr.term import _BATCH_SETTINGS, _METHOD_SETTINGS, _SUM_SETTINGS
+from mace_lr.lr.term import (
+    _BATCH_SETTINGS,
+    _METHOD_SETTINGS,
+    _SUM_SETTINGS,
+    TERM_CLASSES,
+)
 from mace_lr.model.graph import forward_graph, graph_e0, short_range_block
 from mace_lr.model.hessian import lr_hessians
 
@@ -301,6 +306,13 @@ class MACELR(ScaleShiftMACE):
         if unknown:
             raise ValueError(
                 f"unknown long-range runtime settings: {unknown}; allowed: {list(RUNTIME_KEYS)}"
+            )
+        method = runtime.get("method")
+        if method is not None and method not in TERM_CLASSES:
+            # The engine's cluster term takes no method, so without this an
+            # unknown one would be dropped there without a word.
+            raise ValueError(
+                f"method must be one of {tuple(TERM_CLASSES)}, got {method!r}"
             )
         reciprocal = dict(self.lr_settings.reciprocal)
         if reciprocal.get("method") != runtime.get("method", reciprocal.get("method")):

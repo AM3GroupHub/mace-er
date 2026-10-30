@@ -265,12 +265,16 @@ def test_only_cueq_is_refused_for_macelr():
 
     from mace_lr.register import alias_model_args
 
-    with pytest.raises(ValueError, match="only_cueq"):
+    with pytest.raises(ValueError, match="only_cueq") as refused:
         alias_model_args(
             argparse.Namespace(
                 model="MACELR", only_cueq=True, enable_cueq=True, lr_arguments=None
             )
         )
+    # only an e3nn model is written; it is rebuilt with cuEquivariance on load
+    assert "e3nn model" in str(refused.value) and "_cueq model" not in str(
+        refused.value
+    )
     args = alias_model_args(
         argparse.Namespace(
             model="MACELR", only_cueq=False, enable_cueq=True, lr_arguments=None

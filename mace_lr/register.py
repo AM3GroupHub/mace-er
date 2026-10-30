@@ -656,7 +656,8 @@ def alias_model_args(args: argparse.Namespace) -> argparse.Namespace:
         if getattr(args, "only_cueq", False):
             raise ValueError(
                 "use --enable_cueq True for MACELR (it trains with cuEquivariance and "
-                "saves both an e3nn and a _cueq model); --only_cueq is not supported"
+                "saves an e3nn model that is rebuilt with cuEquivariance on load); "
+                "--only_cueq is not supported"
             )
         if getattr(args, "enable_cueq", False):
             # MACE's own conversion asserts a class-name list; ours runs in the

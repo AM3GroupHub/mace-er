@@ -290,6 +290,16 @@ def test_long_range_energy_for_a_cluster():
         model.long_range_energy_for(cell, [False] * 3, {"method": "bogus"})
 
 
+def test_slab_correction_is_stored_as_a_bool():
+    """An integer flag from a settings file serialises back as a bool."""
+    term = SystemLongRangeEnergy(
+        alpha=0.5, method="ewald", accuracy=1e-10, slab_correction=1,
+        pbc=[True, True, False],
+    )  # fmt: skip
+    assert term.slab_correction is True
+    assert term.serialize()["slab_correction"] is True
+
+
 def test_a_missing_box_points_at_the_isolated_sum():
     """The periodic engine term needs a cell; for a system without one the
     message names the isolated sum the engine now has, not a term it lacks."""

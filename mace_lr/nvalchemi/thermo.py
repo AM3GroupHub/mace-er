@@ -301,13 +301,17 @@ class Thermo:
         """Push the cell to the evaluator and refresh the volume.
 
         Call this after a barostat has moved :attr:`cell`. It is the one seam
-        where the device-side cell, the evaluator's host copy and the cached
-        partitioning are brought back into agreement, in that order -- doing
-        them in three places is how they drift apart.
+        where the evaluator's host copy, the cached partitioning and the
+        device-side cell are brought back into agreement -- doing them in
+        three places is how they drift apart. The evaluator goes first: a cell
+        it refuses leaves everything as it was.
         """
-        if cell is not None:
-            self.cell.assign(np.asarray(cell, dtype=np.float64).reshape(1, 3, 3))
-        self.evaluator.set_cell(self.cell.numpy()[0])
+        if cell is None:
+            self.evaluator.set_cell(self.cell.numpy()[0])
+        else:
+            cell = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+            self.evaluator.set_cell(cell)
+            self.cell.assign(cell.reshape(1, 3, 3))
         self.volume_w.fill_(self.evaluator.volume)
         self._cell_version_seen = self.evaluator.cell_version
 

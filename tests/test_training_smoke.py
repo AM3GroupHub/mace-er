@@ -253,6 +253,7 @@ def test_local_two_layer_macelr_trains_and_partitions(tmp_path):
     torch.testing.assert_close(f2, f1, rtol=0, atol=1e-9)
 
 
+@pytest.mark.gpu
 def test_train_charge_head_only_keeps_the_short_range_weights(tmp_path):
     """The curriculum stage: from a trained MACELR, only the charge head changes."""
     work = tmp_path / "work"

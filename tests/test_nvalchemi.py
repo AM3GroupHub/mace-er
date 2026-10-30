@@ -128,6 +128,22 @@ class TestPartitioner:
         assert ev.devices == [f"cuda:{torch.cuda.current_device()}"]
         ev(coord)
 
+    def test_a_bare_cuda_device_works_in_the_driver(self, system):
+        """The driver normalises devices as the evaluator does: a bare
+        ``"cuda"`` is the current device, for the search and the replicas."""
+        from mace_lr.nvalchemi.driver import device_replicas
+
+        coord, atype, cell, *_ = system
+        model = build()
+        indexed = to_numpy(run_partitioned(model, coord, atype, cell, devices=[DEVICE]))
+        bare = to_numpy(run_partitioned(model, coord, atype, cell, devices=["cuda"]))
+        assert bare["energy"] == pytest.approx(indexed["energy"], abs=1e-10)
+        engine = EngineModel(model)
+        assert list(device_replicas(engine, ["cuda"]).values()) == [engine]
+        part = whole_system(len(coord), True, cell)
+        graph, _types, _coord = partition_graph(part, coord, atype, RCUT, "cuda")
+        assert graph.edge_index.shape[1] > 0
+
     def test_owned_sets_tile_the_system(self, system):
         """Every atom owned exactly once -- no gaps, no duplicates."""
         coord, _, cell, *_ = system
@@ -1114,6 +1130,20 @@ class TestDepth:
                 build(layers=2, long_range=False), coord, atype, cell, n_partitions=2,
                 devices=[DEVICE] * 2,
             )  # fmt: skip
+
+    def test_one_partition_is_the_whole_system_for_a_deep_model(self, system):
+        """One partition is the whole system, as the evaluator runs it on one
+        device: no halo, so a model that sees further than one r_max gets
+        every edge. A halo partition, even alone, is refused for it."""
+        coord, atype, cell, *_ = system
+        model = build(layers=2)
+        ref = serial(model, coord, atype, cell)
+        out = to_numpy(run_partitioned(model, coord, atype, cell, n_partitions=1))
+        assert float(out["energy"]) == pytest.approx(ref["energy"], abs=1e-8)
+        np.testing.assert_allclose(out["force"], ref["force"], atol=1e-8)
+        halo = partition_system(coord, cell, RCUT, 1)
+        with pytest.raises(ValueError, match="one-hop"):
+            run_partitioned(model, coord, atype, cell, partitions=halo)
 
     def test_born_needs_one_hop(self, system):
         _coord, atype, cell, *_ = system

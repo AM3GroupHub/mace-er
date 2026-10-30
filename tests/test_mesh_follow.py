@@ -120,3 +120,29 @@ def test_the_grown_mesh_is_closer_to_ewald(tmp_path):
     ref = float(exact.results["energy_long_range"])
     assert abs(e["once"] - ref) < abs(e["never"] - ref)
     assert np.isfinite(ref)
+
+
+def test_the_calculator_and_the_engine_pick_the_same_mesh():
+    """One rule: with the mesh following the cell every axis, fixed or
+    spacing-derived, is at least ceil(2 alpha L), in the calculator's term as
+    in the engine's (system_mesh), including at exact multiples."""
+    from mace_lr.lr.system import system_mesh
+
+    cubes = (12.0, 10.0 + 2e-15, 49.716)
+    for settings in (
+        {"alpha": 0.4, "mesh_spacing": 2.0},
+        {"alpha": 0.5, "mesh_spacing": 1.0},
+        {"alpha": 0.4, "mesh_dimensions": [10, 10, 10]},
+    ):
+        term = LongRangeEnergy(method="pme", mesh_follow_cell=True, **settings)
+        for length in cubes:
+            cell = torch.eye(3, dtype=torch.float64) * length
+            assert term.mesh_for_cell(cell) == system_mesh(term.serialize(), cell)
+    coarse = LongRangeEnergy(
+        alpha=0.4, method="pme", mesh_spacing=2.0, mesh_follow_cell=True
+    )
+    assert coarse.mesh_for_cell(torch.eye(3, dtype=torch.float64) * 12.0) == (
+        10,
+        10,
+        10,
+    )

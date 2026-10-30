@@ -33,8 +33,9 @@ plus a skin, and an owned atom's energy and raw charge are complete from its
 own edges: true when ``receptive_hops == 1`` (one interaction layer, or
 ``LocalResidualInteractionBlock`` for layers 2+).
 :meth:`~mace_lr.nvalchemi.model_api.EngineModel.check_supported` refuses
-models that see further on two or more partitions (one partition, the whole
-periodic system, takes any depth).
+models that see further on any partition with a halo; one partition, the
+whole system without a halo (as the evaluator runs it on one device), takes
+any depth.
 
 Devices are handled DistMLIP-style: one process, tensors moved with ``.to()``,
 no ``torch.distributed``; the same device may be named several times, which is
@@ -59,7 +60,7 @@ from mace_lr.fitting.charge import (
 from mace_lr.nvalchemi.born import edge_born_response, screening_factor
 from mace_lr.nvalchemi.model_api import EngineModel, as_engine_model
 from mace_lr.nvalchemi.nlist import GpuNeighborList
-from mace_lr.nvalchemi.partition import Partition, partition_system
+from mace_lr.nvalchemi.partition import Partition, partition_system, whole_system
 
 __all__ = [
     "RESPONSE_MODES",
@@ -124,6 +125,14 @@ def _check_options(model: EngineModel, edge_padding: str, response_mode: str) ->
         )
 
 
+def _indexed_device(device) -> str:
+    """``"cuda"`` -> ``"cuda:<current>"``; anything else unchanged."""
+    d = torch.device(device)
+    if d.type == "cuda" and d.index is None:
+        d = torch.device("cuda", torch.cuda.current_device())
+    return str(d)
+
+
 def _current_device(device) -> contextlib.AbstractContextManager:
     """Make ``device`` the CUDA current device for the block (cheap, thread-local)."""
     device = torch.device(device)
@@ -136,7 +145,7 @@ def device_replicas(model: EngineModel, devices) -> dict:
     """One model per distinct device; the one already there is used as is."""
     home = next(model.parameters()).device
     replicas = {}
-    for device in {torch.device(d) for d in devices}:
+    for device in {torch.device(_indexed_device(d)) for d in devices}:
         if device == home:
             replicas[device] = model
             continue
@@ -168,6 +177,7 @@ def partition_graph(
     (the recompute pass). Returns ``(graph, node_type_flat, node_coord)``,
     ``node_coord`` being the unstrained leaf.
     """
+    device = _indexed_device(device)
     v = part.views(device, dtype)
     c = _as_tensor(coord, device, dtype)
     if part.is_whole_system:
@@ -448,12 +458,20 @@ def _prepared(
     parts = partitions
     if parts is None:
         host = _as_tensor(coord, "cpu").numpy()
-        parts = partition_system(host, cell, rcut, n_partitions, pbc)
-    model.check_supported(
-        len(parts) if not parts[0].is_whole_system else 1, compute_born
-    )
+        if n_partitions == 1:
+            # The whole system, as the evaluator runs it on one device: no
+            # halo, so every edge of a model of any depth is there.
+            cell_host = _as_tensor(cell, "cpu").numpy().reshape(3, 3)
+            parts = [whole_system(host.shape[0], pbc, cell_host)]
+        else:
+            parts = partition_system(host, cell, rcut, n_partitions, pbc)
+    # A halo of one r_max is incomplete for a model that sees further, even
+    # when it surrounds the only partition.
+    halo = not parts[0].is_whole_system
+    model.check_supported(max(len(parts), 2) if halo else 1, compute_born)
     if devices is None:
         devices = [next(model.parameters()).device] * len(parts)
+    devices = [_indexed_device(d) for d in devices]
     if len(devices) != len(parts):
         raise ValueError(
             f"{len(devices)} devices for {len(parts)} partitions; pass one device "

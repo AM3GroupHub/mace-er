@@ -229,6 +229,25 @@ class TestCell:
         assert th.volume == pytest.approx(v0 * 1.01**3, rel=1e-9)
         assert np.allclose(th.cell.numpy()[0], ev.cell)
 
+    def test_a_refused_cell_leaves_the_old_one_in_place(self):
+        """set_cell validates before it stores: a degenerate cell, and on one
+        device a left-handed one (nvalchemiops' cell list refuses it, as the
+        constructor does), raise and leave the evaluator and Thermo as they were."""
+        ev, pos = setup(compute_virial=True)
+        th = make_thermo(ev, pos)
+        before = np.array(ev.cell)
+        for bad, match in (
+            (np.zeros((3, 3)), "degenerate"),
+            (before[[1, 0, 2]], "left-handed"),
+        ):
+            with pytest.raises(ValueError, match=match):
+                ev.set_cell(bad)
+            np.testing.assert_array_equal(ev.cell, before)
+            with pytest.raises(ValueError, match=match):
+                th.set_cell(bad)
+            np.testing.assert_array_equal(ev.cell, before)
+            np.testing.assert_array_equal(th.cell.numpy()[0], before)
+
 
 class TestSetup:
     def test_atoms_snapshot_round_trips(self):

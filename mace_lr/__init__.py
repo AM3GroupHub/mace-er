@@ -30,9 +30,12 @@ __version__ = "0.0.1"
 #: behaviour (docs/upstream.md), so other releases are refused by default.
 SUPPORTED_MACE_VERSIONS = ("0.3.15",)
 
-#: First nvalchemi-toolkit-ops release with the electrostatics package and a
-#: registered double backward (needed to train on forces).
-MIN_NVALCHEMIOPS = (0, 4, 1)
+#: nvalchemi-toolkit-ops releases this package is written against, as
+#: pyproject.toml pins them: 0.5 brings the L-BFGS and coupled cell kernels
+#: and the row-convention ``stress_to_cell_force`` the engine relies on.
+MIN_NVALCHEMIOPS = (0, 5, 0)
+#: First release that is no longer accepted (exclusive).
+MAX_NVALCHEMIOPS = (0, 6, 0)
 
 
 def _vtuple(version: str) -> tuple[int, ...]:
@@ -62,11 +65,11 @@ def check_environment() -> None:
     except _metadata.PackageNotFoundError:
         problems.append("nvalchemi-toolkit-ops is not installed")
     else:
-        if _vtuple(nv_version) < MIN_NVALCHEMIOPS:
+        if not MIN_NVALCHEMIOPS <= _vtuple(nv_version) < MAX_NVALCHEMIOPS:
             problems.append(
                 f"nvalchemi-toolkit-ops {nv_version} is installed; mace-lr needs "
-                f">= {'.'.join(map(str, MIN_NVALCHEMIOPS))} (electrostatics module, "
-                "double backward)"
+                f">= {'.'.join(map(str, MIN_NVALCHEMIOPS))}, "
+                f"< {'.'.join(map(str, MAX_NVALCHEMIOPS[:2]))}"
             )
     if not problems:
         return

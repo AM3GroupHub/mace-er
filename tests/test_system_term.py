@@ -284,3 +284,13 @@ def test_long_range_energy_for_a_cluster():
         model.long_range_energy_for(
             np.eye(3) * 12.0, [True] * 3, {"isolated_dtype": "float32"}
         )
+
+
+def test_a_missing_box_points_at_the_isolated_sum():
+    """The periodic engine term needs a cell; for a system without one the
+    message names the isolated sum the engine now has, not a term it lacks."""
+    term = SystemLongRangeEnergy(alpha=0.5, mesh_dimensions=[8, 8, 8])
+    pos = torch.zeros((1, 2, 3), dtype=torch.float64)
+    q = torch.zeros((1, 2), dtype=torch.float64)
+    with pytest.raises(ValueError, match="pbc all False"):
+        term(pos, q, None)

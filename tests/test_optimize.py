@@ -109,6 +109,23 @@ def test_nonfinite_evaluation_is_rejected(relax, at, failure):
     np.testing.assert_allclose(atoms.positions, opt.thermo.positions.numpy())
 
 
+def test_isotropic_stress_keeps_zero_off_diagonals_for_an_infinite_trace():
+    """``trace * eye`` would put 0 * inf = NaN off the diagonal."""
+    from mace_lr.nvalchemi.optimize import _Relaxation
+
+    relax = _Relaxation.__new__(_Relaxation)
+    relax.relax_cell = "isotropic"
+    relax.pressure_au = 0.0
+    relax.thermo = SimpleNamespace(  # `evaluator` is read through the Thermo
+        evaluator=SimpleNamespace(
+            virial=np.diag([np.inf, 1.0, 1.0]), cell=np.eye(3) * 10.0
+        )
+    )
+    s = relax._stress(np.eye(3) * 10.0)
+    assert np.isinf(np.diag(s)).all() and not np.isnan(s).any()
+    assert (s[~np.eye(3, dtype=bool)] == 0.0).all()
+
+
 @pytest.mark.parametrize("relax", [FIRE, FIRE2, LBFGS])
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_failed_evaluation_discards_shared_results(relax, wrapped):

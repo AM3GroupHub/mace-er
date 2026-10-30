@@ -328,7 +328,9 @@ class _Relaxation(_Stage):
         directions."""
         s = -self._enthalpy_virial(h) / _volume(h)
         if self.relax_cell == "isotropic":
-            return np.trace(s) / 3.0 * np.eye(3)
+            # A diagonal fill, not `trace * eye`: 0 * inf would put NaN off
+            # the diagonal of a (refused earlier) non-finite virial.
+            return np.diag(np.full(3, np.trace(s) / 3.0))
         if self.relax_cell == "orthorhombic":
             return np.diag(np.diag(s))
         return s

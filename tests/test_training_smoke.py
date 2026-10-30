@@ -22,6 +22,27 @@ from tests.paths import LR_YAML, PY, REPO, WATER20
 from tests.training_cli import COMMON, eval_rows, run_train
 
 
+def test_example_configs_are_complete_runs(monkeypatch):
+    """Every example YAML parses as a whole run of the training CLI (no training)."""
+    from mace.tools.arg_parser import build_default_arg_parser
+
+    from mace_lr.register import extend_arg_parser, read_lr_arguments
+
+    parser = extend_arg_parser(build_default_arg_parser())
+    examples = {
+        "01-bulk": ["train.yaml"],
+        "02-sr-lr-ft": ["sr.yaml", "lr.yaml", "ft.yaml"],
+    }
+    for folder, names in examples.items():
+        monkeypatch.chdir(REPO / "examples" / folder)  # lr_arguments: long_range.yaml
+        for name in names:
+            args = parser.parse_args(["--config", name])
+            block = read_lr_arguments(args.lr_arguments)
+            assert (block is not None) == (args.model == "MACELR"), name
+            if block is not None:
+                assert block["reciprocal"]["alpha"] == 0.4, name
+
+
 @pytest.mark.gpu
 def test_train_restart_and_alpha_refusal(tmp_path):
     work = tmp_path / "work"

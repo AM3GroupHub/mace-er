@@ -4,8 +4,8 @@ Training is MACE's own `mace_run_train` behind a thin wrapper,
 `mace_lr_run_train`. Every MACE flag works unchanged; two are added:
 
 - `--model MACELR` — the long-range model (MACE's own models still work);
-- `--lr_arguments FILE` — the `long_range` block, a YAML or JSON file (or
-  inline JSON).
+- `--lr_arguments` — the `long_range` block: a YAML or JSON file, inline
+  JSON, or a block nested in the `--config` file (next section).
 
 ```bash
 mace_lr_run_train --name water --model MACELR --lr_arguments long_range.yaml \
@@ -16,6 +16,58 @@ mace_lr_run_train --name water --model MACELR --lr_arguments long_range.yaml \
   --batch_size 4 --valid_batch_size 8 --lr 0.01 --ema --ema_decay 0.99 \
   --clip_grad 10 --default_dtype float64 --seed 1 --device cuda
 ```
+
+## One file per run
+
+MACE's parser also reads the flags from a YAML file (`--config`): the keys
+are the flag names without the dashes, a switch such as `ema` or
+`train_charge_head_only` takes `true`, and the `long_range` block can be
+nested under `lr_arguments` instead of living in a file of its own. A flag on
+the command line overrides the file, so one file per model plus `--seed` or
+`--max_num_epochs` on the command line covers a sweep. The command above as a
+file:
+
+```yaml
+# water.yaml
+name: water
+model: MACELR
+train_file: train.xyz
+valid_file: valid.xyz
+test_file: test.xyz
+E0s: average
+r_max: 6.0
+num_interactions: 1
+num_channels: 64
+max_L: 1
+correlation: 3
+max_ell: 3
+pair_repulsion: true
+distance_transform: Agnesi
+loss: weighted
+energy_weight: 1
+forces_weight: 100
+batch_size: 4
+valid_batch_size: 8
+lr: 0.01
+ema: true
+ema_decay: 0.99
+clip_grad: 10
+default_dtype: float64
+seed: 1
+lr_arguments:
+  charge_net: {type: mlp, neuron: [64], charge_scale: 0.1}
+  reciprocal: {alpha: 0.4, method: pme, mesh_dimensions: [10, 10, 10], spline_order: 6}
+```
+
+```bash
+mace_lr_run_train --config water.yaml --device cuda
+```
+
+The other way round, a run without any file passes the block as inline JSON:
+`--lr_arguments '{"charge_net": {"type": "mlp", "neuron": [64]}, "reciprocal": {"alpha": 0.4}}'`.
+[examples/01-bulk](../examples/01-bulk/README.md) is one such file and shows
+the inline form; [examples/02-sr-lr-ft](../examples/02-sr-lr-ft/README.md)
+has one file per stage, two of them sharing a block file.
 
 Data are MACE's extxyz files (`REF_energy`, `REF_forces`, optionally
 `REF_stress`/`REF_virials`); a frame's total charge is read from

@@ -67,6 +67,10 @@ mace_lr_run_train --name water --model MACELR --lr_arguments long_range.yaml \
   --batch_size 4 --lr 0.01 --ema --default_dtype float64 --device cuda
 ```
 
+Or keep the whole run in one YAML file, the block nested under
+`lr_arguments`, and run `mace_lr_run_train --config water.yaml`
+([docs/training.md](docs/training.md#one-file-per-run)).
+
 **3. Use the model** — in ASE, or in the GPU MD engine:
 
 ```python

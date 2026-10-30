@@ -1,0 +1,24 @@
+# Stage 2, LR: the trained SR model is the foundation and only the charge head
+# trains (train_charge_head_only), from the energy/force residual the
+# long-range term has to explain. Architecture, E0s, scale and shift come from
+# water_sr.model; the long_range block is the file the FT stage shares.
+name: water_lr
+model: MACELR
+lr_arguments: long_range.yaml
+foundation_model: water_sr.model
+multiheads_finetuning: false
+E0s: foundation
+train_charge_head_only: true
+train_file: ../01-bulk/water_20frames.xyz
+valid_fraction: 0.2
+
+loss: weighted
+energy_weight: 1.0
+forces_weight: 100.0
+batch_size: 4
+clip_grad: 10.0
+default_dtype: float64
+seed: 1
+
+lr: 0.01
+max_num_epochs: 10        # 400 on the full set

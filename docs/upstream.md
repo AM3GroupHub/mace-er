@@ -11,7 +11,7 @@ upstream defects found along the way. Paths are relative to the installed
 | mace_lr patch | upstream location (mace-torch 0.3.15) | what a PR would change |
 |---|---|---|
 | `--model` choices extended with `MACELR` (argparse, wrapper CLI) | `tools/arg_parser.py:134-146` | add `"MACELR"` to the `choices` list |
-| `--lr_arguments` (YAML/JSON file or inline JSON) | `tools/arg_parser.py:423` (`--les_arguments`) | sibling argument |
+| `--lr_arguments` (YAML/JSON file, inline JSON or a block nested in the `--config` YAML) | `tools/arg_parser.py:423` (`--les_arguments`) | sibling argument |
 | `--interaction` choices extended with `LocalResidualInteractionBlock` (argparse, wrapper CLI) | `tools/arg_parser.py:201-213` | add the name to the `choices` list |
 | `mace.modules.interaction_classes` gains `LocalResidualInteractionBlock` (`register.install_core`) | `modules/__init__.py:58-65` | add the entry (the block itself would be `modules/blocks.py`) |
 | `_build_model` returns `MACELR` for `MACELES`/`FoundationMACELES` when `args.lr_arguments` is set | `tools/model_script_utils.py:269-273, 333-354` | a `MACELR` / `FoundationMACELR` branch |

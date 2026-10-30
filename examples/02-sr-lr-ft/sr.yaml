@@ -1,0 +1,25 @@
+# Stage 1, SR: a plain one-layer ScaleShiftMACE on energies and forces. Its
+# E0s, scale and shift are inherited by the next two stages (E0s: foundation
+# there). The keys are mace_lr_run_train's flags without the leading dashes.
+name: water_sr
+model: ScaleShiftMACE
+train_file: ../01-bulk/water_20frames.xyz
+valid_fraction: 0.2
+E0s: average
+
+r_max: 6.0
+num_interactions: 1
+num_channels: 32
+max_L: 1
+correlation: 3
+
+loss: weighted
+energy_weight: 1.0
+forces_weight: 100.0
+batch_size: 4
+clip_grad: 10.0
+default_dtype: float64
+seed: 1
+
+lr: 0.01
+max_num_epochs: 10        # 600 on the full 589-frame water set

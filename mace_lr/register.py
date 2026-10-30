@@ -541,7 +541,9 @@ def _get_swa(args, *rest, **kwargs):
 
 
 def read_lr_arguments(spec: str | dict[str, Any] | None) -> dict[str, Any] | None:
-    """A ``long_range`` block from a YAML/JSON file path or an inline JSON string."""
+    """A ``long_range`` block: a dict, a YAML/JSON file path, inline JSON, or the
+    block nested under ``lr_arguments:`` in a ``--config`` YAML (configargparse
+    hands a nested mapping over as its Python repr)."""
     if spec is None or isinstance(spec, dict):
         return spec
     text = spec.strip()
@@ -552,10 +554,29 @@ def read_lr_arguments(spec: str | dict[str, Any] | None) -> dict[str, Any] | Non
             return yaml.safe_load(body) or {}
         return json.loads(body)
     if text.startswith("{"):
-        return json.loads(text)
+        return _inline_block(text)
     raise FileNotFoundError(
         f"--lr_arguments: {spec!r} is neither a file nor inline JSON"
     )
+
+
+def _inline_block(text: str) -> dict[str, Any]:
+    """Inline JSON, or the Python repr of a mapping (a nested ``--config`` block)."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as json_error:
+        try:
+            block = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            raise ValueError(
+                f"--lr_arguments: neither valid JSON ({json_error.msg} at column "
+                f"{json_error.colno}) nor a YAML mapping: {text[:60]!r}"
+            ) from json_error
+    if not isinstance(block, dict):
+        raise ValueError(
+            f"--lr_arguments: expected a mapping, got {type(block).__name__}"
+        )
+    return block
 
 
 def _has_local_block(model) -> bool:
@@ -588,7 +609,8 @@ def extend_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParse
             "--lr_arguments",
             type=str,
             default=None,
-            help="long_range block for MACELR: path to a YAML/JSON file, or inline JSON",
+            help="long_range block for MACELR: path to a YAML/JSON file, inline JSON, "
+            "or the block nested under lr_arguments in the --config YAML",
         )
     if "--train_charge_head_only" not in parser._option_string_actions:  # noqa: SLF001
         parser.add_argument(

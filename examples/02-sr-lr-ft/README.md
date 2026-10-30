@@ -1,20 +1,25 @@
 # 02-sr-lr-ft: the SR → LR → FT curriculum
 
 Trains a MACELR in three stages from energies and forces alone, on the 20
-water frames of [01-bulk](../01-bulk/README.md). A smoke example (about three
-minutes on a GPU); the same script with `EPOCHS=600 LR_EPOCHS=400 FT_EPOCHS=300`
-is the setting used on the full 589-frame water set.
+water frames of [01-bulk](../01-bulk/README.md). One YAML per stage holds
+that stage's settings (`sr.yaml`, `lr.yaml`, `ft.yaml`; the keys are
+`mace_lr_run_train`'s flags without the dashes), the LR and FT stages read
+the same `long_range.yaml` (`lr_arguments: long_range.yaml`: α cannot change
+between them), and `train.sh` runs the three in order on one device and ends
+with the diagnostics of the final model. A smoke example (about three minutes
+on a GPU); the full 589-frame water set used 600 / 400 / 300 epochs
+(`max_num_epochs` in the three files).
 
 ```bash
-./train.sh                 # GPU; DEVICE=cpu ./train.sh for CPU
-EPOCHS=50 ./train.sh       # longer smoke; LR_EPOCHS / FT_EPOCHS override per stage
+./train.sh                       # GPU; DEVICE=cpu ./train.sh for CPU
+./train.sh --max_num_epochs 50   # longer smoke; a flag applies to all three stages
 ```
 
-| stage | model | what trains | learning rate |
-|---|---|---|---|
-| SR | `water_sr.model` | a plain one-layer `ScaleShiftMACE` | 0.01 |
-| LR | `water_lr.model` | only the charge head, grafted onto the frozen SR model (`--foundation_model water_sr.model --train_charge_head_only`) | 0.01 |
-| FT | `water_ft.model` | everything, jointly, from the LR model | 0.001 |
+| stage | file | model | what trains | learning rate |
+|---|---|---|---|---|
+| SR | `sr.yaml` | `water_sr.model` | a plain one-layer `ScaleShiftMACE` | 0.01 |
+| LR | `lr.yaml` | `water_lr.model` | only the charge head, grafted onto the frozen SR model (`foundation_model: water_sr.model`, `train_charge_head_only: true`) | 0.01 |
+| FT | `ft.yaml` | `water_ft.model` | everything, jointly, from the LR model (`foundation_model: water_lr.model`) | 0.001 |
 
 This curriculum tests how initialization affects the division of energy between
 the short-range model and electrostatics. In the water benchmark, joint training

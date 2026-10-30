@@ -1,0 +1,43 @@
+# Joint short-range + long-range MACE on 20 frames of RPBE-D3 water (192 atoms,
+# 12.429 A cube): a smoke run, not a benchmark. This file is the whole run:
+# the keys are mace_lr_run_train's flags without the leading dashes (MACE's
+# parser reads it through --config), and a flag on the command line overrides
+# the file. Every key is stock mace_run_train except model, lr_arguments and
+# interaction. The device is the launcher's choice (train.sh, --device).
+name: water_lr
+model: MACELR
+train_file: water_20frames.xyz
+valid_fraction: 0.2
+E0s: average
+
+# Two layers, the second a strictly local block, so the receptive field stays
+# one r_max and the model partitions in the MD engine.
+r_max: 6.0
+num_interactions: 2
+interaction: LocalResidualInteractionBlock
+num_channels: 32
+max_L: 1
+correlation: 3
+
+loss: weighted
+energy_weight: 1.0
+forces_weight: 100.0
+batch_size: 4
+max_num_epochs: 10
+lr: 0.01
+clip_grad: 10.0
+default_dtype: float64
+seed: 1
+
+# deepmd-lr's `long_range` block, nested here (`lr_arguments: long_range.yaml`
+# would read it from a file of its own, one deepmd-lr can share).
+lr_arguments:
+  charge_net:
+    type: copy_readouts        # one copy of every MACE energy readout (default); or `mlp`
+    charge_scale: 0.1          # 0.1 from scratch, 0.01 when grafting onto trained weights
+  reciprocal:
+    alpha: 0.4                 # 1/A; erfc(0.4 * 6 A) = 6.9e-4 for r_max 6 (or `auto` = round(2.4 / r_max, 2))
+    method: pme                # training backend; `ewald` is the exact oracle for checking a mesh
+    mesh_dimensions: [10, 10, 10]   # fixed: 12.43 A / 10 = 1.24 A <= 1/(2 alpha) = 1.25 A
+    spline_order: 6
+    slab_correction: false

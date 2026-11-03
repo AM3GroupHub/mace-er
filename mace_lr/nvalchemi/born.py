@@ -2,8 +2,10 @@
 """Born effective charges and the field force, for the MD engine.
 
 Ported from deepmd-lr (``dev-md`` @ ``3967793``, ``deepmd_lr/born.py``):
-:func:`screening_factor`, :func:`edge_born_response` (``index_add_`` in place
-of DeePMD-kit's ``segment_sum``) and :func:`field_force`.
+:func:`edge_born_response` (``index_add_`` in place of DeePMD-kit's
+``segment_sum``) and :func:`field_force`; :func:`screening_factor` lives in
+:mod:`mace_lr.fitting.charge` (the calculator and the CLI use it too) and is
+re-exported here.
 
 .. math:: Z_{i,\\alpha\\beta} = q_i\\,\\delta_{\\alpha\\beta}
     + \\tfrac12 \\sum_{e:\\,dst(e)=i} r_{e\\alpha} g_{e\\beta}
@@ -20,27 +22,13 @@ same buffer as ``r``.
 
 from __future__ import annotations
 
-import math
-from numbers import Real
 from typing import Any
 
 import torch
 
+from mace_lr.fitting.charge import screening_factor
+
 __all__ = ["edge_born_response", "field_force", "screening_factor"]
-
-
-def screening_factor(eps_inf: Any) -> float:
-    r"""``sqrt(eps_inf)``: model charges to screened charges (reporting only)."""
-    if isinstance(eps_inf, bool) or not isinstance(eps_inf, Real):
-        raise TypeError(f"eps_inf must be a positive finite number, got {eps_inf!r}")
-    value = float(eps_inf)
-    if not math.isfinite(value) or value <= 0.0:
-        raise ValueError(
-            f"eps_inf must be positive and finite, got {eps_inf!r}; the vacuum "
-            "value is 1.0 and a physical high-frequency dielectric constant is "
-            "at least that."
-        )
-    return math.sqrt(value)
 
 
 def edge_born_response(g, vec, edge_index, edge_mask, n_node: int) -> torch.Tensor:

@@ -7,6 +7,8 @@ writes ``MACE_charges``, ``MACE_energy_long_range``, ``MACE_energy_short_range``
 (and, with ``--return_node_energies``, ``MACE_node_energies`` including the
 long-range part). ``--long_range`` swaps the model's runtime reciprocal
 settings first (e.g. ``'{"method": "ewald", "accuracy": 1e-8}'`` as a cross-check).
+``--eps_inf`` writes ``MACE_charges`` times ``sqrt(eps_inf)`` (the convention
+of the calculator and the MD engine; energies and forces are unchanged).
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from mace_lr.cli._common import (
     load,
     read_frames,
 )
+from mace_lr.fitting.charge import screening_factor
 from mace_lr.model import MACELR
 from mace_lr.register import read_lr_arguments
 
@@ -66,6 +69,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="runtime reciprocal settings override (JSON string or file)",
     )
+    parser.add_argument(
+        "--eps_inf",
+        type=float,
+        default=1.0,
+        help="high-frequency dielectric constant: MACE_charges are written times "
+        "sqrt(eps_inf); energies and forces are unchanged",
+    )
     return parser
 
 
@@ -86,10 +96,12 @@ def run(args: argparse.Namespace) -> list:
     long_range = args.long_range
     mesh_follow_cell = getattr(args, "mesh_follow_cell", False)
     charge_filter = getattr(args, "charge_filter", None)
+    screening = screening_factor(getattr(args, "eps_inf", 1.0))
     for flag, value in (
         ("--long_range", long_range),
         ("--mesh_follow_cell", mesh_follow_cell),
         ("--charge_filter", charge_filter),
+        ("--eps_inf", screening != 1.0),
     ):
         if value and not isinstance(model, MACELR):
             raise ValueError(f"{flag} only applies to a MACELR model")
@@ -119,7 +131,7 @@ def run(args: argparse.Namespace) -> list:
             if out.get(key) is not None:
                 extras[key].append(torch_tools.to_numpy(out[key]))
         if out.get("charges") is not None:
-            extras["charges"].extend(_per_frame(out["charges"], splits))
+            extras["charges"].extend(_per_frame(out["charges"] * screening, splits))
         if args.return_node_energies:
             extras["node_energy"].extend(_per_frame(out["node_energy"], splits))
 

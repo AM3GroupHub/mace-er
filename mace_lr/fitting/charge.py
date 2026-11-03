@@ -26,6 +26,7 @@ charge by :func:`project_to_total_charge`.
 from __future__ import annotations
 
 import math
+from numbers import Real
 from typing import Any
 
 import torch
@@ -340,6 +341,26 @@ PAULING_ELECTRONEGATIVITY = {
     79: 2.54,
     82: 2.33,
 }
+
+
+def screening_factor(eps_inf: Any) -> float:
+    r"""``sqrt(eps_inf)``: model charges to screened charges (reporting only).
+
+    The model's Coulomb energy ``q_i q_j / (4 pi eps_0 r)`` is the screened
+    ``q~_i q~_j / (4 pi eps_0 eps_inf r)`` of a medium with high-frequency
+    dielectric constant ``eps_inf``, so the physical charges are
+    ``q~ = sqrt(eps_inf) q``. Energies and forces never change with it.
+    """
+    if isinstance(eps_inf, bool) or not isinstance(eps_inf, Real):
+        raise TypeError(f"eps_inf must be a positive finite number, got {eps_inf!r}")
+    value = float(eps_inf)
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(
+            f"eps_inf must be positive and finite, got {eps_inf!r}; the vacuum "
+            "value is 1.0 and a physical high-frequency dielectric constant is "
+            "at least that."
+        )
+    return math.sqrt(value)
 
 
 def unflip_sign_for_reporting(

@@ -191,7 +191,9 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
   The field force is not the gradient of an energy, so `E_tot` is not
   conserved under a field: use a thermostat.
 - `eps_inf` scales the reported charges and Born tensors by `√ε∞` (and hence
-  the field force); energies are unchanged.
+  the field force); energies are unchanged. The ASE calculator and
+  `mace_lr_eval_configs` take the same `eps_inf` for their charges
+  ([evaluation.md](evaluation.md#the-ase-calculator)).
 - **Sign branch.** The energy is bilinear in the charges, so a trained head
   sits on one of two exactly degenerate sign branches; `mace_lr_diagnose`
   reports which. On the flipped branch the Born tensors, and with them the

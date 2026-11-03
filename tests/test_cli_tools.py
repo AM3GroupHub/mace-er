@@ -9,12 +9,19 @@ import subprocess
 import sys
 
 import ase.io
+import numpy as np
 import pytest
 import torch
 
 from mace_lr.cli import diagnose, eval_configs
 from mace_lr.io import data_loader, load_model
-from tests.model_utils import PME_LR, make_model, water_box, water_cluster
+from tests.model_utils import (
+    PME_LR,
+    make_model,
+    make_short_range_model,
+    water_box,
+    water_cluster,
+)
 from tests.paths import WATER20
 
 
@@ -108,6 +115,42 @@ def test_eval_configs_long_range_override(
         assert abs(
             a.info["MACE_energy_long_range"] - b.info["MACE_energy_long_range"]
         ) <= 1e-4 * abs(b.info["MACE_energy_long_range"])
+
+
+def test_eval_configs_eps_inf_scales_the_charges(
+    device, tmp_path, tiny_model_file, frames_file
+):
+    """``--eps_inf`` writes ``MACE_charges`` times ``sqrt(eps_inf)``, nothing else."""
+    plain, screened = str(tmp_path / "plain.xyz"), str(tmp_path / "screened.xyz")
+    eval_configs.run(_eval_args(tiny_model_file, frames_file, plain, device))
+    eval_configs.run(
+        _eval_args(tiny_model_file, frames_file, screened, device, eps_inf=4.0)
+    )
+    for a, b in zip(
+        ase.io.read(plain, index=":"), ase.io.read(screened, index=":"), strict=True
+    ):
+        assert abs(b.info["MACE_energy"] - a.info["MACE_energy"]) <= 1e-10
+        assert (
+            abs(b.info["MACE_energy_long_range"] - a.info["MACE_energy_long_range"])
+            <= 1e-10
+        )
+        assert np.abs(b.arrays["MACE_forces"] - a.arrays["MACE_forces"]).max() <= 1e-10
+        assert (
+            np.abs(b.arrays["MACE_charges"] - 2.0 * a.arrays["MACE_charges"]).max()
+            <= 1e-6  # extxyz text precision
+        )
+    short_range = tmp_path / "short_range.model"
+    torch.save(make_short_range_model(), short_range)
+    with pytest.raises(ValueError, match="--eps_inf only applies to a MACELR model"):
+        eval_configs.run(
+            _eval_args(
+                str(short_range),
+                frames_file,
+                str(tmp_path / "sr.xyz"),
+                device,
+                eps_inf=4.0,
+            )  # fmt: skip
+        )
 
 
 @pytest.mark.parametrize("tool", [eval_configs, diagnose], ids=["eval", "diagnose"])

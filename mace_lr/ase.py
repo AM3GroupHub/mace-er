@@ -25,6 +25,11 @@ Differences from :class:`mace.calculators.MACECalculator`:
   ``"never"`` keeps the model's settings;
 * ``charge_filter=`` overrides the model's trained charge filter
   (``None``: the model's own, ``False``: off, ``(c_t, delta)``: that filter);
+* ``eps_inf=`` (high-frequency dielectric constant of the medium, default
+  ``1.0``) reports ``charges`` and ``charges_raw`` times ``sqrt(eps_inf)``,
+  the MD engine's convention (the model's Coulomb energy
+  ``q_i q_j / (4 pi eps_0 r)`` is the screened ``q~_i q~_j / (4 pi eps_0 eps_inf r)``
+  with ``q~ = sqrt(eps_inf) q``); energies and forces are unchanged;
 * a plain ``ScaleShiftMACE`` (the short-range twin) is accepted and simply
   lacks the extras.
 """
@@ -39,6 +44,7 @@ from ase.calculators.calculator import all_changes
 from mace.calculators import MACECalculator
 
 from mace_lr.cueq import is_cueq, rebuild, to_cueq
+from mace_lr.fitting.charge import screening_factor
 from mace_lr.io import resolve_total_charge_key
 from mace_lr.model import MACELR
 
@@ -63,6 +69,7 @@ class LongRangeCalculator(MACECalculator):
         long_range: dict[str, Any] | None = None,
         charge_filter: Any = None,
         mesh_follow_cell: str = "once",
+        eps_inf: float = 1.0,
         compile_mode=None,
         **kwargs: Any,
     ) -> None:
@@ -123,6 +130,12 @@ class LongRangeCalculator(MACECalculator):
                 )
             for model in self.long_range_models:
                 model.set_charge_filter(charge_filter)
+        #: ``sqrt(eps_inf)``, validated here so a typo fails at construction.
+        self._screening = screening_factor(eps_inf)
+        #: The high-frequency dielectric constant the reported charges assume.
+        self.eps_inf = float(eps_inf)
+        if self._screening != 1.0 and not self.long_range_models:
+            raise ValueError("eps_inf needs a MACELR model (one with charges)")
         self._last_ret_tensors: dict[str, torch.Tensor] = {}
 
     # ------------------------------------------------------------- helpers
@@ -202,7 +215,9 @@ class LongRangeCalculator(MACECalculator):
             if ret.get(key) is None:
                 continue
             value = torch.mean(ret[key], dim=0).cpu()
-            if key not in ("charges", "charges_raw"):
+            if key in ("charges", "charges_raw"):
+                value = value * self._screening
+            else:
                 value = value * self.energy_units_to_eV
             self.results[key] = float(value) if value.ndim == 0 else value.numpy()
         if not bool(np.all(atoms.pbc)):

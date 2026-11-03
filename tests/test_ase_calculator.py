@@ -164,6 +164,38 @@ def test_plain_scale_shift_mace_is_accepted(device):
     assert "charges" not in calc.results and "energy_long_range" not in calc.results
 
 
+def test_eps_inf_scales_the_reported_charges_only(device):
+    """The engine's convention: ``charges`` (and ``charges_raw``) times
+    ``sqrt(eps_inf)``; energies and forces never change with it."""
+    model = make_model(lr_arguments=PME_LR, device=device)
+    atoms = water_box(4, 6.0, 0)
+    plain, _ = _calc(device, model=model)
+    screened, _ = _calc(device, model=model, eps_inf=4.0)
+    assert plain.eps_inf == 1.0 and screened.eps_inf == 4.0
+    e0, f0 = plain.get_potential_energy(atoms), plain.get_forces(atoms)
+    atoms.calc = screened
+    e1, f1 = atoms.get_potential_energy(), atoms.get_forces()
+    assert abs(e1 - e0) <= 1e-12
+    assert np.abs(f1 - f0).max() <= 1e-12
+    for key in ("energy_long_range", "energy_short_range"):
+        assert abs(screened.results[key] - plain.results[key]) <= 1e-12
+    for key in ("charges", "charges_raw"):
+        assert np.abs(screened.results[key] - 2.0 * plain.results[key]).max() <= 1e-12
+    assert np.abs(atoms.get_charges() - 2.0 * plain.results["charges"]).max() <= 1e-12
+
+
+def test_eps_inf_is_validated_and_needs_charges(device):
+    model = make_model(lr_arguments=PME_LR, device=device)
+    for bad in (0.0, -1.0, float("inf")):
+        with pytest.raises(ValueError, match="eps_inf"):
+            _calc(device, model=model, eps_inf=bad)
+    with pytest.raises(TypeError, match="eps_inf"):
+        _calc(device, model=model, eps_inf=True)
+    with pytest.raises(ValueError, match="eps_inf"):
+        _calc(device, model=make_short_range_model(device=device), eps_inf=4.0)
+    _calc(device, model=make_short_range_model(device=device), eps_inf=1.0)
+
+
 def test_loads_a_pickled_model_from_disk(device, tmp_path):
     model = make_model(lr_arguments=PME_LR, device=device)
     path = tmp_path / "tiny.model"

@@ -17,6 +17,7 @@ or ``charge_scale`` in the YAML is refused when the checkpoint is loaded.
 
 from __future__ import annotations
 
+import ast
 import glob
 import logging
 import os
@@ -27,6 +28,7 @@ from mace.tools.arg_parser import build_default_arg_parser
 
 from mace_lr.cueq import is_cueq, to_e3nn
 from mace_lr.register import (
+    KEEP_ALL_HEADS,
     alias_model_args,
     extend_arg_parser,
     install_cli,
@@ -78,6 +80,8 @@ def prepare_args(args):
                 "a trained one: pass --foundation_model <model> (a ScaleShiftMACE or "
                 "a MACELR)"
             )
+    if getattr(args, "foundation_head", None) == KEEP_ALL_HEADS:
+        check_all_heads(args)
     args = alias_model_args(args)
     if getattr(args, "model_requested", None) == "MACELR":
         if (
@@ -91,6 +95,35 @@ def prepare_args(args):
                 "--multiheads_finetuning False to avoid that."
             )
     return args
+
+
+def check_all_heads(args) -> None:
+    """``--foundation_head all``: the foundation's heads must be ``--heads``', in order.
+
+    MACE reduces a multi-head foundation to one head and copies that head's
+    readouts into every head of the new model; ``all`` keeps every head
+    instead (:func:`mace_lr.register.load_foundations_elements`), which is
+    the curriculum's second stage for a model trained with several heads.
+    """
+    if getattr(args, "foundation_model", None) is None:
+        raise ValueError("--foundation_head all needs --foundation_model")
+    if getattr(args, "pt_train_file", None) is not None:
+        raise ValueError(
+            "--foundation_head all keeps the foundation's heads as they are; a replay "
+            "head (--pt_train_file) cannot be added to them"
+        )
+    if not getattr(args, "heads", None):
+        raise ValueError(
+            "--foundation_head all needs --heads naming the foundation's heads"
+        )
+    wanted = list(ast.literal_eval(args.heads).keys())
+    model = torch.load(args.foundation_model, map_location="cpu", weights_only=False)
+    have = list(getattr(model, "heads", None) or [])
+    if len(have) < 2 or have != wanted:
+        raise ValueError(
+            f"--foundation_head all: the foundation's heads are {have} and --heads "
+            f"names {wanted}; they must be the same heads in the same order"
+        )
 
 
 def main(argv: list[str] | None = None) -> None:

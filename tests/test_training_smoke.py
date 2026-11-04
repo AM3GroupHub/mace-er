@@ -313,6 +313,60 @@ def test_train_charge_head_only_keeps_the_short_range_weights(tmp_path):
     assert refused.returncode != 0 and "needs" in refused.stderr
 
 
+@pytest.mark.gpu
+def test_two_head_curriculum_keeps_both_heads(tmp_path):
+    """SR with two heads, then the charge head only with ``--foundation_head all``:
+    both heads' readouts, scale and shift survive, the charge head trains."""
+    frames = ase.io.read(WATER20, index=":")
+    ase.io.write(tmp_path / "a.xyz", frames[:10])
+    ase.io.write(tmp_path / "b.xyz", frames[10:])
+    heads = json.dumps(
+        {
+            "a": {"train_file": str(tmp_path / "a.xyz"), "E0s": "average"},
+            "b": {"train_file": str(tmp_path / "b.xyz"), "E0s": "average"},
+        }
+    )
+    work = tmp_path / "work"
+    sr = subprocess.run(
+        [PY, "-m", "mace_lr.cli.run_train", "--name", "sr2", "--model", "ScaleShiftMACE",
+         "--train_file", WATER20, "--heads", heads, "--default_dtype", "float64",
+         "--device", "cuda", "--work_dir", str(work), "--max_num_epochs", "1",
+         "--num_interactions", "1", *COMMON],
+        capture_output=True, text=True, timeout=1800, cwd=REPO,
+    )  # fmt: skip
+    assert sr.returncode == 0, sr.stdout[-4000:] + sr.stderr[-4000:]
+    stage = run_train(
+        work, "--max_num_epochs", "2", "--num_interactions", "1", "--heads", heads,
+        "--foundation_model", str(work / "sr2.model"), "--foundation_head", "all",
+        "--multiheads_finetuning", "False", "--E0s", "average",
+        "--train_charge_head_only", "--charge_shift_weight", "10", name="lr2",
+    )  # fmt: skip
+    assert stage.returncode == 0, stage.stdout[-4000:] + stage.stderr[-4000:]
+    log = stage.stdout + stage.stderr
+    assert "foundation_head all: keeping the foundation's heads ['a', 'b']" in log
+    assert "transferred the energy readouts, scale and shift of every head" in log
+    import mace_lr  # noqa: F401
+
+    base = torch.load(work / "sr2.model", weights_only=False, map_location="cpu")
+    head = torch.load(work / "lr2.model", weights_only=False, map_location="cpu")
+    assert base.heads == ["a", "b"] == head.heads
+    ours, theirs = head.state_dict(), base.state_dict()
+    kept = [k for k in theirs if k.startswith(("readouts.", "scale_shift."))]
+    assert kept and all(torch.equal(ours[k], theirs[k]) for k in kept)
+    rows = eval_rows(work)
+    assert {"rmse_qn", "lr_share_inter"} <= set(
+        max((r for r in rows if r.get("epoch") is not None), key=lambda r: r["epoch"])
+    )
+    other = json.dumps({"a": {"train_file": str(tmp_path / "a.xyz")},
+                        "c": {"train_file": str(tmp_path / "b.xyz")}})  # fmt: skip
+    refused = run_train(
+        work, "--max_num_epochs", "1", "--num_interactions", "1", "--heads", other,
+        "--foundation_model", str(work / "sr2.model"), "--foundation_head", "all",
+        "--multiheads_finetuning", "False", "--train_charge_head_only", name="bad",
+    )  # fmt: skip
+    assert refused.returncode != 0 and "same heads in the same order" in refused.stderr
+
+
 @pytest.mark.slow
 def test_stock_model_delegates_to_mace_run_train(tmp_path):
     """Roadmap A.1(5): with --model ScaleShiftMACE the wrapper equals stock mace_run_train.

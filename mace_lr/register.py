@@ -374,6 +374,91 @@ def _install_sync_free_product() -> None:
     EquivariantProductBasisBlock.forward = forward
 
 
+#: ``--foundation_head all``: a multi-head foundation whose heads are the new
+#: model's (same names, same order) keeps every head -- readouts, scale and
+#: shift per head, and the charge head -- instead of being reduced to one head
+#: whose readouts MACE would then copy into every head of the new model.
+KEEP_ALL_HEADS = "all"
+
+
+def _same_heads(model, model_foundations) -> bool:
+    """A multi-head foundation with exactly the new model's heads, in order."""
+    theirs = list(getattr(model_foundations, "heads", None) or [])
+    return len(theirs) > 1 and theirs == list(getattr(model, "heads", None) or [])
+
+
+def _copy_state(ours: torch.nn.Module, theirs: torch.nn.Module, what: str) -> None:
+    """``theirs``' state into ``ours``; the shapes must agree key by key."""
+    ours_shapes = {k: tuple(v.shape) for k, v in ours.state_dict().items()}
+    theirs_shapes = {k: tuple(v.shape) for k, v in theirs.state_dict().items()}
+    if ours_shapes != theirs_shapes:
+        raise ValueError(
+            f"foundation_head all: the foundation's {what} do not match the new "
+            f"model's (same heads, so the layouts should agree): {theirs_shapes} "
+            f"vs {ours_shapes}"
+        )
+    ours.load_state_dict(theirs.state_dict())
+
+
+def _transfer_every_head(
+    model, model_foundations, table, load_readout: bool, original, **kwargs
+):
+    """The same-heads transfer: MACE's body transfer, then every head as it is."""
+    kwargs.pop("use_scale", None)
+    kwargs.pop("use_shift", None)
+    model = original(
+        model,
+        model_foundations,
+        table,
+        load_readout=False,
+        use_scale=False,
+        use_shift=False,
+        **kwargs,
+    )
+    theirs = getattr(model_foundations, "scale_shift", None)
+    if theirs is not None and getattr(model, "scale_shift", None) is not None:
+        model.scale_shift.scale = theirs.scale.clone()
+        model.scale_shift.shift = theirs.shift.clone()
+    if not load_readout:
+        return model
+    _copy_state(model.readouts, model_foundations.readouts, "energy readouts")
+    transferred = "energy readouts, scale and shift"
+    if hasattr(model, "charge_readouts") and hasattr(
+        model_foundations, "charge_readouts"
+    ):
+        ours, donors = model.charge_readouts, model_foundations.charge_readouts
+        same = ours.head_type == donors.head_type and {
+            k: tuple(v.shape) for k, v in ours.state_dict().items()
+        } == {k: tuple(v.shape) for k, v in donors.state_dict().items()}
+        if same:
+            ours.load_state_dict(donors.state_dict())
+            _rescale_charge_head(model, model_foundations)
+            transferred += " and the charge head"
+        else:
+            logging.warning(
+                "Foundation charge head does not match this model's (type or width); "
+                "the charge head starts from a fresh initialisation."
+            )
+    logging.info(
+        f"foundation_head all: transferred the {transferred} of every head "
+        f"{list(model.heads)}."
+    )
+    return model
+
+
+def _rescale_charge_head(model, model_foundations) -> None:
+    """A different ``charge_scale`` is absorbed into the last linear layer."""
+    ratio = float(model_foundations.lr_q_prefactor) / float(model.lr_q_prefactor)
+    if ratio == 1.0:
+        return
+    with torch.no_grad():
+        for block in model.charge_readouts:
+            last = block.linear_2 if hasattr(block, "linear_2") else block.linear
+            last.weight.mul_(ratio)
+            if getattr(last, "bias", None) is not None:
+                last.bias.mul_(ratio)
+
+
 def load_foundations_elements(
     model, model_foundations, table, load_readout=False, **kwargs
 ):
@@ -386,6 +471,10 @@ def load_foundations_elements(
     for the energy readouts. A different ``charge_scale`` is absorbed into the
     last linear layer so the charges are unchanged. Mismatched charge heads
     (type or width) are left freshly initialised, with a warning.
+
+    A multi-head foundation with the new model's heads (``--foundation_head
+    all``, :data:`KEEP_ALL_HEADS`) keeps every head: the readouts, scale and
+    shift of each head, and the charge head, are copied as they are.
     """
     original = _ORIGINALS["load_foundations_elements"]
     n_found = int(model_foundations.num_interactions)
@@ -395,6 +484,17 @@ def load_foundations_elements(
             "supported yet: MACE's loader expects linear_up and a MACE skip_tp in "
             "every layer it copies. Train the local model from scratch (or from a "
             "one-layer foundation, which touches layer 1 only)."
+        )
+    if _same_heads(model, model_foundations):
+        return _transfer_every_head(
+            model, model_foundations, table, load_readout, original, **kwargs
+        )
+    if len(getattr(model_foundations, "heads", None) or []) > 1:
+        raise ValueError(
+            f"the foundation has heads {list(model_foundations.heads)} and the new "
+            f"model {list(getattr(model, 'heads', []))}: reduce the foundation to one "
+            "head (foundation_head: <name>) or give the new model the foundation's "
+            "heads in the same order (foundation_head: all)."
         )
     model = original(
         model, model_foundations, table, load_readout=load_readout, **kwargs
@@ -425,26 +525,26 @@ def load_foundations_elements(
         original(model, model_foundations, table, load_readout=True, **kwargs)
     finally:
         model.readouts, model_foundations.readouts = saved
-    ratio = float(model_foundations.lr_q_prefactor) / float(model.lr_q_prefactor)
-    if ratio != 1.0:
-        with torch.no_grad():
-            for block in ours:
-                last = block.linear_2 if hasattr(block, "linear_2") else block.linear
-                last.weight.mul_(ratio)
-                if getattr(last, "bias", None) is not None:
-                    last.bias.mul_(ratio)
+    _rescale_charge_head(model, model_foundations)
     logging.info("Transferred the foundation charge head (charge_readouts).")
     return model
 
 
 def remove_pt_head(model: torch.nn.Module, head_to_keep: str | None = None):
-    """``remove_pt_head`` that honours ``charge_head_map``.
+    """``remove_pt_head`` that honours ``charge_head_map`` and ``KEEP_ALL_HEADS``.
 
     MACE slices every ``readouts`` key to the kept head's columns, which for a
     head that borrows another head's charge model is the wrong (unused) set.
     The original runs once for the kept head and, when it is mapped, once for
-    its owner; the owner's sliced charge head replaces the kept one.
+    its owner; the owner's sliced charge head replaces the kept one. With
+    ``head_to_keep == "all"`` (``--foundation_head all``) the model is returned
+    as it is: every head is transferred by :func:`load_foundations_elements`.
     """
+    if head_to_keep == KEEP_ALL_HEADS:
+        logging.info(
+            f"foundation_head all: keeping the foundation's heads {list(model.heads)}"
+        )
+        return model
     original = _ORIGINALS["remove_pt_head"]
     reduced = original(model, head_to_keep)
     settings = getattr(model, "lr_settings", None)  # a stock MACE has none

@@ -23,7 +23,7 @@ It is MACE's `MACECalculator` (all its arguments work: `head=`,
 | `long_range={...}` | runtime reciprocal settings for this calculator: `method`, mesh, `slab_correction`, `slab_open_axis_length` … (`alpha` cannot change) |
 | `mesh_follow_cell="once"` (default) | size the PME mesh from the first periodic cell — never coarser than `1/(2α)` (`1/(2.7α)` with dipoles or induced terms), so a supercell gets a finer mesh than the training cell — then keep it (smooth under NPT). A slab's open axis is sized from `slab_open_axis_length`, which `"once"` then requires. `"always"` re-derives it each call, `"never"` keeps the trained mesh |
 | `charge_filter=` | override a trained charge filter: `False` off, `(c_t, delta)` another one |
-| `eps_inf=` | high-frequency dielectric constant of the medium (default 1): a charge-only model's `charges` and `charges_raw` are reported times `√ε∞`, the MD engine's convention ([md.md](md.md#born-charges-and-an-external-field)); a model with a polarizability adds `chi`, `eps_e` and the system `polarizability` instead ([multipoles.md](multipoles.md#outputs)); energies and forces are unchanged |
+| `eps_inf=` | high-frequency dielectric constant of the medium (default 1): `charges` and `charges_raw` are reported times `√ε∞`, the MD engine's convention ([md.md](md.md#born-charges-and-an-external-field)), and so are the dipoles and induced charges of a model with them; a model with a polarizability keeps its outputs latent and adds `chi`, `eps_e` and the system `polarizability` instead ([multipoles.md](multipoles.md#outputs)); energies and forces are unchanged |
 | `enable_cueq=True` | run with cuEquivariance kernels (exact to round-off, faster; needs cuEquivariance) |
 | `neighbor_list="auto"` (default) | where the graph is built: on the GPU when `device` is CUDA, else MACE's host path. `"gpu"` insists on the GPU, `"cpu"` keeps MACE's matscipy and `AtomicData` path ([below](#the-graph-on-the-gpu-and-the-stress-on-request)) |
 | `stress="auto"` (default) | evaluate the stress only when ASE asks for it, and on every call after the first request. `"always"` is MACE's rule, every call ([below](#the-graph-on-the-gpu-and-the-stress-on-request)) |
@@ -97,8 +97,9 @@ Writes `MACE_energy`, `MACE_forces`, `MACE_charges`,
 `total_charge`. Options beyond MACE's: `--long_range JSON` (runtime
 reciprocal settings, e.g. `'{"method": "ewald", "accuracy": 1e-8}'` for the
 exact sum), `--mesh_follow_cell`, `--charge_filter off|c_t,delta`,
-`--eps_inf` (write a charge-only model's `MACE_charges` times `√ε∞`, as the
-calculator and the engine do), `--total_charge_key`, and
+`--eps_inf` (write `MACE_charges` times `√ε∞`, as the calculator and the
+engine do; see [multipoles.md](multipoles.md#outputs) for models with
+dipoles or a polarizability), `--total_charge_key`, and
 `--neighbor_list auto|gpu|cpu` (where the batches are built; `auto`, the
 default, builds them on the GPU when `--device` is CUDA). A model with
 latent dipoles or induced terms also writes their per-atom arrays

@@ -41,8 +41,10 @@ Differences from :class:`mace.calculators.MACECalculator`:
   ``sqrt(eps_inf)``, the MD engine's convention (the model's Coulomb energy
   ``q_i q_j / (4 pi eps_0 r)`` is the screened ``q~_i q~_j / (4 pi eps_0 eps_inf r)``
   with ``q~ = sqrt(eps_inf) q``); energies and forces are unchanged. A model
-  with dipoles or induced terms keeps every per-atom output latent and
-  reports the factor instead (last item);
+  with dipoles or induced charges but no polarizability reports its dipoles,
+  induced charges and ``polarization`` times ``sqrt(eps_inf)`` too (its
+  ``sqrt(eps_e)`` at ``chi = 0``); a model with a polarizability keeps them
+  all latent and reports ``eps_e`` instead (last item);
 * ``neighbor_list=``: ``"auto"`` (default) builds the graph on the GPU when
   ``device`` is CUDA (:mod:`mace_lr.gpu_graph`: the MD engine's neighbour
   list, MACE's edges, shifts and padded cell, no host round trip) and on the
@@ -94,6 +96,10 @@ MULTIPOLE_RESULT_KEYS = (
     "induced_charges",
     "induced_dipoles",
 )
+
+#: The moments among them, which ``eps_inf`` scales like the charges for a
+#: model without a polarizability.
+SCREENED_MULTIPOLE_KEYS = ("dipoles", "induced_charges", "induced_dipoles")
 
 LR_RESULT_KEYS = (
     "charges",
@@ -192,12 +198,15 @@ class LongRangeCalculator(MACECalculator):
         self.eps_inf = 1.0 if eps_inf is None else float(eps_inf)
         if screening != 1.0 and not self.long_range_models:
             raise ValueError("eps_inf needs a MACELR model (one with charges)")
-        #: What the reported charges are multiplied by: ``sqrt(eps_inf)`` for
-        #: charge-only models. A model with dipoles or induced terms reports
-        #: latent quantities, and its factor ``sqrt(eps_e)`` as ``eps_e``.
+        #: What the reported charges and moments are multiplied by:
+        #: ``sqrt(eps_inf)``, which is ``sqrt(eps_e)`` without a polarizability
+        #: (``chi = 0``). A model with one reports latent quantities and its
+        #: frame's factor as ``eps_e``.
         self._screening = (
             1.0
-            if any(m.lr_settings.multipoles for m in self.long_range_models)
+            if any(
+                m.lr_settings.induced_dipole is not None for m in self.long_range_models
+            )
             else screening
         )
         self._last_ret_tensors: dict[str, torch.Tensor] = {}
@@ -456,11 +465,13 @@ class LongRangeCalculator(MACECalculator):
             self.results[key] = float(value) if value.ndim == 0 else value.numpy()
         for key in MULTIPOLE_RESULT_KEYS:
             if ret.get(key) is not None:
-                self.results[key] = torch.mean(ret[key], dim=0).cpu().numpy()
+                value = torch.mean(ret[key], dim=0).cpu()
+                if key in SCREENED_MULTIPOLE_KEYS:
+                    value = value * self._screening
+                self.results[key] = value.numpy()
         if ret.get("polarization") is not None:
-            self.results["polarization"] = (
-                torch.mean(ret["polarization"], dim=0).cpu().numpy().reshape(3)
-            )
+            value = torch.mean(ret["polarization"], dim=0).cpu() * self._screening
+            self.results["polarization"] = value.numpy().reshape(3)
         if self._eps_inf_given and "atomic_polarizability" in self.results:
             self._physical_polarizability(atoms)
         if not bool(np.all(atoms.pbc)):

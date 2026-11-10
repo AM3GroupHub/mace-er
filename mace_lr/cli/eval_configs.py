@@ -7,15 +7,16 @@ writes ``MACE_charges``, ``MACE_energy_long_range``, ``MACE_energy_short_range``
 (and, with ``--return_node_energies``, ``MACE_node_energies`` including the
 long-range part). ``--long_range`` swaps the model's runtime reciprocal
 settings first (e.g. ``'{"method": "ewald", "accuracy": 1e-8}'`` as a cross-check).
-``--eps_inf`` writes a charge-only model's ``MACE_charges`` times
-``sqrt(eps_inf)`` (the convention of the calculator and the MD engine;
-energies and forces are unchanged).
+``--eps_inf`` writes ``MACE_charges`` times ``sqrt(eps_inf)`` (the convention
+of the calculator and the MD engine; energies and forces are unchanged), and
+for a model with dipoles or induced charges but no polarizability its
+``MACE_dipoles`` and ``MACE_induced_charges`` too.
 
 A model with dipoles or induced terms (docs/multipoles.md) adds the per-atom
 arrays ``MACE_dipoles``, ``MACE_kappa``, ``MACE_atomic_polarizability``
 (flattened to 9 columns when a tensor), ``MACE_potential``, ``MACE_field``,
-``MACE_induced_charges`` and ``MACE_induced_dipoles``, all latent, like its
-``MACE_charges``; with ``--eps_inf`` a model with a polarizability also gets
+``MACE_induced_charges`` and ``MACE_induced_dipoles``. With a polarizability
+they stay latent, like its ``MACE_charges``, and ``--eps_inf`` adds
 ``MACE_chi``, ``MACE_eps_e`` and the physical ``MACE_polarizability``
 (9 numbers, A³) per frame.
 
@@ -33,7 +34,7 @@ import numpy as np
 import torch
 from mace.tools import torch_tools
 
-from mace_lr.ase import MULTIPOLE_RESULT_KEYS
+from mace_lr.ase import MULTIPOLE_RESULT_KEYS, SCREENED_MULTIPOLE_KEYS
 from mace_lr.cli._common import (
     add_device_options,
     add_loader_options,
@@ -88,10 +89,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--eps_inf",
         type=float,
         default=None,
-        help="high-frequency dielectric constant. Charge-only models: MACE_charges "
-        "are written times sqrt(eps_inf). Models with a polarizability: chi, eps_e "
-        "and the physical polarizability are added (the paper's Eqs. 24-25, 30). "
-        "Energies and forces are unchanged",
+        help="high-frequency dielectric constant. Models without a polarizability: "
+        "MACE_charges (and dipoles, induced charges) are written times "
+        "sqrt(eps_inf). Models with one: chi, eps_e and the physical "
+        "polarizability are added (the paper's Eqs. 24-25, 30). Energies and "
+        "forces are unchanged",
     )
     return parser
 
@@ -139,9 +141,9 @@ def run(args: argparse.Namespace) -> list:
         model.set_long_range(mesh_follow_cell=True)
     if charge_filter:
         model.set_charge_filter(parse_charge_filter(charge_filter))
-    if isinstance(model, MACELR) and model.lr_settings.multipoles:
-        # latent charges, like every other output of a model with dipoles or
-        # induced terms; its factor is written as eps_e
+    if isinstance(model, MACELR) and model.lr_settings.induced_dipole is not None:
+        # latent charges, like every other output of a model with a
+        # polarizability; its factor is written as eps_e
         screening = 1.0
 
     atoms_list, loader = read_frames(args, model, ":", charges_key=args.charges_key)
@@ -174,7 +176,10 @@ def run(args: argparse.Namespace) -> list:
             extras["node_energy"].extend(_per_frame(out["node_energy"], splits))
         for key in MULTIPOLE_RESULT_KEYS:
             if out.get(key) is not None:
-                extras[key].extend(_per_frame(out[key].detach(), splits))
+                value = out[key].detach()
+                if key in SCREENED_MULTIPOLE_KEYS:
+                    value = value * screening
+                extras[key].extend(_per_frame(value, splits))
 
     energies = np.concatenate(energies)
     assert len(atoms_list) == len(energies) == len(forces_all)

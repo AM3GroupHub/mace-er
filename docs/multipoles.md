@@ -138,13 +138,14 @@ to physical ones through the susceptibility of the frame's `α`:
 α_sys = ε_e k_e Σ_i α_i  (Å³)         Z_phys = √ε_e Z        P_phys = √ε_e P
 ```
 
-Given `eps_inf=` (the calculator) or `--eps_inf` (`mace_lr_eval_configs`), a
-model with a polarizability adds `chi`, `eps_e` and the physical system
-`polarizability` (3 × 3, Å³) per frame; its per-atom outputs stay latent, to
-be scaled by `√eps_e`. A charge-only model instead reports its `charges`
-times `√ε∞`, which is `√ε_e` at `χ = 0`. A
-multipole model without a polarizability (`-u`, `-uiq`) ignores `eps_inf`;
-scale its outputs by `√ε∞` yourself.
+Given `eps_inf=` (the calculator) or `--eps_inf` (`mace_lr_eval_configs`):
+
+- a model with a polarizability adds `chi`, `eps_e` and the physical system
+  `polarizability` (3 × 3, Å³) per frame; its per-atom outputs stay latent,
+  to be scaled by `√eps_e` frame by frame;
+- a model without one (`-u`, `-uiq`, and a charge-only model) has `χ = 0` and
+  `ε_e = ε∞`: its `charges`, `dipoles`, `induced_charges` and `polarization`
+  are reported times `√ε∞`. `kappa`, `potential` and `field` stay latent.
 
 `eps_inf` changes no energy or force. It is fitted after training, by least
 squares to DFT Born charges (next section).

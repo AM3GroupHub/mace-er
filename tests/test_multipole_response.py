@@ -151,10 +151,10 @@ def test_calculator_reports_the_multipoles_and_the_physical_polarizability(model
     assert np.allclose(res["polarizability"], expected, rtol=1e-12)
 
 
-def test_eps_inf_leaves_a_multipole_model_latent(model):
+def test_eps_inf_leaves_a_model_with_a_polarizability_latent(model):
     """``eps_inf`` multiplies a charge-only model's charges by ``sqrt(eps_inf)``;
-    a multipole model's charges stay latent, like its other per-atom outputs,
-    and its factor is reported as ``eps_e``."""
+    a model with a polarizability keeps its charges latent, like its other
+    per-atom outputs, and reports its factor as ``eps_e``."""
     atoms = water_box(4, box=9.0, seed=0)
     results = {}
     for eps_inf in (None, 1.78):
@@ -168,6 +168,73 @@ def test_eps_inf_leaves_a_multipole_model_latent(model):
     for key in ("charges", "charges_raw", "dipoles", "induced_dipoles", "energy"):
         np.testing.assert_allclose(given[key], plain[key], rtol=1e-12, atol=1e-12)
     assert "eps_e" in given and "eps_e" not in plain
+
+
+def _eval_args(tmp_path, model, eps_inf):
+    """``mace_lr_eval_configs`` arguments for ``model`` on one water box."""
+    import argparse
+
+    import ase.io
+
+    path = tmp_path / "model.model"
+    torch.save(model, path)
+    ase.io.write(tmp_path / "frames.xyz", [water_box(4, box=9.0, seed=0)])
+    return argparse.Namespace(
+        configs=str(tmp_path / "frames.xyz"),
+        model=str(path),
+        output=str(tmp_path / f"out_{eps_inf}.xyz"),
+        device="cpu",
+        default_dtype="float64",
+        batch_size=4,
+        compute_stress=False,
+        return_node_energies=False,
+        info_prefix="MACE_",
+        head=None,
+        total_charge_key="total_charge",
+        charges_key="REF_charges",
+        long_range=None,
+        eps_inf=eps_inf,
+    )
+
+
+def test_eps_inf_scales_a_model_without_a_polarizability(tmp_path):
+    """Without a polarizability ``chi = 0`` and ``eps_e = eps_inf``: the
+    charges, dipoles, induced charges and polarization are reported times
+    ``sqrt(eps_inf)``, as a charge-only model's charges are; κ, Φ, E and the
+    energy are not touched. The same in the calculator and the CLI."""
+    from mace_lr.cli import eval_configs
+
+    no_alpha = multipole_model(multipole_lr(alpha=None), num_interactions=1).eval()
+    atoms = water_box(4, box=9.0, seed=0)
+    results = {}
+    for eps_inf in (None, 1.78):
+        a = atoms.copy()
+        a.calc = LongRangeCalculator(
+            models=[no_alpha], device="cpu", default_dtype="float64", eps_inf=eps_inf
+        )
+        a.get_potential_energy()
+        results[eps_inf] = a.calc.results
+    plain, given = results[None], results[1.78]
+    root = math.sqrt(1.78)
+    for key in ("charges", "charges_raw", "dipoles", "induced_charges", "polarization"):
+        np.testing.assert_allclose(
+            given[key], root * plain[key], rtol=1e-12, atol=1e-12
+        )
+    for key in ("kappa", "potential", "field", "energy", "forces"):
+        np.testing.assert_allclose(given[key], plain[key], rtol=1e-12, atol=1e-12)
+    assert "eps_e" not in given and "polarizability" not in given
+
+    written = {
+        eps_inf: eval_configs.run(_eval_args(tmp_path, no_alpha, eps_inf))[0]
+        for eps_inf in (None, 1.78)
+    }
+    for key in ("MACE_charges", "MACE_dipoles", "MACE_induced_charges"):
+        np.testing.assert_allclose(
+            written[1.78].arrays[key], root * written[None].arrays[key], rtol=1e-6
+        )
+    np.testing.assert_allclose(
+        written[1.78].arrays["MACE_kappa"], written[None].arrays["MACE_kappa"]
+    )
 
 
 def test_cheng_form_born_charges_are_reported_too():

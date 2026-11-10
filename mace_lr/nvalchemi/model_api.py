@@ -57,6 +57,14 @@ class EngineModel(torch.nn.Module):
                 "models with a joint embedding (per-graph inputs such as a total-"
                 "charge embedding) are not supported by the MD engine"
             )
+        settings = getattr(model, "lr_settings", None)
+        if settings is not None and getattr(settings, "multipoles", False):
+            raise NotImplementedError(
+                "the MD engine runs charge-only models; this one has latent dipoles or "
+                "induced terms (docs/multipoles.md). Run it through "
+                "mace_lr.ase.LongRangeCalculator, which evaluates every term and "
+                "returns the dipoles and polarizabilities per step."
+            )
         self.model = model
         heads = list(getattr(model, "heads", ["Default"]))
         if head is None:

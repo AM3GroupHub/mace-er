@@ -10,7 +10,8 @@ cuEquivariance model rebuilt from its weights (it does not survive pickling).
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+import math
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import torch
@@ -18,6 +19,7 @@ from mace import data
 from mace.tools import torch_geometric, utils
 
 from mace_lr.cueq import is_cueq, rebuild, to_cueq
+from mace_lr.gpu_graph import properties_of, resolve_neighbor_list
 
 __all__ = ["data_loader", "load_model", "resolve_total_charge_key"]
 
@@ -59,6 +61,48 @@ def load_model(
     return model.eval()
 
 
+class DeviceLoader:
+    """``data_loader``'s batches built on the GPU, one batch at a time.
+
+    Each batch is MACE's ``Batch`` of ``batch_size`` structures, already on
+    the device (``.to(device)`` is a no-op), from :class:`mace_lr.gpu_graph.GpuGraph`;
+    one neighbour list serves every structure and is rebuilt only when the
+    atom count or the periodic axes change.
+    """
+
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        atoms_list: Sequence,
+        keyspec: data.KeySpecification,
+        head_name: str,
+        batch_size: int,
+        device: Any,
+    ) -> None:
+        from mace_lr.gpu_graph import GpuGraph
+
+        self.atoms_list = atoms_list
+        self.keyspec = keyspec
+        self.head_name = head_name
+        self.batch_size = int(batch_size)
+        heads = getattr(model, "heads", None) or ["Default"]
+        self.graph = GpuGraph(
+            [int(z) for z in model.atomic_numbers], float(model.r_max), heads, device
+        )
+
+    def __len__(self) -> int:
+        return math.ceil(len(self.atoms_list) / self.batch_size)
+
+    def __iter__(self) -> Iterator:
+        for start in range(0, len(self.atoms_list), self.batch_size):
+            chunk = self.atoms_list[start : start + self.batch_size]
+            properties = [
+                properties_of(a, self.keyspec.info_keys, self.keyspec.arrays_keys)
+                for a in chunk
+            ]
+            yield self.graph.batch(chunk, self.head_name, properties)
+
+
 def data_loader(
     model: torch.nn.Module,
     atoms_list: list,
@@ -67,12 +111,21 @@ def data_loader(
     total_charge_key: str = "total_charge",
     charges_key: str | None = None,
     batch_size: int = 8,
-) -> torch_geometric.dataloader.DataLoader:
+    device: Any = None,
+    neighbor_list: str = "cpu",
+):
     """MACE batches of ``atoms_list`` for ``model`` (its cutoff, elements, heads).
 
     The total charge is read from ``atoms.info[total_charge_key]`` -- MACE's
     own ``mace_eval_configs`` builds an empty key specification and so
-    evaluates every frame at charge 0.
+    evaluates every frame at total charge 0.
+
+    ``neighbor_list`` (``"auto"``, ``"gpu"``, ``"cpu"``; :mod:`mace_lr.gpu_graph`)
+    says where the graphs are built. ``"cpu"`` (default) is MACE's path: a
+    ``DataLoader`` of host batches. ``"gpu"``, or ``"auto"`` with a CUDA
+    ``device``, gives a :class:`DeviceLoader` of batches already on ``device``,
+    equal to MACE's to round-off (the edges in another order within each
+    sender, the label placeholders left out).
     """
     heads = getattr(model, "heads", None)
     if head is not None and (heads is None or head not in heads):
@@ -83,6 +136,8 @@ def data_loader(
         keys["charges_key"] = charges_key
     data.update_keyspec_from_kwargs(keyspec, keys)
     head_name = head or "Default"
+    if resolve_neighbor_list(neighbor_list, device) == "gpu":
+        return DeviceLoader(model, atoms_list, keyspec, head_name, batch_size, device)
     configs = [
         data.config_from_atoms(a, key_specification=keyspec, head_name=head_name)
         for a in atoms_list

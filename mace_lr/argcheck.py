@@ -9,6 +9,10 @@ The block is deepmd-lr's, pasteable between the two projects::
     allow_unsafe_alpha: false           # optional
     charge_filter: [0.0035, 0.0015]     # optional: (c_t, delta), exact zeros below c_t - delta
     charge_head_map: {mace: dft}        # optional: head -> head whose charge head it uses
+    dipole_net: {dipole_scale: 0.1}     # optional: latent dipoles (docs/multipoles.md)
+    induced_charge: {kappa_scale: 0.01, neutral: true, positive: true}
+    induced_dipole: {alpha_scale: 0.01, anisotropic: true, alpha_irreps: 0e+1o+2e,
+                     alpha_1o_weights_positive: false, positive: false}
 
 ``reciprocal`` is validated by building the term once (cross-method keys,
 spline order, slab/pbc pairing ... are refused there, in one place).
@@ -31,7 +35,7 @@ from mace_lr.fitting.charge import (
     DEFAULT_CHARGE_ENVELOPE,
     check_charge_filter,
 )
-from mace_lr.lr.term import build_long_range_energy
+from mace_lr.lr.term import build_long_range_energy, default_mesh_spacing
 
 #: erfc(alpha * r_max) above this is a warning: the network is handed a tail.
 ALPHA_WARN_ERFC = 1e-3
@@ -41,6 +45,8 @@ ALPHA_REFUSE_ERFC = 1e-2
 AUTO_ALPHA_PRODUCT = 2.4
 
 CHARGE_NET_TYPES = CHARGE_HEAD_TYPES
+#: Reciprocal methods the dipole and induced terms support (docs/multipoles.md).
+MULTIPOLE_METHODS = ("pme", "reference")
 SR_SHIFT_MODES = ("mean", "zero")
 _TOP_LEVEL_KEYS = (
     "charge_net",
@@ -50,6 +56,9 @@ _TOP_LEVEL_KEYS = (
     "allow_unsafe_alpha",
     "charge_filter",
     "charge_head_map",
+    "dipole_net",
+    "induced_charge",
+    "induced_dipole",
 )
 
 
@@ -179,6 +188,152 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
         return data
 
 
+def _finite_nonzero(name: str, value: Any) -> float:
+    value = float(value)
+    if not math.isfinite(value) or value == 0.0:
+        raise ValueError(
+            f"{name} must be a finite non-zero number, got {value}: at 0 the readout "
+            "is multiplied by zero and can never learn"
+        )
+    return value
+
+
+def _from_block(cls, name: str, data: Any):
+    """``None``/absent -> None (off); a mapping (``{}`` for the defaults) -> settings."""
+    if data is None or data is False:
+        return None
+    if data is True:
+        data = {}
+    if not isinstance(data, dict):
+        raise TypeError(f"{name} must be a mapping, got {type(data).__name__}")
+    unknown = sorted(set(data) - {f.name for f in fields(cls)})
+    if unknown:
+        raise ValueError(f"unknown {name} keys: {unknown}")
+    return cls(**data)
+
+
+@dataclass
+class DipoleNetSettings(_DefaultsOnUnpickle):
+    """Latent dipoles ``u_i`` (Cheng's ``use_dipole``), docs/multipoles.md."""
+
+    #: Multiplies the summed ``1o`` readouts (Cheng's ``output_scale``).
+    dipole_scale: float = 0.1
+
+    @classmethod
+    def from_dict(cls, data: Any) -> DipoleNetSettings | None:
+        settings = _from_block(cls, "dipole_net", data)
+        if settings is not None:
+            settings.dipole_scale = _finite_nonzero(
+                "dipole_net.dipole_scale", settings.dipole_scale
+            )
+        return settings
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"dipole_scale": self.dipole_scale}
+
+
+@dataclass
+class InducedChargeSettings(_DefaultsOnUnpickle):
+    """Induced charges ``Δq = −κ (Φ − μ_g)`` (docs/multipoles.md)."""
+
+    #: Multiplies the summed ``κ`` readouts before ``positive`` (``kappa_scale``).
+    kappa_scale: float = 0.01
+    #: The constrained, neutral form; ``false`` is Cheng's ``Δq = −κΦ``.
+    neutral: bool = True
+    #: ``κ = κ̃²`` (Cheng's ``make_kappa_positive``); the neutral form needs it.
+    positive: bool = True
+
+    @classmethod
+    def from_dict(cls, data: Any) -> InducedChargeSettings | None:
+        settings = _from_block(cls, "induced_charge", data)
+        if settings is None:
+            return None
+        settings.kappa_scale = _finite_nonzero(
+            "induced_charge.kappa_scale", settings.kappa_scale
+        )
+        settings.neutral = bool(settings.neutral)
+        settings.positive = bool(settings.positive)
+        if settings.neutral and not settings.positive:
+            raise ValueError(
+                "induced_charge.neutral: true needs positive: true. The neutral form "
+                "divides by the sum of kappa over each graph, which a signed kappa "
+                "can bring to zero (docs/multipoles.md)."
+            )
+        return settings
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kappa_scale": self.kappa_scale,
+            "neutral": self.neutral,
+            "positive": self.positive,
+        }
+
+
+@dataclass
+class InducedDipoleSettings(_DefaultsOnUnpickle):
+    """Induced dipoles ``Δu = α E`` with a learned polarizability (docs/multipoles.md)."""
+
+    #: Multiplies the summed ``α`` parts before ``positive`` (``alpha_scale``).
+    alpha_scale: float = 0.01
+    #: A symmetric 3x3 ``α`` from ``alpha_irreps``; ``false``: a scalar.
+    anisotropic: bool = True
+    #: The parts of an anisotropic ``α``: ``0e`` (scalar times identity),
+    #: ``1o`` (outer products of vector channels), ``2e`` (needs max_L >= 2).
+    alpha_irreps: str = "0e+1o+2e"
+    #: Square the weights of the ``1o`` part (Cheng's ``alpha_1o_linear_w_pos``;
+    #: his water runs used ``false``).
+    alpha_1o_weights_positive: bool = False
+    #: ``α → α²`` or ``A Aᵀ`` (Cheng's ``make_alpha_positive``).
+    positive: bool = False
+
+    @property
+    def parts(self) -> list[str]:
+        return [p.strip() for p in self.alpha_irreps.split("+") if p.strip()]
+
+    @classmethod
+    def from_dict(cls, data: Any) -> InducedDipoleSettings | None:
+        settings = _from_block(cls, "induced_dipole", data)
+        if settings is None:
+            return None
+        settings.alpha_scale = _finite_nonzero(
+            "induced_dipole.alpha_scale", settings.alpha_scale
+        )
+        settings.anisotropic = bool(settings.anisotropic)
+        settings.alpha_1o_weights_positive = bool(settings.alpha_1o_weights_positive)
+        settings.positive = bool(settings.positive)
+        parts = settings.parts
+        bad = sorted(set(parts) - {"0e", "1o", "2e"})
+        if bad or not parts or len(set(parts)) != len(parts):
+            raise ValueError(
+                "induced_dipole.alpha_irreps must be a '+'-joined subset of 0e, 1o, 2e, "
+                f"got {settings.alpha_irreps!r}"
+            )
+        settings.alpha_irreps = "+".join(p for p in ("0e", "1o", "2e") if p in parts)
+        return settings
+
+    @property
+    def needs_vectors(self) -> bool:
+        """Whether this ``α`` reads l > 0 node features."""
+        return self.anisotropic and any(p in self.parts for p in ("1o", "2e"))
+
+    def readout_spec(self) -> dict[str, Any]:
+        """What :class:`mace_lr.fitting.multipole.MultipoleReadouts` builds."""
+        return {
+            "anisotropic": self.anisotropic,
+            "alpha_irreps": self.parts,
+            "alpha_1o_weights_positive": self.alpha_1o_weights_positive,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "alpha_scale": self.alpha_scale,
+            "anisotropic": self.anisotropic,
+            "alpha_irreps": self.alpha_irreps,
+            "alpha_1o_weights_positive": self.alpha_1o_weights_positive,
+            "positive": self.positive,
+        }
+
+
 @dataclass
 class LongRangeSettings(_DefaultsOnUnpickle):
     """The whole ``long_range`` block, validated and resolved."""
@@ -197,10 +352,30 @@ class LongRangeSettings(_DefaultsOnUnpickle):
     #: head (deepmd-lr ``charge_same_as``): one charge model shared by two
     #: label sources. Entries naming heads the model lacks are dropped.
     charge_head_map: dict[str, str] = field(default_factory=dict)
+    #: Latent dipoles, induced charges, induced dipoles (docs/multipoles.md); each
+    #: None (off, the default) or its settings.
+    dipole_net: DipoleNetSettings | None = None
+    induced_charge: InducedChargeSettings | None = None
+    induced_dipole: InducedDipoleSettings | None = None
 
     @property
     def alpha(self) -> float:
         return float(self.reciprocal["alpha"])
+
+    @property
+    def multipoles(self) -> bool:
+        """Whether any of dipoles, induced charges or induced dipoles is on."""
+        return any(
+            s is not None
+            for s in (self.dipole_net, self.induced_charge, self.induced_dipole)
+        )
+
+    @property
+    def needs_vector_features(self) -> bool:
+        """Whether a readout reads l > 0 features, so the last layer must keep them."""
+        return self.dipole_net is not None or (
+            self.induced_dipole is not None and self.induced_dipole.needs_vectors
+        )
 
     @classmethod
     def from_dict(
@@ -233,6 +408,21 @@ class LongRangeSettings(_DefaultsOnUnpickle):
                 raise ValueError("reciprocal.alpha: auto needs r_max to resolve")
             alpha = default_alpha(r_max)
         reciprocal["alpha"] = float(alpha)
+        dipole_net = DipoleNetSettings.from_dict(block.get("dipole_net"))
+        induced_charge = InducedChargeSettings.from_dict(block.get("induced_charge"))
+        induced_dipole = InducedDipoleSettings.from_dict(block.get("induced_dipole"))
+        dims = reciprocal.get("mesh_dimensions")
+        if (
+            any(s is not None for s in (dipole_net, induced_charge, induced_dipole))
+            and reciprocal.get("method", "pme") == "pme"
+            and reciprocal.get("mesh_spacing") is None
+            and (dims is None or any(m is None for m in dims))
+        ):
+            # Dipoles and induced terms need a finer mesh (term.MULTIPOLE_MESH_RULE);
+            # a model saved with its spacing keeps it.
+            reciprocal["mesh_spacing"] = default_mesh_spacing(
+                reciprocal["alpha"], multipoles=True
+            )
         # Build once: every cross-method / slab / spline refusal lives in the term.
         term = build_long_range_energy(reciprocal)
         resolved = term.serialize()
@@ -276,7 +466,12 @@ class LongRangeSettings(_DefaultsOnUnpickle):
             allow_unsafe_alpha=allow_unsafe,
             charge_filter=check_charge_filter(block.get("charge_filter")),
             charge_head_map=charge_head_map,
+            dipole_net=dipole_net,
+            induced_charge=induced_charge,
+            induced_dipole=induced_dipole,
         )
+        if settings.multipoles:
+            settings.check_multipole_sum()
         if heads is not None:
             settings.validate_heads(heads)
         return settings
@@ -349,7 +544,27 @@ class LongRangeSettings(_DefaultsOnUnpickle):
             data["charge_filter"] = list(self.charge_filter)
         if self.charge_head_map:
             data["charge_head_map"] = dict(self.charge_head_map)
+        for name in ("dipole_net", "induced_charge", "induced_dipole"):
+            block = getattr(self, name)
+            if block is not None:
+                data[name] = block.to_dict()
         return data
+
+    def check_multipole_sum(self) -> None:
+        """Refuse the reciprocal settings the multipole terms cannot run on yet."""
+        method = self.reciprocal.get("method", "pme")
+        if method not in MULTIPOLE_METHODS:
+            raise ValueError(
+                f"dipoles and induced terms run on method {MULTIPOLE_METHODS}, got "
+                f"{method!r}: nvalchemiops' multipole Ewald is written for Gaussian "
+                "multipoles and refuses point ones (sigma = 0), and the explicit torch "
+                "k-sum is method: reference (docs/multipoles.md)"
+            )
+        if self.reciprocal.get("isolated_kernel") == "chunked":
+            raise ValueError(
+                "the chunked isolated kernel takes charges only; dipoles and induced "
+                "terms use the dense one (isolated_kernel: auto or dense)"
+            )
 
     def charge_head_index(self, heads: list[str]) -> list[int]:
         """Per head, the index of the head whose charge head it uses."""

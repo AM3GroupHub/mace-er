@@ -83,6 +83,13 @@ def _carry_runtime_state(source: torch.nn.Module, target: torch.nn.Module) -> No
 
 
 def _convert(model, device, which: int):
+    settings = getattr(model, "lr_settings", None)
+    if settings is not None and getattr(settings, "multipoles", False):
+        raise NotImplementedError(
+            "cuEquivariance conversion of models with dipoles or induced terms is not "
+            "written yet: 0.3.15's converter assumes a scalar-only last layer and "
+            "would drop its l > 0 weights (docs/multipoles.md). Use the e3nn model."
+        )
     run = _converters()[which]
     if device is None:
         device = next(model.parameters()).device

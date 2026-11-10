@@ -24,6 +24,10 @@ What you get:
   EMA/SWA, restarts);
 - bulk cells, **slabs** (Yeh–Berkowitz) and **molecules** in one batch,
   charged systems, several heads (levels of theory);
+- optional **latent dipoles, induced charges and induced dipoles** with a
+  learned polarizability (Kim … Cheng, arXiv:2605.05746): the system's
+  polarizability for Raman spectra and the dipole part of the Born charges
+  ([docs/multipoles.md](docs/multipoles.md));
 - an ASE calculator, evaluation and diagnostic tools;
 - optional NVIDIA cuEquivariance kernels (`--enable_cueq True`,
   `enable_cueq=True`), about 2× faster MD from a thousand atoms;
@@ -98,7 +102,8 @@ curriculum that trains the charge head from energies and forces alone is
 | [Installation](docs/installation.md) | environment, pins, smoke test |
 | [Training](docs/training.md) | the `long_range` block, CLI flags, charge heads, multi-head, fine-tuning, charge filter, neutrality penalty, what to watch |
 | [Systems](docs/systems.md) | bulk cells, slabs, molecules and charged systems |
-| [Evaluation and diagnostics](docs/evaluation.md) | the ASE calculator, `mace_lr_eval_configs`, `mace_lr_diagnose` |
+| [Evaluation and diagnostics](docs/evaluation.md) | the ASE calculator (its graph on the GPU, the stress on request), `mace_lr_eval_configs`, `mace_lr_diagnose` |
+| [Latent dipoles and induced terms](docs/multipoles.md) | the paper's `-u`, `-iq`, `-iu` terms: configuration, outputs, polarizability, Born charges, fitting ε∞, limits |
 | [Molecular dynamics](docs/md.md) | the GPU engine: integrators, relaxation, multi-GPU, Born charges and fields, checkpoints |
 | [Conventions](docs/conventions.md) | the energy split, units, the Coulomb constant, choosing α and the mesh, stress sign, numerical caveats |
 | [Troubleshooting](docs/troubleshooting.md) | errors and refusals you may meet, and why |

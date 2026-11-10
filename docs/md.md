@@ -282,4 +282,6 @@ thousand atoms the kernels halve the step. Two-layer models gain more (up to
 
 LAMMPS (see [installation.md](installation.md)); wires (`pbc` with exactly one
 periodic axis); a short-range-only export of a MACELR model (its short-range
-part learned only the screened remainder of the Coulomb interaction).
+part learned only the screened remainder of the Coulomb interaction);
+models with latent dipoles or induced terms, which the engine refuses: run
+them through `LongRangeCalculator` ([multipoles.md](multipoles.md)).

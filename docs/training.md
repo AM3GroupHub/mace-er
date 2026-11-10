@@ -100,6 +100,7 @@ charge_head_map: {mace: dft}        # optional: a head borrows another head's ch
 charge_filter: [0.0035, 0.0015]     # optional: trained charge filter
 sr_shift: mean                      # optional: mean | zero (short-range shift)
 allow_unsafe_alpha: false           # optional
+# dipole_net, induced_charge, induced_dipole: optional, see multipoles.md
 ```
 
 ### `charge_net`: the charge head
@@ -260,7 +261,9 @@ total exactly).
 
 The charge head is its own parameter group; scale its learning rate with
 `--lr_params_factors '{"charge_readouts_lr_factor": 0.1}'` (alongside MACE's
-own factors).
+own factors). The readouts of latent dipoles and induced terms form one more
+group, `multipoles_lr_factor`; 0 freezes them at their initial weights
+([multipoles.md](multipoles.md)).
 
 ## cuEquivariance
 

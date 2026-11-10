@@ -1,0 +1,220 @@
+# Latent dipoles, induced charges and induced dipoles
+
+mace-lr can add three terms to the latent charges, after Kim, King, Park,
+Savoj, Hamel, Wang and Cheng, *Polarizable atomic multipoles for learning
+long-range electrostatics*, arXiv:2605.05746 (2026). Each is optional and off
+by default; a model without them is a charge-only model, unchanged.
+
+| suffix | term | block | what it adds |
+|---|---|---|---|
+| `-u` | latent dipoles | `dipole_net` | a dipole `u_i` per atom, read from the l = 1 features |
+| `-iq` | induced charges | `induced_charge` | `Δq_i = −κ_i (Φ_i − μ_g)`, with a learned inverse hardness `κ_i ≥ 0` |
+| `-iu` | induced dipoles | `induced_dipole` | `Δu_i = α_i E_i`, with a learned polarizability `α_i`: one number per atom (isotropic) or a symmetric 3 × 3 tensor (anisotropic) |
+
+The paper's names combine them: `-uiu` is dipoles plus induced dipoles,
+`-uiqiu` all three. With a polarizability the model gives the system's
+electronic polarizability frame by frame, and from it Raman spectra; with dipoles or
+induced terms its Born charges gain a dipole part.
+
+## The model
+
+The long-range energy is the Ewald sum of the charges and the point dipoles
+together, with the same `α`, mesh, slab correction and isolated sum as the
+charge-only term. `Φ_i = ∂E_lr/∂q_i` (V) and `E_i = −∂E_lr/∂u_i` (V/Å) are
+the potential and field of the fixed `q` and `u` at each atom, smooth part
+only (the `erf(αr)/r` kernel; the rest lies inside the short-range network,
+as for the energy). The induced terms are the paper's linear response, not
+self-consistent: the induced moments feel the fixed moments only and do not
+enter the sum.
+
+```
+E_total = E_sr + E_lr(q, u) + U_iq + U_iu
+U_iq = −½ Σ_i κ_i (Φ_i − μ_g)²,   μ_g = Σ_{j∈g} κ_j Φ_j / Σ_{j∈g} κ_j
+U_iu = −½ Σ_i E_i · α_i E_i
+```
+
+`μ_g` makes the induced charges of each structure `g` sum to zero, so
+`Σ (q + Δq)` equals the total charge in every frame, and `Δq` does not
+depend on where the potential's zero is. It is the minimum of the paper's
+own energy under that constraint and needs `κ ≥ 0`, which the model ensures
+by squaring its readout. `induced_charge.neutral: false` gives the paper's
+`Δq = −κΦ` instead.
+
+Where mace-lr departs from the paper's code: the latent charges are
+projected onto the total charge (as in every mace-lr model); `Δq` is neutral
+by default; the reciprocal sum is converged (PME, or the explicit sum) rather
+than truncated at `|k| ≤ π Å⁻¹`; and the `u`, `κ` and `α` readouts are
+trained. (The paper's code, `ChengUCB/mace` at `0e868db`, leaves them out
+of the optimiser, so they keep their initial weights.
+`--lr_params_factors '{"multipoles_lr_factor": 0.0}'` freezes them here for
+a like-for-like comparison.)
+
+## Configuration
+
+Three blocks in the `long_range` block ([training.md](training.md)), shown
+with their defaults; an empty mapping `{}` switches a term on with them:
+
+```yaml
+dipole_net:     {dipole_scale: 0.1}
+induced_charge: {kappa_scale: 0.01, neutral: true, positive: true}
+induced_dipole: {alpha_scale: 0.01, anisotropic: true, alpha_irreps: 0e+1o+2e,
+                 alpha_1o_weights_positive: false, positive: false}
+```
+
+| key | meaning |
+|---|---|
+| `dipole_scale`, `kappa_scale`, `alpha_scale` | multiply the readouts, like `charge_scale`; fixed for the life of the model |
+| `neutral` | the constrained `Δq` above; `false` is the paper's `−κΦ` |
+| `positive` (κ) | `κ = κ̃²`; `neutral: true` requires it |
+| `anisotropic` | a 3 × 3 `α`; `false`: one number per atom |
+| `alpha_irreps` | the parts of an anisotropic `α`: `0e` (a scalar times the identity), `1o` (`Σ_c w_c v_c ⊗ v_c` over vector channels), `2e` (needs `max_L ≥ 2`) |
+| `alpha_1o_weights_positive` | square the weights `w_c` of the `1o` part |
+| `positive` (α) | `α → α²`, or `A Aᵀ` for a tensor; off by default, as in the paper's water runs |
+
+Dipoles and an anisotropic `α` read l > 0 features, which mace-torch 0.3.15
+drops from the last interaction layer; mace-lr then rebuilds that layer with
+the full `hidden_irreps`. The model needs `max_L ≥ 1` for dipoles and the `1o`
+part, and `max_L ≥ 2` for the `2e` part. The reciprocal `method` must be
+`pme` or `reference`. A new PME model's default mesh is finer than for
+charges, `h ≤ 1/(2.7α)` rather than `1/(2α)`: in a water model at
+α = 0.71 Å⁻¹ the charge rule leaves 2.0 meV/Å of mesh error in the forces,
+the finer one 0.4 meV/Å.
+
+An anisotropic `-uiu` model with one interaction layer, `r_max` 4.5 Å and
+α = 0.71 Å⁻¹ (the paper's σ = 1 Å), as `--config` file:
+
+```yaml
+# water-uiu.yaml
+name: water-uiu
+model: MACELR
+train_file: train.xyz
+valid_fraction: 0.05
+test_file: test.xyz
+E0s: average
+r_max: 4.5
+num_interactions: 1
+num_channels: 128
+max_L: 2
+correlation: 3
+batch_size: 4
+max_num_epochs: 1000
+ema: true
+ema_decay: 0.99
+default_dtype: float32
+lr_arguments:
+  charge_net: {type: copy_readouts, charge_scale: 0.1}
+  reciprocal: {alpha: 0.71, method: pme, mesh_dimensions: [24, 24, 24], spline_order: 6}
+  dipole_net: {dipole_scale: 0.1}
+  induced_dipole: {alpha_scale: 0.01, anisotropic: true}
+```
+
+```bash
+mace_lr_run_train --config water-uiu.yaml --device cuda --seed 1
+```
+
+The 24³ mesh suits a 12.4 Å cell (0.52 Å). Add `induced_charge: {}` for
+`-uiqiu`, or drop `induced_dipole` for `-u`.
+
+## Outputs
+
+The model's forward pass, `LongRangeCalculator` and `mace_lr_eval_configs`
+(as `MACE_<key>`) return, besides energy, forces, stress and `charges`:
+
+| key | shape | unit | |
+|---|---|---|---|
+| `dipoles` | (N, 3) | e·Å | `u` |
+| `kappa` | (N,) | e/V | `κ` |
+| `atomic_polarizability` | (N,) or (N, 3, 3) | e·Å²/V | `α_i`; times `k_e` = 14.3996 eV·Å/e² for Å³. Not MACE's `polarizability`, which is the system's tensor (below) |
+| `potential`, `field` | (N,), (N, 3) | V, V/Å | `Φ_i`, `E_i` |
+| `induced_charges`, `induced_dipoles` | (N,), (N, 3) | e, e·Å | `Δq`, `Δu` |
+| `polarization` | (3,) per frame | e·Å | `Σ (u + Δu)`, plus the charges' moment `Σ (q + Δq) r` along open axes (all of it for a molecule, the normal component for a slab); not in `eval_configs` |
+
+All of these, and `charges`, are latent quantities. The paper relates them
+to physical ones through the susceptibility of the frame's `α`:
+
+```
+χ   = Σ_i tr(α_i)/3 / (ε0 V)          ε0 = 1/(4π k_e)
+ε_e = ε∞ / (1 + χ)                    (1 for a frame with no periodic axis)
+α_sys = ε_e k_e Σ_i α_i  (Å³)         Z_phys = √ε_e Z        P_phys = √ε_e P
+```
+
+Given `eps_inf=` (the calculator) or `--eps_inf` (`mace_lr_eval_configs`), a
+model with a polarizability adds `chi`, `eps_e` and the physical system
+`polarizability` (3 × 3, Å³) per frame; its per-atom outputs stay latent, to
+be scaled by `√eps_e`. A charge-only model instead reports its `charges`
+times `√ε∞`, which is `√ε_e` at `χ = 0`. A
+multipole model without a polarizability (`-u`, `-uiq`) ignores `eps_inf`;
+scale its outputs by `√ε∞` yourself.
+
+`eps_inf` changes no energy or force. It is fitted after training, by least
+squares to DFT Born charges (next section).
+
+## Born charges
+
+```python
+from mace_lr.model.born import born_charges_multipole
+
+z = born_charges_multipole(model, atoms)  # dict of (N, 3, 3), raw (ε∞ = 1)
+z["Z"]  # Z_q + Z_dq + Z_u
+```
+
+| key | part |
+|---|---|
+| `Z_q` | the latent charges, `∂P/∂r` of `P = Σ_j q_j r_j` (the moment form): exact for a molecule and for the normal row of a slab; in a periodic cell it leaves out the moment of the total-charge projection, which falls with the number of atoms |
+| `Z_q_pair` | the same charges in the MD engine's symmetrised pair form (Eq. 28 of qNEP, Fan et al., arXiv:2601.19034), for comparison |
+| `Z_dq` | the induced charges, which depend on every atom: the Berry phase at the smallest reciprocal vector per periodic axis (Eq. 28 of the latent-multipole paper), the plain moment along open axes |
+| `Z_u` | `∂ Σ_j (u_j + Δu_j) / ∂r_i`, exact under periodic boundaries |
+| `Z_les` | the paper's code's form: the Berry phase of `q + Δq`, plus `Z_u` |
+
+By default (`sum_rule=True`) the mean of `Z_q`, `Z_dq` and `Z_u` is shifted
+so that `Σ_i Z_i = Q I` (with `Δq`'s own total on the open directions when
+`Δq` is not neutral). For a one-layer model (a receptive field of one
+`r_max`) the charge part comes from one backward pass over the edges
+(`method="auto"`); deeper models take the per-atom Jacobian, one backward
+pass per atom. Either way a periodic cell must be wider than twice the
+receptive field (use a supercell otherwise), and a charge filter must be off
+(`model.set_charge_filter(False)`).
+
+To fit `ε∞`, `scripts/dipole_water_eval.py predict --born` writes these parts
+for a set of frames with DFT Born charges (a `BEC` array), and
+`scripts/dipole_born_eps.py --valid-frames N --sum-rule` fits `√ε∞` on the
+first N frames, each frame scaled by `√(1/(1 + χ))` when the model has `α`,
+and reports the error on the rest (with `--ref-alpha` and the model's `α`
+predictions, also the `α` each `ε∞` gives). On
+water (100 DFT frames of 64 molecules, fitted on 50, scored on 50), seven
+mace-lr models reach test RMSEs of 0.018–0.021 e in the `∂P/∂r` form, at
+`ε∞` = 1.46–1.69 against experiment's 1.78.
+
+`scripts/dipole_water_md.py` runs NVT water through the calculator and records
+per step the charge part of the current `Σ_i Z_i v_i` in both forms, `Σ (u +
+Δu)`, `Σ α_i` and `χ`; `scripts/dipole_water_spectra.py` turns them into IR
+and reduced Raman spectra, as the paper's notebooks do. The current needs a
+one-layer model without induced charges.
+
+## Limits
+
+- **The GPU MD engine** refuses these models: run them through
+  `LongRangeCalculator`, which returns `α` and the dipoles per step.
+  cuEquivariance is refused too (0.3.15's converter would drop the l > 0
+  weights of the last layer), as are `method: ewald` and the chunked isolated
+  kernel.
+- **The energy is unbounded through the readouts.** Nothing caps `u`, `κ`
+  or `α` (the short-contact envelope acts on `q` only), and `α` is not
+  positive unless `positive: true`. In the water tests, MD from training
+  frames was stable (100 ps runs). From a structure with one O–O pair at
+  1.56 Å, against 2.37 Å in the training data, a relaxation pulled that pair
+  below 0.9 Å in every model tried, and three of the mace-lr models then
+  ran away. Do not trust these models at contacts the training data do not
+  cover, and check short contacts before MD ([training.md](training.md)).
+- **Slabs.** `χ` uses the cell volume, vacuum included, so `eps_e` and the
+  physical `α` of a slab depend on the vacuum and are not well defined. The
+  calculator's `mesh_follow_cell="once"` needs `slab_open_axis_length` for a
+  slab ([systems.md](systems.md)).
+- **`Z_dq`** has a finite-size error that falls with the cell size; use a
+  supercell for small cells.
+- **Tested on CPU only:** the edge path of the Born charges, the sum rule for
+  a non-neutral `Δq`, the latest changes to the calculator's stress rule,
+  and the merge with the charge-only `eps_inf`. The PME route, training, the
+  Born charges by the Jacobian and the water runs have run on a GPU.
+- **Not implemented:** quadrupoles (the paper's `-uQ` models) and the
+  paper's external field on the induced dipoles.

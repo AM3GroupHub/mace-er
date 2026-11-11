@@ -49,7 +49,9 @@ the 12.43 Å cube) is the finer mesh rule that models with dipoles need. Add
 polarizabilities, the system polarizability at the given ε∞ and the Born
 charges, split into the charge part (`∂P/∂r`) and the dipole part, with the
 acoustic sum rule. A smoke model's numbers mean nothing beyond showing that
-every output is there.
+every output is there (its polarizability can even come out negative), and it
+is not fit for MD: within a few hundred steps two atoms run onto each other
+and `dipole_water_md.py` stops. Run MD with the production model.
 
 ## 2. Production run
 

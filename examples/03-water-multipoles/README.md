@@ -56,7 +56,7 @@ and `dipole_water_md.py` stops. Run MD with the production model.
 ## 2. Production run
 
 ```bash
-./get_data.sh                                 # train/test frames, DFT Born charges and α, MD start
+./get_data.sh                                 # train/test frames, DFT Born charges and α
 mace_lr_run_train --config water-uiu.yaml --device cuda
 ```
 
@@ -79,18 +79,26 @@ python ../../scripts/dipole_born_eps.py --ref-alpha water_bulk_alpha.xyz uiu=bec
     --valid-frames 50 --sum-rule --json eps_fit.json
 ```
 
-**MD and spectra.** `scripts/dipole_water_md.py` relaxes `liquid-64.xyz`,
-scales it to the experimental density, equilibrates for 20 ps and records,
-at every step of NVT (Nosé–Hoover, Δt 0.25 fs), the charge part of the
-current `Σ_i Z_i v_i`, `Σ_i (u_i + Δu_i)` and `Σ_i α_i`.
+**MD and spectra.** `scripts/dipole_water_md.py` takes the first frame of
+`--init`, scales it to the experimental density, equilibrates for 20 ps and
+records, at every step of NVT (Nosé–Hoover, Δt 0.25 fs), the charge part of
+the current `Σ_i Z_i v_i`, `Σ_i (u_i + Δu_i)` and `Σ_i α_i`.
 `scripts/dipole_water_spectra.py` turns them into the IR spectrum and the
 isotropic and anisotropic reduced Raman spectra, as the paper's notebooks do:
 
 ```bash
-python ../../scripts/dipole_water_md.py --model water_uiu.model --init liquid-64.xyz \
-    --temperature 300 --out md300 --steps 400000      # 100 ps
+python ../../scripts/dipole_water_md.py --model water_uiu.model --init train-H2O_RPBE-D3.xyz \
+    --relax-steps 0 --temperature 300 --out md300 --steps 400000      # 100 ps
 python ../../scripts/dipole_water_spectra.py md300 --output md300/spectra.npz --plot md300/spectra.png
 ```
+
+Start from a training frame, as above. The paper's own MD start,
+`MD_simulations/water/liquid-64.xyz`, has an O–O pair at 1.56 Å, while the
+closest pair in the 604 training frames is 2.37 Å; relaxing it pulls that
+pair into a region the model never saw. There our models run away, and the
+paper's settle at an unphysical O–O distance of 0.7–0.8 Å: nothing in the
+energy keeps the dipoles and polarizabilities bounded at such contacts
+([docs/multipoles.md](../../docs/multipoles.md#limits)).
 
 The current needs a one-layer model without induced charges. The GPU MD engine
 (`mace_lr.nvalchemi`) does not run multipole models; the script goes through

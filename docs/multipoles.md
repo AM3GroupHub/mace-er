@@ -186,19 +186,50 @@ water (100 DFT frames of 64 molecules, fitted on 50, scored on 50), seven
 mace-lr models reach test RMSEs of 0.018–0.021 e in the `∂P/∂r` form, at
 `ε∞` = 1.46–1.69 against experiment's 1.78.
 
+Both forms of the charge part read only minimum-image vectors to neighbours
+inside the cutoff, so neither jumps when an atom crosses the cell boundary.
+`scripts/dipole_born_continuity.py` checks this on an MD run, against a
+control built on absolute positions that must jump. On 2 × 1 ps of 64-molecule
+water (anisotropic `-uiu`, 976 boundary crossings), the largest per-step change
+of any atom's `Z_q` or `Z_q_pair` was the same at crossing steps as elsewhere
+(at most 0.005 e), while the control jumped by up to 0.33 e.
+
 `scripts/dipole_water_md.py` runs NVT water through the calculator and records
 per step the charge part of the current `Σ_i Z_i v_i` in both forms, `Σ (u +
 Δu)`, `Σ α_i` and `χ`; `scripts/dipole_water_spectra.py` turns them into IR
 and reduced Raman spectra, as the paper's notebooks do. The current needs a
 one-layer model without induced charges.
 
+## cuEquivariance and memory
+
+These models convert to NVIDIA's cuEquivariance kernels, the last layer with
+its l > 0 channels included. The calculator, `load_model` and
+`build_evaluator` do it by default whenever the model runs on a CUDA device
+and cuEquivariance is installed (`enable_cueq=None`); `enable_cueq=True`
+requires it and `False` keeps e3nn. Under the default, a model the converter
+refuses runs in e3nn with a warning. Training stays opt-in (`--enable_cueq
+True`). Without the packages (`cuequivariance`, `cuequivariance-torch` and
+`cuequivariance-ops-torch-cu12` or `-cu13`, 0.12) the default quietly stays
+e3nn; `mace_lr.cueq.wanted(None, "cuda")` says which applies.
+
+The results are e3nn's to within float precision, not bit for bit:
+`scripts/dipole_cueq_parity.py` finds, on four trained water models, forces
+within 4.4 × 10⁻⁸ eV/Å and every Born part within 4 × 10⁻⁸ e in float64, and
+forces within 1.7 × 10⁻⁶ eV/Å in float32. On one H200 in float32, a `-u`
+NVT step through the calculator takes 34 ms at 12,288 atoms (123 ms in e3nn)
+and 89 ms at 41,472 atoms (409 ms), at a peak of 9.8 GiB (58 GiB).
+
+In e3nn the last layer's l > 0 symmetric contraction sets the peak memory.
+`LongRangeCalculator(product_chunk=N)` or `model.set_product_chunk(N)` runs
+the product blocks over `N` atoms at a time, at the same results: 8,192-atom
+chunks lower the `-u` peak at 41,472 atoms from 58 to 33 GiB. Under
+cuEquivariance they gain nothing.
+
 ## Limits
 
 - **The GPU MD engine** refuses these models: run them through
   `LongRangeCalculator`, which returns `α` and the dipoles per step.
-  cuEquivariance is refused too (0.3.15's converter would drop the l > 0
-  weights of the last layer), as are `method: ewald` and the chunked isolated
-  kernel.
+  `method: ewald` and the chunked isolated kernel are refused too.
 - **The energy is unbounded through the readouts.** Nothing caps `u`, `κ`
   or `α` (the short-contact envelope acts on `q` only), and `α` is not
   positive unless `positive: true`. In the water tests, MD from training
@@ -213,9 +244,10 @@ one-layer model without induced charges.
   slab ([systems.md](systems.md)).
 - **`Z_dq`** has a finite-size error that falls with the cell size; use a
   supercell for small cells.
-- **Tested on CPU only:** the edge path of the Born charges, the sum rule for
-  a non-neutral `Δq`, the latest changes to the calculator's stress rule,
-  and the merge with the charge-only `eps_inf`. The PME route, training, the
-  Born charges by the Jacobian and the water runs have run on a GPU.
+- **Tested on CPU only:** the latest changes to the calculator's stress
+  rule, the merge with the charge-only `eps_inf`, and this branch as merged
+  with `main`. Its multipole code, the cuEquivariance conversion and default,
+  the product chunks, the Born charges (both paths), the PME route, training
+  and the water runs have run on a GPU (H200) on the development branch.
 - **Not implemented:** quadrupoles (the paper's `-uQ` models) and the
   paper's external field on the induced dipoles.

@@ -122,7 +122,7 @@ def build_evaluator(
     long_range: dict | None = None,
     device: str = "cuda",
     default_dtype: str | None = None,
-    enable_cueq: bool = False,
+    enable_cueq: bool | None = None,
     **kwargs: Any,
 ) -> DistributedEvaluator:
     """Load a MACE / MACELR ``.model`` (or take a model) and wrap it for ``atoms``.
@@ -136,7 +136,8 @@ def build_evaluator(
     agree unless ``total_charge=`` is passed explicitly).
     ``long_range`` replaces the reciprocal-space settings for this evaluator
     only. ``enable_cueq`` runs the model with cuEquivariance kernels (exact
-    to round-off; 1.2-5.6x faster on a GB10). Types follow the model's
+    to round-off; 1.2-5.6x faster on a GB10), by default on a CUDA device
+    when they are installed (:func:`mace_lr.cueq.wanted`). Types follow the model's
     ``atomic_numbers``; masses come from the evaluator, not from the file.
     ``atoms`` with no periodic axis (a cluster) need no cell: the neighbour
     list searches its own bounding box and the long-range sum runs over every
@@ -148,11 +149,9 @@ def build_evaluator(
             str(model), device=device, dtype=default_dtype, enable_cueq=enable_cueq
         )
     else:
-        loaded = model
-        if enable_cueq:
-            from mace_lr.cueq import to_cueq
+        from mace_lr.cueq import as_requested
 
-            loaded = to_cueq(loaded)
+        loaded = as_requested(model, enable_cueq)
     engine = as_engine_model(loaded, head)
     type_map = list(engine.get_type_map())
     symbols = atoms.get_chemical_symbols()

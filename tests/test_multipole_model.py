@@ -355,12 +355,6 @@ class TestRefusals:
         with pytest.raises(NotImplementedError, match="LongRangeCalculator"):
             EngineModel(multipole_model())
 
-    def test_cueq_conversion_is_refused(self):
-        from mace_lr import cueq
-
-        with pytest.raises(NotImplementedError, match="dipoles or induced terms"):
-            cueq._convert(multipole_model(), "cpu", 0)  # noqa: SLF001
-
     @pytest.mark.parametrize(
         "change,message",
         [

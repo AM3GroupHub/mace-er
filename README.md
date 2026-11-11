@@ -29,8 +29,9 @@ What you get:
   polarizability for Raman spectra and the dipole part of the Born charges
   ([docs/multipoles.md](docs/multipoles.md));
 - an ASE calculator, evaluation and diagnostic tools;
-- optional NVIDIA cuEquivariance kernels (`--enable_cueq True`,
-  `enable_cueq=True`), about 2× faster MD from a thousand atoms;
+- NVIDIA cuEquivariance kernels, used by default on a GPU when they are
+  installed (`enable_cueq=False` turns them off; training opts in with
+  `--enable_cueq True`), about 2× faster MD from a thousand atoms;
 - **`mace_lr.nvalchemi`**, a GPU molecular-dynamics engine for bulk cells,
   slabs and clusters (NVE, Langevin, Nosé–Hoover, NPT, FIRE and L-BFGS
   relaxation of atoms and cell, Born charges and fields, multi-GPU

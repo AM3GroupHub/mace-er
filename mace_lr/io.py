@@ -18,7 +18,7 @@ import torch
 from mace import data
 from mace.tools import torch_geometric, utils
 
-from mace_lr.cueq import is_cueq, rebuild, to_cueq
+from mace_lr.cueq import as_requested, rebuild
 from mace_lr.gpu_graph import properties_of, resolve_neighbor_list
 
 __all__ = ["data_loader", "load_model", "resolve_total_charge_key"]
@@ -39,12 +39,13 @@ def load_model(
     path: str,
     device: Any = "cuda",
     dtype: str | None = None,
-    enable_cueq: bool = False,
+    enable_cueq: bool | None = None,
 ) -> torch.nn.Module:
     """A ``.model`` file on ``device``, in eval mode, gradients off.
 
     ``dtype`` (``"float32"``/``"float64"``) casts it; ``enable_cueq`` converts
-    it to cuEquivariance kernels.
+    it to cuEquivariance kernels, by default on a CUDA device when they are
+    installed (:func:`mace_lr.cueq.wanted`).
     """
     model = torch.load(str(path), map_location=device, weights_only=False).to(device)
     if dtype is not None:
@@ -52,10 +53,7 @@ def load_model(
         if saved != getattr(torch, dtype):
             logging.warning(f"{path} holds a {saved} model; converting it to {dtype}.")
         model = model.to(getattr(torch, dtype))
-    if enable_cueq:
-        model = to_cueq(model, device=device)
-    elif is_cueq(model):
-        model = rebuild(model, device=device)
+    model = as_requested(rebuild(model, device=device), enable_cueq, device)
     for parameter in model.parameters():
         parameter.requires_grad_(False)
     return model.eval()

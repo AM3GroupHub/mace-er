@@ -272,7 +272,8 @@ With cuEquivariance installed ([installation.md](installation.md)),
 foundation weights loaded) as usual, converted, and trained; the saved
 `.model` files are e3nn models — cuEquivariance models do not survive
 pickling in cuequivariance-torch 0.12 — which the calculator and the MD
-engine convert back on loading (`enable_cueq=True`). Checkpoints keep the
+engine convert back on loading (by default on a GPU, or with
+`enable_cueq=True`). Checkpoints keep the
 cuEquivariance layout: restart them with `--enable_cueq True` as well.
 Results are the same to round-off. `--only_cueq` and `--enable_oeq`
 (OpenEquivariance) are refused for MACELR: use `--enable_cueq True`, or

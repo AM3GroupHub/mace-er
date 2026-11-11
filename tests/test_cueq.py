@@ -241,7 +241,9 @@ def test_training_with_enable_cueq(tmp_path):
     )
     assert not cueq.is_cueq(model)
     atoms = ase.io.read(WATER20, index=0)
-    plain = build_evaluator(str(work / "cq.model"), atoms, memory_headroom=None)
+    plain = build_evaluator(
+        str(work / "cq.model"), atoms, memory_headroom=None, enable_cueq=False
+    )
     fast = build_evaluator(
         str(work / "cq.model"), atoms, memory_headroom=None, enable_cueq=True
     )

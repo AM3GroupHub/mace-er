@@ -60,7 +60,12 @@ from mace_lr.lr.term import (
     _SUM_SETTINGS,
     TERM_CLASSES,
 )
-from mace_lr.model.graph import forward_graph, graph_e0, short_range_block
+from mace_lr.model.graph import (
+    forward_graph,
+    graph_e0,
+    set_product_chunk,
+    short_range_block,
+)
 from mace_lr.model.hessian import lr_hessians
 from mace_lr.model.last_layer import keep_last_layer_irreps
 
@@ -314,12 +319,16 @@ class MACELR(ScaleShiftMACE):
         #: Simulation-time override: None = the model's own filter, False = off,
         #: (c_t, delta) = that filter. Refused in training (see forward).
         self._charge_filter_override: Any = None
+        #: Simulation-time: atoms per chunk of the product blocks, None = all
+        #: at once (:meth:`set_product_chunk`).
+        self._product_chunk: int | None = None
         self.register_load_state_dict_post_hook(_check_lr_buffers)
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         # A model saved by an older version lacks what was added since and
         # runs as it was saved: no charge_head_map, no charge envelope (the
-        # setting and the buffer), no simulation-time charge-filter override.
+        # setting and the buffer), no simulation-time charge-filter override,
+        # no product chunks.
         super().__setstate__(state)
         for name in (
             "lr_charge_head_index",
@@ -327,6 +336,7 @@ class MACELR(ScaleShiftMACE):
             "charge_envelope",
             "_charge_filter_override",
             "multipoles",
+            "_product_chunk",
         ):
             if not hasattr(self, name):
                 setattr(self, name, None)
@@ -497,6 +507,15 @@ class MACELR(ScaleShiftMACE):
         if charge_filter is not None and charge_filter is not False:
             charge_filter = check_charge_filter(charge_filter)
         self._charge_filter_override = charge_filter
+
+    def set_product_chunk(self, atoms: int | None) -> None:
+        """Run the product blocks over ``atoms`` atoms at a time (None: all at once).
+
+        The same results to round-off, at a lower peak memory: in a model
+        with dipoles or an anisotropic α, the temporaries of the last layer's
+        l > 0 symmetric contraction set the peak (docs/multipoles.md).
+        """
+        set_product_chunk(self, atoms)
 
     def extra_repr(self) -> str:
         text = f"alpha={self.lr_settings.alpha}, charge_head={self.lr_settings.charge_net.type}"

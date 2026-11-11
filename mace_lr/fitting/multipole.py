@@ -22,6 +22,13 @@ State-dict names follow mace-lr's ``remove_pt_head`` rule
 the energy readouts' exact layout, so MACE slices them per head; the
 head-independent blocks are ``*_blocks`` and avoid ``readouts``, ``scale``
 and ``shift``.
+
+With an enabled ``cueq_config`` every block is built with cuEquivariance's
+linear maps, the state dict keeps its keys, and the node features arrive in
+the config's layout: in ``ir_mul`` a ``1o`` segment of ``c`` channels is
+``(3, c)`` rather than e3nn's ``(c, 3)``, which only the ``1o`` part of α
+reads directly. The ``1x1o`` and ``1x0e + 1x2e`` outputs have one channel,
+so their layout is e3nn's either way.
 """
 
 from __future__ import annotations
@@ -55,11 +62,20 @@ class DyadicPolarizabilityBlock(torch.nn.Module):
     ``weights_positive``) on the outer products of its ``1o`` channels.
     """
 
-    def __init__(self, irreps_in: o3.Irreps, weights_positive: bool = False) -> None:
+    def __init__(
+        self,
+        irreps_in: o3.Irreps,
+        weights_positive: bool = False,
+        cueq_config: Any = None,
+    ) -> None:
         super().__init__()
-        self.irreps_in = o3.Irreps(irreps_in)
+        self.irreps_in = o3.Irreps(str(irreps_in))
         self.weights_positive = bool(weights_positive)
-        self.linear = Linear(irreps_in=self.irreps_in, irreps_out=self.irreps_in)
+        #: Whether the features come in cuEquivariance's ``ir_mul`` layout.
+        self.ir_mul = _is_ir_mul(cueq_config)
+        self.linear = Linear(
+            irreps_in=self.irreps_in, irreps_out=self.irreps_in, cueq_config=cueq_config
+        )
         self.scalar_slices: list[tuple[int, int]] = []
         self.vector_slices: list[tuple[int, int]] = []
         n_scalar = n_vector = offset = 0
@@ -78,12 +94,21 @@ class DyadicPolarizabilityBlock(torch.nn.Module):
             )
         self.weight_net = torch.nn.Linear(n_scalar, n_vector, bias=True)
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        super().__setstate__(state)
+        if "ir_mul" not in self.__dict__:  # saved before cuEquivariance support
+            self.ir_mul = False
+
+    def _vectors(self, y: torch.Tensor, a: int, b: int) -> torch.Tensor:
+        """``(N, c, 3)``: the ``1o`` channels of one segment."""
+        if self.ir_mul:
+            return y[:, a:b].reshape(y.shape[0], 3, -1).transpose(1, 2)
+        return y[:, a:b].reshape(y.shape[0], -1, 3)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         y = self.linear(x)
         s = torch.cat([y[:, a:b] for a, b in self.scalar_slices], dim=-1)
-        v = torch.cat(
-            [y[:, a:b].reshape(y.shape[0], -1, 3) for a, b in self.vector_slices], dim=1
-        )
+        v = torch.cat([self._vectors(y, a, b) for a, b in self.vector_slices], dim=1)
         w = self.weight_net(s)
         if self.weights_positive:
             w = w * w
@@ -93,6 +118,13 @@ class DyadicPolarizabilityBlock(torch.nn.Module):
 def _layer_irreps(readout: torch.nn.Module) -> o3.Irreps:
     linear = readout.linear if hasattr(readout, "linear") else readout.linear_1
     return o3.Irreps(str(linear.irreps_in))
+
+
+def _is_ir_mul(cueq_config: Any) -> bool:
+    """Whether an enabled cuEquivariance config lays features out ``ir_mul``."""
+    if cueq_config is None or not getattr(cueq_config, "enabled", False):
+        return False
+    return getattr(cueq_config, "layout_str", "mul_ir") == "ir_mul"
 
 
 class MultipoleReadouts(torch.nn.Module):
@@ -113,11 +145,6 @@ class MultipoleReadouts(torch.nn.Module):
         cueq_config: Any = None,
     ) -> None:
         super().__init__()
-        if cueq_config is not None and getattr(cueq_config, "enabled", False):
-            raise NotImplementedError(
-                "multipole readouts are not converted for cuEquivariance yet "
-                "(docs/multipoles.md); build the model with enable_cueq off"
-            )
         layers = [_layer_irreps(r) for r in readouts]
         self.dipole_blocks = None
         if dipoles:
@@ -125,10 +152,15 @@ class MultipoleReadouts(torch.nn.Module):
                 if o3.Irrep("1o") not in [ir for _, ir in irreps]:
                     raise ValueError(f"dipoles need 1o node features, got {irreps}")
             self.dipole_blocks = torch.nn.ModuleList(
-                [LinearReadoutBlock(irreps, o3.Irreps("1x1o")) for irreps in layers]
+                [
+                    LinearReadoutBlock(irreps, o3.Irreps("1x1o"), cueq_config)
+                    for irreps in layers
+                ]
             )
         self.kappa_readouts = (
-            torch.nn.ModuleList([copy_readout(r) for r in readouts]) if kappa else None
+            torch.nn.ModuleList([copy_readout(r, cueq_config) for r in readouts])
+            if kappa
+            else None
         )
         self.anisotropic = False
         self.alpha_readouts = None
@@ -139,7 +171,7 @@ class MultipoleReadouts(torch.nn.Module):
             parts = polarizability["alpha_irreps"] if self.anisotropic else ["0e"]
             if "0e" in parts:
                 self.alpha_readouts = torch.nn.ModuleList(
-                    [copy_readout(r) for r in readouts]
+                    [copy_readout(r, cueq_config) for r in readouts]
                 )
             if "2e" in parts:
                 for irreps in layers:
@@ -150,7 +182,7 @@ class MultipoleReadouts(torch.nn.Module):
                         )
                 self.alpha_2e_blocks = torch.nn.ModuleList(
                     [
-                        LinearReadoutBlock(irreps, o3.Irreps("1x0e+1x2e"))
+                        LinearReadoutBlock(irreps, o3.Irreps("1x0e+1x2e"), cueq_config)
                         for irreps in layers
                     ]
                 )
@@ -158,7 +190,9 @@ class MultipoleReadouts(torch.nn.Module):
                 self.alpha_1o_blocks = torch.nn.ModuleList(
                     [
                         DyadicPolarizabilityBlock(
-                            irreps, polarizability["alpha_1o_weights_positive"]
+                            irreps,
+                            polarizability["alpha_1o_weights_positive"],
+                            cueq_config,
                         )
                         for irreps in layers
                     ]

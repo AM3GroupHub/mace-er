@@ -429,9 +429,7 @@ def test_float32(kind, restore_dtype):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not cueq.available(), reason="cuEquivariance is not installed")
-# Models with dipoles or induced terms are refused by the cuEquivariance
-# conversion itself (docs/multipoles.md), on either path.
-@pytest.mark.parametrize("kind", ["short-range", "charge-only"])
+@pytest.mark.parametrize("kind", ["short-range", "charge-only", "multipole"])
 @pytest.mark.parametrize("system", ["bulk", "slab"])
 def test_cuequivariance(kind, system):
     kwargs = {"long_range": SLAB_LR} if "slab" in system else {}

@@ -12,8 +12,10 @@ Differences from :class:`mace.calculators.MACECalculator`:
 * ``long_range={...}`` swaps the runtime reciprocal settings of every MACELR
   model (``method``, mesh, ``slab_correction``, ``slab_open_axis_length`` ...);
   ``alpha`` and ``charge_scale`` are refused;
-* ``enable_cueq=True`` converts the models to cuEquivariance (exact to
-  round-off, faster);
+* ``enable_cueq``: ``None`` (default) runs the models with cuEquivariance
+  on a CUDA device when it is installed (exact to round-off, 5–11x faster
+  calls at 41k atoms, docs/multipoles.md), e3nn otherwise; ``True``
+  requires it, ``False`` keeps e3nn (:mod:`mace_lr.cueq`);
 * ``compile_mode`` is refused before anything is compiled (MACELR cannot be
   TorchScripted or ``torch.compile``d for training);
 * stress is reported only for fully periodic atoms; a 2D-periodic system needs
@@ -51,6 +53,12 @@ Differences from :class:`mace.calculators.MACECalculator`:
   host otherwise; ``"gpu"`` insists on it; ``"cpu"`` keeps MACE's path
   (matscipy and ``AtomicData.from_config``). The two agree to round-off
   (``tests/test_gpu_graph.py``);
+* ``product_chunk=`` runs every model's product blocks over that many atoms
+  at a time (``None``, the default: the model's own setting, all at once
+  unless ``set_product_chunk`` was called). Results are the same to
+  round-off; the peak memory of a model with dipoles or an anisotropic α
+  drops, because the temporaries of its last layer's l > 0 symmetric
+  contraction set it (docs/multipoles.md);
 * a plain ``ScaleShiftMACE`` (the short-range twin) is accepted and simply
   lacks the extras;
 * a model with dipoles or induced terms (docs/multipoles.md) adds ``dipoles``,
@@ -73,12 +81,13 @@ from ase.calculators.calculator import Calculator, all_changes
 from ase.stress import full_3x3_to_voigt_6_stress
 from mace.calculators import MACECalculator
 
-from mace_lr.cueq import is_cueq, rebuild, to_cueq
+from mace_lr.cueq import as_requested, rebuild
 from mace_lr.fitting.charge import screening_factor
 from mace_lr.gpu_graph import NEIGHBOR_LISTS, properties_of, resolve_neighbor_list
 from mace_lr.io import resolve_total_charge_key
 from mace_lr.lr.term import pme_mesh
 from mace_lr.model import MACELR
+from mace_lr.model.graph import set_product_chunk
 
 MESH_FOLLOW_MODES = ("once", "always", "never")
 
@@ -124,6 +133,7 @@ class LongRangeCalculator(MACECalculator):
         compile_mode=None,
         neighbor_list: str = "auto",
         stress: str = "auto",
+        product_chunk: int | None = None,
         **kwargs: Any,
     ) -> None:
         if neighbor_list not in NEIGHBOR_LISTS:
@@ -140,7 +150,11 @@ class LongRangeCalculator(MACECalculator):
             )
         if kwargs.get("enable_oeq"):
             raise ValueError("MACELR does not support OEQ conversion")
-        enable_cueq = bool(kwargs.pop("enable_cueq", False))
+        enable_cueq = kwargs.pop("enable_cueq", None)
+        if enable_cueq is not None and not isinstance(enable_cueq, bool):
+            raise TypeError(
+                f"enable_cueq must be None, True or False, got {enable_cueq!r}"
+            )
         kwargs.setdefault("model_type", "MACE")
         info_keys = kwargs.get("info_keys")
         self._total_charge_key = (info_keys or {}).get("total_charge")
@@ -161,9 +175,7 @@ class LongRangeCalculator(MACECalculator):
         # block and keeps the models on their device. A pickled cuEquivariance
         # model is rebuilt from its weights (it does not survive pickling).
         self.models = [
-            to_cueq(m, device=self.device)
-            if enable_cueq
-            else (rebuild(m, device=self.device) if is_cueq(m) else m)
+            as_requested(rebuild(m, device=self.device), enable_cueq, self.device)
             for m in self.models
         ]
         for key in (*LR_RESULT_KEYS, *MULTIPOLE_RESULT_KEYS):
@@ -209,6 +221,9 @@ class LongRangeCalculator(MACECalculator):
             )
             else screening
         )
+        if product_chunk is not None:
+            for model in self.models:
+                set_product_chunk(model, product_chunk)
         self._last_ret_tensors: dict[str, torch.Tensor] = {}
         #: "auto" or "always": when :meth:`calculate` evaluates the stress.
         self.stress_mode = stress

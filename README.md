@@ -7,6 +7,12 @@ computed with NVIDIA's `nvalchemi-toolkit-ops` (import name `nvalchemiops`).
 The short-range network and the charges are trained jointly, on energies,
 forces and stress only — no charge labels.
 
+**This branch (`uiqiu`)** adds the latent dipoles (`-u`), induced charges
+(`-iq`) and induced dipoles (`-iu`) of Kim … Cheng (arXiv:2605.05746) to the
+latent charges, for IR and Raman spectra and Born charges; see
+[Dipoles, induced charges and induced dipoles](#dipoles-induced-charges-and-induced-dipoles)
+below.
+
 It is the MACE counterpart of [deepmd-lr](https://github.com/AM3GroupHub/deepmd-lr):
 the same energy split, the same `long_range` configuration block, the same
 conventions. It is a **plugin, not a fork**: it runs on a stock
@@ -95,6 +101,67 @@ A complete small example (20 water frames, about a minute on one GPU) is in
 [examples/01-bulk](examples/01-bulk/README.md); the three-stage SR → LR → FT
 curriculum that trains the charge head from energies and forces alone is
 [examples/02-sr-lr-ft](examples/02-sr-lr-ft/README.md).
+
+## Dipoles, induced charges and induced dipoles
+
+Three optional terms ride on the latent charges, learned like them from
+energies and forces alone: a dipole `u_i` per atom read from the l = 1
+features (`-u`), induced charges `Δq_i = −κ_i (Φ_i − μ)` that respond to the
+electrostatic potential (`-iq`), and induced dipoles `Δu_i = α_i E_i` with a
+learned isotropic or anisotropic polarizability (`-iu`). A model with `α`
+gives the system's electronic polarizability frame by frame, hence Raman
+spectra; dipoles and induced terms add their parts to the Born charges, hence
+IR spectra. On the paper's water set (RPBE-D3), the test force error falls
+from 17.4 meV/Å with charges only to 10.7 with `-u` and 9.3 with an
+anisotropic `-uiu`.
+
+**1. Switch the terms on** in the `long_range` block; an empty mapping `{}`
+takes the defaults. Use `method: pme`, `max_L ≥ 1` for dipoles and
+`max_L ≥ 2` for an anisotropic `α`:
+
+```yaml
+lr_arguments:
+  charge_net: {type: copy_readouts, charge_scale: 0.1}
+  reciprocal: {alpha: 0.71, method: pme, mesh_dimensions: [24, 24, 24], spline_order: 6}
+  dipole_net: {dipole_scale: 0.1}                         # -u
+  induced_dipole: {alpha_scale: 0.01, anisotropic: true}  # -iu
+  # induced_charge: {}                                    # -iq
+```
+
+Train as above (`mace_lr_run_train --config water-uiu.yaml`). With one
+interaction layer the charge part of the Born charges and of the IR current
+takes one backward pass; deeper models take one per atom.
+
+**2. Evaluate** with the ASE calculator, which also returns `dipoles`,
+`atomic_polarizability`, `induced_charges`, `induced_dipoles` and
+`polarization`; with `eps_inf` a model with `α` adds the system
+`polarizability` (3 × 3, Å³):
+
+```python
+import ase.io
+from mace_lr.ase import LongRangeCalculator
+from mace_lr.model.born import born_charges_multipole
+
+atoms = ase.io.read("water.xyz")
+atoms.calc = LongRangeCalculator(model_paths="water-uiu.model", device="cuda", eps_inf=1.78)
+atoms.get_forces()
+alpha = atoms.calc.results["polarizability"]
+z = born_charges_multipole(atoms.calc.models[0], atoms)["Z"]  # (N, 3, 3), latent
+```
+
+On a GPU the calculator runs these models with cuEquivariance when it is
+installed (`enable_cueq=False` keeps e3nn).
+
+**3. Spectra and ε∞.** `scripts/dipole_water_md.py` runs NVT through the
+calculator and records the current and `Σ α_i` at every step;
+`scripts/dipole_water_spectra.py` turns them into IR and reduced Raman
+spectra. `scripts/dipole_water_eval.py` and `scripts/dipole_born_eps.py` fit
+ε∞ to DFT Born charges.
+
+**Limits.** The GPU MD engine (`mace_lr.nvalchemi`) refuses these models:
+run them through `LongRangeCalculator`. `method: ewald` is refused, and the
+IR current needs a one-layer model without induced charges. Details, outputs
+and units: [docs/multipoles.md](docs/multipoles.md).
 
 ## Documentation
 

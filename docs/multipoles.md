@@ -114,6 +114,9 @@ mace_lr_run_train --config water-uiu.yaml --device cuda --seed 1
 
 The 24³ mesh suits a 12.4 Å cell (0.52 Å). Add `induced_charge: {}` for
 `-uiqiu`, or drop `induced_dipole` for `-u`.
+[examples/03-water-multipoles](../examples/03-water-multipoles/README.md) runs
+this model end to end, from the paper's data to the IR and Raman spectra, with
+our results.
 
 ## Outputs
 

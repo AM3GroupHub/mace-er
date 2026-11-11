@@ -1,0 +1,33 @@
+# -uiu (latent dipoles plus induced dipoles with an anisotropic polarizability,
+# Kim ... Cheng, arXiv:2605.05746) on the 20 RPBE-D3 water frames of
+# examples/01-bulk: a smoke run that exercises training, the multipole outputs
+# and the Born charges in a few minutes; it does not give a useful model. The
+# production run is water-uiu.yaml. The keys are mace_lr_run_train's flags
+# without the leading dashes; a flag on the command line overrides the file.
+name: water_uiu_smoke
+model: MACELR
+train_file: ../01-bulk/water_20frames.xyz
+valid_fraction: 0.2
+E0s: average
+
+# One interaction layer, as the paper: the Born charges' charge part then takes
+# one backward pass over the edges. Dipoles read the 1o features and the
+# anisotropic polarizability the 1o and 2e ones, so the layer keeps l = 0, 1, 2.
+r_max: 4.5
+num_interactions: 1
+hidden_irreps: '16x0e + 16x1o + 16x2e'
+correlation: 3
+
+batch_size: 4
+max_num_epochs: 10
+lr: 0.01
+default_dtype: float64
+seed: 1
+
+lr_arguments:
+  charge_net: {type: copy_readouts, charge_scale: 0.1}
+  # alpha 0.71 / A is the paper's Gaussian width sigma = 1 A; a 24^3 mesh on the
+  # 12.43 A cube is 0.52 A, the finer mesh rule for models with dipoles
+  reciprocal: {alpha: 0.71, method: pme, mesh_dimensions: [24, 24, 24], spline_order: 6}
+  dipole_net: {dipole_scale: 0.1}
+  induced_dipole: {alpha_scale: 0.01, anisotropic: true}

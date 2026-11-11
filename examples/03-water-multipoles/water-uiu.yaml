@@ -1,0 +1,30 @@
+# The production -uiu water model: the paper's data (604 training frames of 64
+# RPBE-D3 molecules, get_data.sh) and its MACE settings (ChengUCB/extended_les_fit
+# d407ec5, MLIPs/MACE-LES/water: one layer, r_max 4.5 A, 128 channels per l up to
+# 2, batch 4, 1,000 epochs, EMA, AMSGrad, float32). 3-4 h on one H200 shared by two runs.
+name: water_uiu
+model: MACELR
+train_file: train-H2O_RPBE-D3.xyz
+valid_fraction: 0.05
+test_file: test-H2O_RPBE-D3.xyz
+energy_key: energy
+forces_key: forces
+E0s: average
+hidden_irreps: '128x0e + 128x1o + 128x2e'
+r_max: 4.5
+num_interactions: 1
+batch_size: 4
+max_num_epochs: 1000
+ema: true
+ema_decay: 0.99
+amsgrad: true
+default_dtype: float32
+seed: 1
+# The paper's code leaves the u, kappa and alpha readouts out of the optimiser;
+# uncomment to freeze them here too (the model behind the spectra below).
+# lr_params_factors: '{"multipoles_lr_factor": 0.0}'
+lr_arguments:
+  charge_net: {type: copy_readouts, charge_scale: 0.1}
+  reciprocal: {alpha: 0.71, method: pme, mesh_dimensions: [24, 24, 24], spline_order: 6}
+  dipole_net: {dipole_scale: 0.1}
+  induced_dipole: {alpha_scale: 0.01, anisotropic: true}

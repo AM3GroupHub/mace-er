@@ -100,7 +100,9 @@ Langevin(ev, atoms, 0.5 * units.fs, temperature_K=300, friction=0.01 / units.fs)
 A complete small example (20 water frames, about a minute on one GPU) is in
 [examples/01-bulk](examples/01-bulk/README.md); the three-stage SR → LR → FT
 curriculum that trains the charge head from energies and forces alone is
-[examples/02-sr-lr-ft](examples/02-sr-lr-ft/README.md).
+[examples/02-sr-lr-ft](examples/02-sr-lr-ft/README.md); dipoles, induced dipoles and
+the IR and Raman spectra of water are
+[examples/03-water-multipoles](examples/03-water-multipoles/README.md).
 
 ## Dipoles, induced charges and induced dipoles
 
@@ -156,7 +158,9 @@ installed (`enable_cueq=False` keeps e3nn).
 calculator and records the current and `Σ α_i` at every step;
 `scripts/dipole_water_spectra.py` turns them into IR and reduced Raman
 spectra. `scripts/dipole_water_eval.py` and `scripts/dipole_born_eps.py` fit
-ε∞ to DFT Born charges.
+ε∞ to DFT Born charges. [examples/03-water-multipoles](examples/03-water-multipoles/README.md)
+runs all of it on water, with a smoke run and our results: test errors by
+level, Born charges and the IR and Raman spectra against experiment.
 
 **Limits.** The GPU MD engine (`mace_lr.nvalchemi`) refuses these models:
 run them through `LongRangeCalculator`. `method: ewald` is refused, and the

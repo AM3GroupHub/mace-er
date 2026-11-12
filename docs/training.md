@@ -211,6 +211,19 @@ match the foundation's. Adding charges to a short-range foundation starts a
 fresh charge head — use `charge_scale: 0.01` so it does not disturb the
 trained energies at the first step.
 
+MACE reduces a multi-head foundation to one head (`--foundation_head`,
+default: the first head) and copies that head's readouts into every head of
+the new model. `--foundation_head all` keeps every head instead: when the
+new model declares the foundation's heads (`--heads`, same names in the same
+order), the readouts, scale and shift of each head and, from a MACELR
+foundation, the charge head are copied as they are. This is the curriculum's
+second stage for a model trained with several heads (one level of theory per
+head, one charge model through `charge_head_map`): the SR stage with two
+heads, then `train_charge_head_only` with `foundation_head: all`. Keep
+`E0s: average` per head there rather than `E0s: foundation` (MACE's
+`foundation` takes the first head's E0s for every head); the same training
+files give the same averages.
+
 ### Charge head only (a curriculum stage)
 
 `--train_charge_head_only` freezes everything except the charge head

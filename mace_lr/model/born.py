@@ -378,15 +378,16 @@ def born_charges_reference(
     total_charge_key: str = "total_charge",
     n_atoms: int | None = None,
     rows_per_backward: int = 64,
-    form: str = "pair",
+    form: str = "moment",
     neighbor_list: str = "auto",
     method: str = "jacobian",
     sum_rule: bool = True,
 ) -> np.ndarray:
     """``(N, 3, 3)`` Born tensors (``eps_inf = 1``, the model's own sign).
 
-    ``form`` is ``"pair"`` (the engine's, the default) or ``"moment"``
-    (``∂P/∂r``; module docstring). ``n_atoms`` restricts the result to the
+    ``form`` is ``"moment"`` (``∂P/∂r``, the default since 2026-11-12, as
+    ``born_charges_multipole``'s ``Z_q``) or ``"pair"`` (qNEP's Eq. 28, the
+    MD engine's; module docstring). ``n_atoms`` restricts the result to the
     first atoms (a supercell built with ``atoms.repeat`` lists the original
     cell first, so a model whose receptive field exceeds half the cell is
     evaluated on a supercell and read off its first image).

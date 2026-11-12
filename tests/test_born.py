@@ -188,6 +188,7 @@ def test_local_engine_born_matches_the_autograd_reference():
     ref = born_charges_reference(
         local,
         atoms_of(torch.as_tensor(coord), torch.as_tensor(atype), torch.as_tensor(cell)),
+        form="pair",  # the engine's form
     )
     np.testing.assert_allclose(fast, ref, atol=1e-8)
 
@@ -281,7 +282,8 @@ def test_cluster_born_matches_the_explicit_jacobian(model):
     )  # fmt: skip
     ev(coord)
     engine = np.asarray(ev.results["born_charge"])
-    np.testing.assert_allclose(engine, born_charges_reference(model, atoms), atol=1e-8)
+    reference = born_charges_reference(model, atoms, form="pair")  # the engine's form
+    np.testing.assert_allclose(engine, reference, atol=1e-8)
     np.testing.assert_allclose(engine.sum(0), np.zeros((3, 3)), atol=1e-10)
 
 
@@ -347,7 +349,7 @@ def test_engine_born_matches_the_explicit_jacobian(model):
     engine = born_of(model, coord, atype, cell, total_charge=1.0)["born_charge"]
     atoms = _atoms_of(model, coord, atype, cell)
     atoms.info["total_charge"] = 1.0
-    reference = born_charges_reference(model, atoms)
+    reference = born_charges_reference(model, atoms, form="pair")  # the engine's form
     np.testing.assert_allclose(engine, reference, atol=1e-8)
 
 

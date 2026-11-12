@@ -181,7 +181,8 @@ Training on cells of one size leaves that response free, and the miss per
 atom does not fall with the cell's size (0.0007–0.0064 e per atom in bulk
 water; 0.0090 e per atom on a one-layer test model, for a cell and for its
 2×2×2 repeat alike). On charge-only water models the shift leaves the fitted
-`ε∞` and the test error unchanged (PR #11). `born_charges_reference` applies
+`ε∞` and the test error unchanged (PR #11). `born_charges_reference` gives the
+same `∂P/∂r` by default (`form="pair"` for the engine's form) and applies
 the same shift; `sum_rule=False` gives the raw tensors. For a one-layer model (a receptive field of one
 `r_max`) the charge part comes from one backward pass over the edges
 (`method="auto"`); deeper models take the per-atom Jacobian, one backward

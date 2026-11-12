@@ -146,9 +146,11 @@ set is evaluated at that value, `--eps_inf` values are reported too, and
 of one `r_max` (one layer, or local blocks for layers 2+); for any depth,
 `mace_lr.model.born.born_charges_reference(model, atoms)` takes the explicit
 autograd Jacobian of the batched model instead, an independent check (slow,
-and the cell must be larger than twice `receptive_hops × r_max`). Both use
-the engine's symmetrized pair form; `form="moment"` gives `∂P/∂r` instead,
-exact for a molecule. The reference shifts the tensors' mean so that
+and the cell must be larger than twice `receptive_hops × r_max`). The
+engine gives qNEP's symmetrized pair form. The reference gives `∂P/∂r`, the
+moment form, exact for a molecule, by default since 2026-11-12 (as
+`born_charges_multipole`'s `Z_q`), and the engine's pair form with
+`form="pair"`. The reference shifts the tensors' mean so that
 `Σ_i Z_i = Q I` (the acoustic sum rule, which the moment form misses in a
 periodic cell; [multipoles.md](multipoles.md#born-charges)); `sum_rule=False`
 gives the raw tensors. For models with latent dipoles or induced terms,

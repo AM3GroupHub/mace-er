@@ -330,7 +330,8 @@ def test_charge_born_charges_of_a_molecule_are_the_moment_derivative(model):
 
 
 def test_charge_born_charges_in_bulk_are_local(model):
-    """In a cell the moment form keeps only the local flow: a supercell's first image agrees."""
+    """In a cell the moment form keeps only the local flow: a supercell's first
+    image agrees, with the mean shift taken over that image."""
     from mace_lr.model.born import born_charges_reference
 
     atoms = water_box(4, box=9.0, seed=0)
@@ -352,6 +353,37 @@ def test_charge_born_charges_in_bulk_are_local(model):
     assert np.abs(big - small).max() < 1e-9
     with pytest.raises(ValueError, match="form must be one of"):
         born_charges_reference(model, atoms, form="berry")
+
+
+def test_the_bulk_moment_form_misses_the_sum_rule_by_the_strain_response(model):
+    """In a cell ``Σ_i Z_q,i = Q I − (∂Q̃/∂ε)ᵀ`` (PR #11): the raw total charge's
+    response to a uniform strain, the same per atom in a 2×2×2 supercell. The
+    reference's mean shift (the default) restores ``Q I``."""
+    from mace_lr.model.born import born_charges_reference
+
+    atoms = water_box(4, box=9.0, seed=0)
+
+    def raw_total(strain):
+        strained = atoms.copy()
+        strained.set_cell(atoms.cell.array @ (np.eye(3) + strain).T, scale_atoms=True)
+        return float(outputs(model, strained)["charges_raw"].sum())
+
+    h, response = 1e-5, np.zeros((3, 3))
+    for a in range(3):
+        for b in range(3):
+            step = np.zeros((3, 3))
+            step[a, b] = h
+            response[a, b] = (raw_total(step) - raw_total(-step)) / (2 * h)
+    raw = born_charges_reference(model, atoms, form="moment", sum_rule=False)
+    miss = raw.sum(0)  # Q = 0
+    assert np.abs(miss).max() > 1e-3
+    assert np.abs(miss + response.T).max() < 1e-7
+    big = born_charges_reference(model, atoms.repeat(2), form="moment", sum_rule=False)
+    assert np.abs(big.sum(0) / len(big) - miss / len(atoms)).max() < 1e-12
+    z = born_charges_reference(model, atoms, form="moment")
+    assert np.abs(z.sum(0)).max() < 1e-10
+    shift = z - raw
+    assert np.abs(shift - shift[0]).max() < 1e-12
 
 
 @pytest.fixture(scope="module")

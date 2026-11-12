@@ -148,7 +148,10 @@ of one `r_max` (one layer, or local blocks for layers 2+); for any depth,
 autograd Jacobian of the batched model instead, an independent check (slow,
 and the cell must be larger than twice `receptive_hops × r_max`). Both use
 the engine's symmetrized pair form; `form="moment"` gives `∂P/∂r` instead,
-exact for a molecule. For models with latent dipoles or induced terms,
+exact for a molecule. The reference shifts the tensors' mean so that
+`Σ_i Z_i = Q I` (the acoustic sum rule, which the moment form misses in a
+periodic cell; [multipoles.md](multipoles.md#born-charges)); `sum_rule=False`
+gives the raw tensors. For models with latent dipoles or induced terms,
 `born_charges_multipole` returns every part of the tensor and
 `scripts/dipole_born_eps.py` fits `ε∞` ([multipoles.md](multipoles.md#born-charges)).
 

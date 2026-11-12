@@ -28,10 +28,15 @@ projection):
   charge that a move of atom ``i`` creates evenly over all ``N`` atoms.
   Along an open axis it is kept (``[·]^open``), so the form is exactly
   ``∂(Σ_j q_j r_j)/∂r_i`` for a molecule and ``∂(Σ_j q_j z_j)/∂r_i`` for the
-  normal row of a slab. Along a periodic axis that moment depends on the
-  image taken for every atom of the cell and falls as ``N^{-1/2}``; it is
-  left out (the thermodynamic limit), so the form stays local and smooth in
-  time.
+  normal row of a slab. Along a periodic axis that moment has no value of its
+  own, as it depends on the image taken for every atom of the cell; it is
+  left out, so the form stays local and smooth in time. In a cell, what is
+  left misses the acoustic sum rule by exactly the response of the raw total
+  charge to a uniform strain ``ε`` of the cell, ``Σ_i Z_i = Q I −
+  (∂Q̃/∂ε)ᵀ``: an amount per atom that does not fall with the cell's size
+  (``Q̃`` grows with it), and that training on cells of one size does not
+  constrain (PR #11). The rule is imposed afterwards, as a correction, by
+  shifting the mean (``sum_rule``); the pair form obeys it as it is.
 
 Two ways to take the charges' Jacobian (``method``):
 
@@ -376,8 +381,9 @@ def born_charges_reference(
     form: str = "pair",
     neighbor_list: str = "auto",
     method: str = "jacobian",
+    sum_rule: bool = True,
 ) -> np.ndarray:
-    """``(N, 3, 3)`` raw Born tensors (``eps_inf = 1``, the model's own sign).
+    """``(N, 3, 3)`` Born tensors (``eps_inf = 1``, the model's own sign).
 
     ``form`` is ``"pair"`` (the engine's, the default) or ``"moment"``
     (``∂P/∂r``; module docstring). ``n_atoms`` restricts the result to the
@@ -392,10 +398,16 @@ def born_charges_reference(
     batching rule, or out of memory) is retried one row at a time.
     ``neighbor_list`` says where the graph is built (module docstring).
     ``method`` (:data:`BORN_METHODS`) is ``"jacobian"`` by default, so that
-    this stays a check independent of the engine's edge assembly. No sum
-    rule is imposed: these are the raw tensors.
+    this stays a check independent of the engine's edge assembly.
+    ``sum_rule`` (default) shifts the mean so that ``Σ_i Z_i = Σ_i q_i I``, as
+    :func:`born_charges_multipole` does: a correction for the moment form in
+    a cell (module docstring), round-off for the pair form and for the moment
+    form of a molecule. With ``n_atoms`` the shift is taken over those atoms,
+    which is the whole cell's shift when they are one image of a supercell
+    built with ``atoms.repeat``. ``False`` returns the raw tensors.
     """
-    return _charge_born(
+    data = _model_data(model, atoms, head, total_charge_key, neighbor_list)
+    born = _charge_born(
         model,
         atoms,
         forms=(form,),
@@ -403,9 +415,13 @@ def born_charges_reference(
         total_charge_key=total_charge_key,
         n_atoms=n_atoms,
         rows_per_backward=rows_per_backward,
-        neighbor_list=neighbor_list,
+        data=data,
         method=method,
     )[form]
+    if not sum_rule:
+        return born
+    charges = model(data, training=False, compute_force=False)["charges"]
+    return _sum_rule(born, float(charges[: len(born)].detach().sum()))
 
 
 def _phase_polarization_jacobian(
@@ -495,7 +511,8 @@ def born_charges_multipole(
     (``induced_charge.neutral: false``) does not, and along an open direction
     the moment ``Σ Δq_j r_j`` then moves with the atoms. In a periodic cell
     the moment form leaves out the projection's moment, which breaks the rule
-    by 0.0007–0.0064 e per atom in bulk water; for a
+    by 0.0007–0.0064 e per atom in bulk water, an amount per atom that does
+    not fall with the cell's size (module docstring); for a
     molecule and the normal row of a slab the rule already holds and the
     correction is round-off. ``Z_q_pair`` obeys it exactly as it is; ``Z_les``
     is left as LES computes it.

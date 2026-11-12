@@ -371,8 +371,11 @@ def test_reference_born_chunked_subset_and_validation(model):
 
     coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)
-    full = born_charges_reference(model, atoms, rows_per_backward=1)
-    subset = born_charges_reference(model, atoms, n_atoms=5, rows_per_backward=4)
+    # raw: the mean shift of a subset is the cell's only for one image of a supercell
+    full = born_charges_reference(model, atoms, rows_per_backward=1, sum_rule=False)
+    subset = born_charges_reference(
+        model, atoms, n_atoms=5, rows_per_backward=4, sum_rule=False
+    )
     np.testing.assert_allclose(subset, full[:5], atol=1e-10)
     for invalid in (0, len(atoms) + 1):
         with pytest.raises(ValueError, match="n_atoms"):

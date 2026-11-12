@@ -116,7 +116,7 @@ Our runs with this setup, one H200 each. The test errors are on the paper's
 | level | paper | mace-lr |
 |---|---:|---:|
 | short-range MACE | 27.57 ± 0.21 | 27.75 |
-| `-les` (charges) | 17.50 ± 0.17 | 17.36 |
+| `-q` (charges; the paper's `-les`) | 17.50 ± 0.17 | 17.36 |
 | `-u` | 11.47 ± 0.06 | 10.66 |
 | `-uiq` | 11.43 ± 0.15 | 10.64 |
 | `-uiu`, isotropic α | 10.83 ± 0.12 | 9.93 |

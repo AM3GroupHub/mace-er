@@ -20,7 +20,7 @@ Per production frame (every step) it records, in ``prod_<first frame>.npz`` chun
   depends on the edges it receives). Exact for a receptive field of one
   ``r_max`` (one interaction layer), which is refused otherwise. Induced
   charges, whose flow is not local, are refused too (``-uiqiu``).
-* ``J_q_pair``: the same with the engine's pair form, ``Σ_i q_i v_i +
+* ``J_q_pair``: the same with ``main``'s pair form, ``Σ_i q_i v_i +
   ½ Σ_e r_e (g_e · (v_rcv − v_snd))``, for comparison.
 * ``P_u`` (e·Å): ``Σ_i (u_i + Δu_i)``, single-valued and smooth, so its time
   derivative is the dipole part of the current, ``Σ_i Z_u,i v_i`` (taken by

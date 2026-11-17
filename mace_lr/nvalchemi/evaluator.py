@@ -237,10 +237,19 @@ class DistributedEvaluator:
         criterion alone, which is exact rather than merely usually right.
     compute_born
         Also assemble Born effective charge tensors, available afterwards as
-        ``results["born_charge"]`` with shape ``(natoms, 3, 3)``. The global
-        total-charge projection is no obstacle: it enters only the
-        ``q_i delta`` term, which arrives already projected, while the
-        derivative half uses the raw charges and is strictly local.
+        ``results["born_charge"]`` with shape ``(natoms, 3, 3)``: the
+        ``∂P/∂r`` form of :mod:`mace_lr.model.born`, per edge
+        (:mod:`mace_lr.nvalchemi.born`; docs/multipoles.md). The global
+        total-charge projection is no obstacle: it enters the ``q_i delta``
+        term, which arrives already projected; the derivative half uses the
+        raw charges and is strictly local (the projection's moment is left
+        out along every axis, :mod:`mace_lr.model.born`).
+    born_sum_rule
+        Shift the Born tensors' mean so that ``Σ_i Z_i = Q I`` (default). The
+        local ``∂P/∂r`` form leaves the projection's moment out, along every
+        axis, and misses the rule by about 1e-3 e per atom; without the shift
+        a neutral system in a field would feel a net force. ``False`` reports the
+        raw tensors.
     compute_virial
         Also assemble the virial, exposed as :attr:`virial` (eV) and
         :attr:`stress` (eV/angstrom^3, ASE sign convention) after each call.
@@ -348,6 +357,7 @@ class DistributedEvaluator:
         head: Any = None,
         eps_inf: float = 1.0,
         memory_headroom: float | None = 0.8,
+        born_sum_rule: bool = True,
         charge_filter: Any = None,
         edge_padding: str = "compact",
         response_mode: str = "retain",
@@ -374,6 +384,8 @@ class DistributedEvaluator:
         self._set_physics(
             compute_virial, compute_born, efield, total_charge, charge_filter, eps_inf
         )
+        #: Whether the Born tensors obey ``Σ_i Z_i = Q I`` (class docstring).
+        self.born_sum_rule = bool(born_sum_rule)
         #: The model's device: the results are assembled and the forces kept here.
         self.home = next(model.parameters()).device
         self.atype = np.asarray(atype, dtype=np.int64).reshape(-1)
@@ -1061,6 +1073,7 @@ class DistributedEvaluator:
                     replicas=self._replicas,
                     compute_virial=self.compute_virial,
                     compute_born=self.compute_born,
+                    born_sum_rule=self.born_sum_rule,
                     total_charge=self.total_charge,
                     total_charge_device=self._total_charge_dev,
                     eps_inf=self.eps_inf,

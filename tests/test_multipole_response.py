@@ -53,6 +53,21 @@ def moment(out, atoms):
     return (out["dipoles"] + out["induced_dipoles"]).sum(0)
 
 
+def raw_total(out, atoms):
+    return out["charges_raw"].sum()
+
+
+def projection_moment(model, atoms, atoms_index=None):
+    """``(r_i − r̄) ⊗ ∇_i Q̃`` ``(N, 3, 3)`` (only the atoms ``atoms_index``, if
+    given): what the exact derivative of ``Σ_j q_j r_j`` adds to the local
+    form, which leaves it out along every axis (the user, 2026-11-16);
+    ``∇_i Q̃`` by central differences."""
+    grad = finite_difference(model, atoms, raw_total, atoms_index=atoms_index)
+    rows = slice(None) if atoms_index is None else list(atoms_index)
+    centred = (atoms.positions - atoms.positions.mean(0))[rows]
+    return np.einsum("ia,ib->iab", centred, grad.numpy())
+
+
 @pytest.mark.parametrize(
     "atoms",
     [water_cluster(3, seed=1), water_box(4, box=9.0, seed=0)],
@@ -304,10 +319,14 @@ def test_polarization_is_the_total_moment_and_origin_free(model):
     assert torch.allclose(out["polarization"][0], dipole_only, atol=1e-12)
 
 
-def test_charge_born_charges_of_a_molecule_are_the_moment_derivative(model):
-    """Z_q = ∂(Σ_j q_j r_j)/∂r_i and Z = ∂P/∂r for a molecule; the pair form is not."""
+def test_charge_born_charges_of_a_molecule_are_the_local_moment_derivative(model):
+    """Raw ``Z_q`` is ``∂(Σ_j q_j r_j)/∂r_i`` less the projection's moment
+    ``(r_i − r̄) ⊗ ∇_i Q̃``, both by central differences (the user's decision of
+    2026-11-16), and so is the raw ``Z`` with ``∂P/∂r``; the pair form is
+    neither."""
     atoms = water_cluster(3, seed=1)
-    z = born_charges_multipole(model, atoms)
+    z = born_charges_multipole(model, atoms, sum_rule=False)
+    dropped = projection_moment(model, atoms)
 
     def charge_moment(out, atoms):
         pos = torch.as_tensor(atoms.positions, dtype=torch.float64)
@@ -323,10 +342,47 @@ def test_charge_born_charges_of_a_molecule_are_the_moment_derivative(model):
         "i,ab->iab", outputs(model, atoms)["charges"].detach().numpy(), np.eye(3)
     )
     assert np.abs(flow).max() > 1e-3  # the charges do flow
-    assert np.abs(z["Z_q"] - numeric).max() < 1e-7
+    assert np.abs(dropped).max() > 1e-4  # and the left-out term is not zero
+    assert np.abs(z["Z_q"] - (numeric - dropped)).max() < 1e-7
     assert np.abs(z["Z_q_pair"] - numeric).max() > 1e-3
     numeric = finite_difference(model, atoms, total_moment).numpy()
-    assert np.abs(z["Z"] - numeric).max() < 1e-7
+    assert np.abs(z["Z"] - (numeric - dropped)).max() < 1e-7
+
+
+@pytest.mark.parametrize("charge", [0.0, 1.0])
+@pytest.mark.parametrize("case", ["molecule", "slab"])
+def test_the_local_form_misses_the_sum_rule_by_the_strain_response_off_bulk_too(
+    model, slab_model, case, charge
+):
+    """``Σ_i Z_q,i = Q I − (∂Q̃/∂ε)ᵀ`` for a molecule and a slab as in a cell, now
+    that open axes leave the projection's moment out too (the user,
+    2026-11-16); the mean shift restores ``Σ_i Z_q,i = Q I``."""
+    from mace_lr.model.born import born_charges_reference
+
+    use, atoms = {
+        "molecule": (model, water_cluster(3, seed=1)),
+        "slab": (slab_model, rocksalt_slab(reps=3)),
+    }[case]
+    atoms.info["total_charge"] = charge
+
+    def raw_total_of(strain):
+        moved = atoms.copy()
+        moved.positions = atoms.positions @ (np.eye(3) + strain).T
+        moved.set_cell(atoms.cell.array @ (np.eye(3) + strain).T)
+        return float(outputs(use, moved)["charges_raw"].sum())
+
+    h, response = 1e-5, np.zeros((3, 3))
+    for a in range(3):
+        for b in range(3):
+            step = np.zeros((3, 3))
+            step[a, b] = h
+            response[a, b] = (raw_total_of(step) - raw_total_of(-step)) / (2 * h)
+    raw = born_charges_reference(use, atoms, form="moment", sum_rule=False)
+    miss = raw.sum(0) - charge * np.eye(3)
+    assert np.abs(miss).max() > 1e-6
+    assert np.abs(miss + response.T).max() < 1e-7
+    z = born_charges_reference(use, atoms, form="moment")
+    assert np.abs(z.sum(0) - charge * np.eye(3)).max() < 1e-10
 
 
 def test_charge_born_charges_in_bulk_are_local(model):
@@ -415,8 +471,10 @@ def unwrap_shift(model, atoms):
 def test_slab_born_charges_and_polarization_use_the_unwrapped_normal(
     slab_model, wrapped
 ):
-    """The normal row of Z_q, Z_dq and Z_les is ∂(Σ q z)/∂r with the slab
-    unwrapped as the slab term unwraps it, and P_z carries Σ (q + Δq) z."""
+    """With the slab unwrapped as the slab term unwraps it, the normal row of
+    raw Z_dq and Z_les is ∂(Σ q z)/∂r, that of raw Z_q the same less the
+    projection's moment (z_i − z̄) ∇_i Q̃ (the user, 2026-11-16), and P_z
+    carries Σ (q + Δq) z."""
     atoms = straddling_slab() if wrapped else rocksalt_slab(reps=3)
     shift = unwrap_shift(slab_model, atoms)
     assert (np.abs(shift).max() > 1.0) == wrapped
@@ -442,6 +500,7 @@ def test_slab_born_charges_and_polarization_use_the_unwrapped_normal(
                     )
                     * z
                 ).sum(),
+                out["charges_raw"].sum(),
             ]
         )
 
@@ -449,11 +508,51 @@ def test_slab_born_charges_and_polarization_use_the_unwrapped_normal(
     numeric = finite_difference(
         slab_model, atoms, normal_moments, atoms_index=picked
     ).numpy()
-    z = born_charges_multipole(slab_model, atoms)
+    z = born_charges_multipole(slab_model, atoms, sum_rule=False)
+    z_all = atoms.positions[:, 2] + shift[:, 2]
+    dropped = (z_all[picked] - z_all.mean())[:, None] * numeric[:, 3]
     assert np.abs(numeric[:, 1]).max() > 1e-4
-    assert np.abs(z["Z_q"][picked, 2] - numeric[:, 0]).max() < 1e-7
+    assert np.abs(dropped).max() > 1e-5
+    assert np.abs(z["Z_q"][picked, 2] - (numeric[:, 0] - dropped)).max() < 1e-7
     assert np.abs(z["Z_dq"][picked, 2] - numeric[:, 1]).max() < 1e-7
     assert np.abs((z["Z_les"] - z["Z_u"])[picked, 2] - numeric[:, 2]).max() < 1e-7
+
+
+def test_an_interior_atom_s_slab_born_charge_does_not_depend_on_the_thickness(
+    slab_model,
+):
+    """The local form: an atom whose raw charges' neighbourhood (two ``r_max``)
+    is the same in a slab of 8 layers and in one of 10 has the same raw Born
+    charge, up to its projected charge's ``q I``. The projection's moment the
+    exact derivative would add, ``(z_i − z̄) ∇_i Q̃``, moves with the slab's mean
+    height (hopper job 713771); the user's decision of 2026-11-16 leaves it out."""
+    from mace_lr.model.born import born_charges_reference
+
+    # reps 3: an 8.4 A cell, above twice r_max as the Born functions require.
+    # 10 layers: 12.6 A, 42 % of the model's 30 A open axis (a slab must fill
+    # less than half; 16 layers filled 70 %, job 719690). The mean height
+    # still moves by 1.4 A from the 8-layer slab.
+    thick = rocksalt_slab(reps=3, layers=10, rattle=0.02)
+    thin = thick[np.rint((thick.positions[:, 2] - 5.0) / 1.4) < 8]
+    z = {}
+    for name, atoms in (("thin", thin), ("thick", thick)):
+        # layer 3: its neighbours (r_max 4 A, up to two layers of 1.4 A away)
+        # and theirs lie in layers 0-7 of both slabs, layer 8 being 4.2 A above
+        # layer 5. Its atoms have other indices in the two slabs (the builder
+        # stacks each column's layers, job 719696), in the same order.
+        layer = np.rint((atoms.positions[:, 2] - 5.0) / 1.4).astype(int)
+        picked = np.flatnonzero(layer == 3)
+        assert len(picked) == 36
+        born = born_charges_reference(
+            slab_model, atoms, form="moment", method="edges", sum_rule=False
+        )
+        q = outputs(slab_model, atoms)["charges"].detach().numpy()
+        flow = born - np.einsum("i,ab->iab", q, np.eye(3))
+        dropped = projection_moment(slab_model, atoms, atoms_index=picked[:4])
+        z[name] = (flow[picked], dropped)
+    assert np.abs(z["thin"][0]).max() > 1e-4
+    assert np.abs(z["thin"][0] - z["thick"][0]).max() < 1e-10
+    assert np.abs(z["thin"][1][:, 2] - z["thick"][1][:, 2]).max() > 1e-4
 
 
 @pytest.mark.parametrize("form", ["moment", "pair"])

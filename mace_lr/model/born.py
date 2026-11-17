@@ -5,8 +5,8 @@ with ``d_ij = r_j - r_i`` (minimum image along periodic axes), ``q`` the
 projected charges and ``q~`` the raw ones (before the total-charge
 projection):
 
-* ``"pair"``, the engine's (:mod:`mace_lr.nvalchemi.born`, deepmd-lr's
-  definition):
+* ``"pair"``, deepmd-lr's definition and ``main``'s engine form
+  (:func:`mace_lr.nvalchemi.born.edge_born_response`), kept for comparison:
 
   .. math::
       Z_{i,ab} = q_i \\delta_{ab} + \\tfrac12 \\sum_j d_{ij,a}
@@ -16,27 +16,34 @@ projection):
   It obeys the acoustic sum rule exactly, but it is the derivative of the
   charges' moment only when the charge flow is made of antisymmetric pair
   transfers.
-* ``"moment"``, ``∂P/∂r`` of ``P = Σ_j q_j r_j`` (docs/multipoles.md):
+* ``"moment"``, the local ``∂P/∂r`` of ``P = Σ_j q_j r_j`` (docs/multipoles.md),
+  the MD engine's form:
 
   .. math::
       Z_{i,ab} = q_i \\delta_{ab} + \\sum_j d_{ij,a}
-      \\frac{\\partial \\tilde q_j}{\\partial r_{i,b}}
-      - \\Big[\\frac1N \\sum_j d_{ij}\\Big]^{\\rm open}_a
-      \\sum_l \\frac{\\partial \\tilde q_l}{\\partial r_{i,b}}.
+      \\frac{\\partial \\tilde q_j}{\\partial r_{i,b}}.
 
-  The last term is the moment of the projection, which spreads the raw
-  charge that a move of atom ``i`` creates evenly over all ``N`` atoms.
-  Along an open axis it is kept (``[·]^open``), so the form is exactly
-  ``∂(Σ_j q_j r_j)/∂r_i`` for a molecule and ``∂(Σ_j q_j z_j)/∂r_i`` for the
-  normal row of a slab. Along a periodic axis that moment has no value of its
-  own, as it depends on the image taken for every atom of the cell; it is
-  left out, so the form stays local and smooth in time. In a cell, what is
-  left misses the acoustic sum rule by exactly the response of the raw total
-  charge to a uniform strain ``ε`` of the cell, ``Σ_i Z_i = Q I −
-  (∂Q̃/∂ε)ᵀ``: an amount per atom that does not fall with the cell's size
-  (``Q̃`` grows with it), and that training on cells of one size does not
-  constrain (PR #11). The rule is imposed afterwards, as a correction, by
-  shifting the mean (``sum_rule``); the pair form obeys it as it is.
+  The exact derivative of ``Σ_j q_j r_j`` has one more term, the moment of
+  the projection, which spreads the raw charge that a move of atom ``i``
+  creates evenly over all ``N`` atoms: ``+ (r_i − r̄) ⊗ ∇_i Q̃``, with ``Q̃``
+  the raw total charge and ``r̄`` the atoms' mean position. It is left out
+  along every axis (the user's decision of 2026-11-16).
+  Along a periodic axis it has no value of its own, as it depends on the
+  image taken for every atom of the cell. Along an open axis it has one, but
+  it grows with the system: in a water slab its normal row grows linearly
+  with the thickness (hopper job 713771), so an atom's Born charge would
+  depend on its distance from the slab's middle. Without it the form is
+  local and smooth in time, and misses the acoustic sum rule by exactly the
+  response of the raw total charge to a uniform strain ``ε``, ``Σ_i Z_i =
+  Q I − (∂Q̃/∂ε)ᵀ``, in a cell, a slab and a molecule alike: an amount per
+  atom that does not fall with the system's size (``Q̃`` grows with it), and
+  that training on cells of one size does not constrain (PR #11). The rule
+  is imposed afterwards, as a correction, by shifting the mean
+  (``sum_rule``); the pair form obeys it as it is. Along an open axis the
+  current ``Σ_i Z_i v_i`` is therefore not the time derivative of the
+  model's ``polarization`` (``Σ_j q_j r_j`` there): the two differ by
+  ``Σ_i (r_i − r̄) (∇_i Q̃ · v_i)`` and by the shift's current. Spectra are
+  taken from the current.
 
 Two ways to take the charges' Jacobian (``method``):
 
@@ -49,11 +56,10 @@ Two ways to take the charges' Jacobian (``method``):
   where an edge vector ``d_e = r_rcv − r_snd`` enters only the raw charge of
   its receiver. One backward of ``Σ q~`` through the explicit-edge forward
   (``forward_graph``) gives ``g_e = ∂q~_rcv/∂d_e``, and both forms are sums
-  over each atom's edges, as the engine assembles the pair form:
+  over each atom's edges, as the engine assembles them:
   ``Z_moment,i = q_i I − Σ_{snd=i} d_e ⊗ g_e`` and ``Z_pair,i = q_i I + ½
-  Σ_{rcv=i} d_e ⊗ g_e − ½ Σ_{snd=i} d_e ⊗ g_e`` (plus the moment form's open
-  part). ``"auto"`` (the default of :func:`born_charges_multipole`) takes it
-  whenever it applies.
+  Σ_{rcv=i} d_e ⊗ g_e − ½ Σ_{snd=i} d_e ⊗ g_e``. ``"auto"`` (the default of
+  :func:`born_charges_multipole`) takes it whenever it applies.
 
 A slab is first unwrapped along its normal, as the slab term unwraps it.
 
@@ -236,7 +242,7 @@ def _charge_born(
     dtype = next(model.parameters()).dtype
     cell_t = torch.as_tensor(cell, dtype=dtype, device=device)
     if _uses_edges(model, method):
-        return _charge_born_edges(model, data, forms, m, cell_t, pbc)
+        return _charge_born_edges(model, data, forms, m)
 
     def evaluate(rows: int) -> dict[str, np.ndarray]:
         positions = data["positions"].detach().clone().requires_grad_(True)
@@ -257,7 +263,6 @@ def _charge_born(
         born = {form: eye.clone() for form in forms}
         if not raw.requires_grad:
             return {form: z.cpu().numpy() for form, z in born.items()}
-        created = torch.zeros(m, 3, dtype=dtype, device=device)  # Σ_l ∂q~_l/∂r_i
         # Contract each Jacobian block immediately: keep neither the full
         # Jacobian nor an N x N identity, even when only m atoms are requested.
         for start in range(0, n, rows):
@@ -289,7 +294,6 @@ def _charge_born(
             flow = torch.einsum("ija,jib->iab", delta[:, start:stop], g[:, :m])
             if "moment" in born:
                 born["moment"] += flow
-                created += g[:, :m].sum(0)
             if "pair" in born:
                 born["pair"] += 0.5 * flow
                 if start < m:
@@ -297,9 +301,6 @@ def _charge_born(
                     born["pair"][start:end] += 0.5 * torch.einsum(
                         "ija,ijb->iab", delta[start:end], g[: end - start]
                     )
-        if "moment" in born:
-            spread = _open_part(delta.sum(1) / n, cell_t, pbc)
-            born["moment"] -= spread[:, :, None] * created[:, None, :]
         return {form: z.cpu().numpy() for form, z in born.items()}
 
     try:
@@ -324,8 +325,6 @@ def _charge_born_edges(
     data: dict[str, torch.Tensor],
     forms: tuple[str, ...],
     m: int,
-    cell: torch.Tensor,
-    pbc: tuple[bool, ...],
 ) -> dict[str, np.ndarray]:
     """:func:`_charge_born` for a receptive field of one ``r_max``: one backward
     of the raw charges through the explicit-edge forward (module docstring)."""
@@ -348,12 +347,6 @@ def _charge_born_edges(
         outer = vec[:, :, None] * g[:, None, :]  # d_e ⊗ ∂q~_rcv/∂d_e
         if "moment" in born:
             born["moment"].index_add_(0, snd, -outer)
-            # the projection's moment along open axes, as the Jacobian path keeps it
-            created = torch.zeros_like(pos).index_add_(0, rcv, g).index_add_(0, snd, -g)
-            offset = _slab_offset(model, pos, cell, pbc)
-            unwrapped = pos if offset is None else pos + offset
-            spread = _open_part(unwrapped.mean(0) - unwrapped, cell, pbc)
-            born["moment"] -= spread[:, :, None] * created[:, None, :]
         if "pair" in born:
             born["pair"].index_add_(0, rcv, 0.5 * outer)
             born["pair"].index_add_(0, snd, -0.5 * outer)
@@ -385,9 +378,9 @@ def born_charges_reference(
 ) -> np.ndarray:
     """``(N, 3, 3)`` Born tensors (``eps_inf = 1``, the model's own sign).
 
-    ``form`` is ``"moment"`` (``∂P/∂r``, the default since 2026-11-12, as
-    ``born_charges_multipole``'s ``Z_q``) or ``"pair"`` (qNEP's Eq. 28, the
-    MD engine's; module docstring). ``n_atoms`` restricts the result to the
+    ``form`` is ``"moment"`` (the local ``∂P/∂r``, the default since
+    2026-11-12, as ``born_charges_multipole``'s ``Z_q`` and the MD engine's)
+    or ``"pair"`` (qNEP's Eq. 28, ``main``'s engine form; module docstring). ``n_atoms`` restricts the result to the
     first atoms (a supercell built with ``atoms.repeat`` lists the original
     cell first, so a model whose receptive field exceeds half the cell is
     evaluated on a supercell and read off its first image).
@@ -402,8 +395,8 @@ def born_charges_reference(
     this stays a check independent of the engine's edge assembly.
     ``sum_rule`` (default) shifts the mean so that ``Σ_i Z_i = Σ_i q_i I``, as
     :func:`born_charges_multipole` does: a correction for the moment form in
-    a cell (module docstring), round-off for the pair form and for the moment
-    form of a molecule. With ``n_atoms`` the shift is taken over those atoms,
+    a cell, a slab and a molecule alike (module docstring), round-off for the
+    pair form. With ``n_atoms`` the shift is taken over those atoms,
     which is the whole cell's shift when they are one image of a supercell
     built with ``atoms.repeat``. ``False`` returns the raw tensors.
     """
@@ -482,9 +475,9 @@ def born_charges_multipole(
     r"""Born tensors ``(N, 3, 3)`` of a model with dipoles or induced terms (docs/multipoles.md).
 
     * ``Z_q`` -- the latent charges, ``∂P/∂r`` in the local moment form
-      (:func:`born_charges_reference` with ``form="moment"``): exact for a
-      molecule and for the normal row of a slab;
-    * ``Z_q_pair`` -- the same charges in the engine's pair form, for
+      (:func:`born_charges_reference` with ``form="moment"``), which leaves
+      the projection's moment out along every axis (module docstring);
+    * ``Z_q_pair`` -- the same charges in ``main``'s pair form, for
       comparison only;
     * ``Z_dq`` -- the induced charges, which depend on every atom through Φ:
       the Berry-phase form at the smallest reciprocal vector per periodic axis
@@ -510,13 +503,15 @@ def born_charges_multipole(
     molecule, ``n̂ n̂ᵀ`` for a slab, zero in bulk). An induced charge that is
     constrained to be neutral has ``Σ Δq = 0``; Cheng's unconstrained form
     (``induced_charge.neutral: false``) does not, and along an open direction
-    the moment ``Σ Δq_j r_j`` then moves with the atoms. In a periodic cell
-    the moment form leaves out the projection's moment, which breaks the rule
-    by 0.0007–0.0064 e per atom in bulk water, an amount per atom that does
-    not fall with the cell's size (module docstring); for a
-    molecule and the normal row of a slab the rule already holds and the
-    correction is round-off. ``Z_q_pair`` obeys it exactly as it is; ``Z_les``
-    is left as LES computes it.
+    the moment ``Σ Δq_j r_j`` then moves with the atoms. The moment form
+    leaves out the projection's moment along every axis, which breaks the
+    rule by 0.0007–0.0064 e per atom in bulk water, an amount per atom that
+    does not fall with the system's size (module docstring). ``Z_dq`` and
+    ``Z_u`` keep their exact non-local derivatives: the atom-wise ``Δq``
+    depends on every atom through Φ along every axis, and its ``Z_dq`` grows
+    with a slab or cluster as the projection's moment would.
+    ``Z_q_pair`` obeys it exactly as it is; ``Z_les`` is left as LES
+    computes it.
     """
     if getattr(getattr(model, "lr_settings", None), "multipoles", False) is False:
         raise ValueError(

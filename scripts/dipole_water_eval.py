@@ -16,7 +16,7 @@ Two steps, so that a model of Cheng's own code goes through the same scoring::
 (9 numbers: this model's Born tensor ``Z_q + Z_dq + Z_u``, raw, ``eps_inf =
 1``, with ``Z_q`` the ``∂P/∂r`` moment form), ``MACE_BEC_les`` (LES's form) and,
 for a model with α, ``MACE_latent_alphas`` (9 numbers or 1). With ``--born``
-it also writes the parts, ``MACE_BEC_q``, ``MACE_BEC_q_pair`` (the engine's
+it also writes the parts, ``MACE_BEC_q``, ``MACE_BEC_q_pair`` (``main``'s
 pair form), ``MACE_BEC_dq``, ``MACE_BEC_u`` and ``MACE_BEC_les_q`` (the
 charge part of LES's form, ``Z_les − Z_u``), and the latent moments
 ``MACE_latent_charges``, ``MACE_latent_dipoles`` (u + Δu),

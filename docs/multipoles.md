@@ -164,8 +164,8 @@ z["Z"]  # Z_q + Z_dq + Z_u
 
 | key | part |
 |---|---|
-| `Z_q` | the latent charges, `∂P/∂r` of `P = Σ_j q_j r_j` (the moment form): exact for a molecule and for the normal row of a slab; in a periodic cell it leaves out the moment of the total-charge projection, which has no value of its own there, and so misses the sum rule (below) |
-| `Z_q_pair` | the same charges in the MD engine's symmetrised pair form (Eq. 28 of qNEP, Fan et al., arXiv:2601.19034), for comparison |
+| `Z_q` | the latent charges, `∂P/∂r` of `P = Σ_j q_j r_j` in its local form (the moment form), as the MD engine reports it. It leaves out the moment of the total-charge projection along every axis, and so misses the sum rule (below). |
+| `Z_q_pair` | the same charges in `main`'s symmetrised pair form (Eq. 28 of qNEP, Fan et al., arXiv:2601.19034), for comparison |
 | `Z_dq` | the induced charges, which depend on every atom: the Berry phase at the smallest reciprocal vector per periodic axis (Eq. 28 of the latent-multipole paper), the plain moment along open axes |
 | `Z_u` | `∂ Σ_j (u_j + Δu_j) / ∂r_i`, exact under periodic boundaries |
 | `Z_les` | the paper's code's form: the Berry phase of `q + Δq`, plus `Z_u` |
@@ -173,17 +173,34 @@ z["Z"]  # Z_q + Z_dq + Z_u
 By default (`sum_rule=True`) the mean of `Z_q`, `Z_dq` and `Z_u` is shifted
 so that `Σ_i Z_i = Q I` (with `Δq`'s own total on the open directions when
 `Δq` is not neutral). The shift is a correction applied after the
-derivative, not part of it. In a periodic cell `Z_q` misses the rule by
-exactly `−(∂Q̃/∂ε)ᵀ`, the response of the raw total charge `Q̃ = Σ_j q̃_j` to
-a uniform strain `ε` of the cell: `q̃_j` depends only on relative vectors,
+derivative, not part of it.
+
+The exact derivative of `Σ_j q_j r_j` has one more term than `Z_q`. That
+term is the moment of the projection, `(r_i − r̄) ⊗ ∇_i Q̃`, with `Q̃ = Σ_j q̃_j`
+the raw total charge and `r̄` the atoms' mean position. Along a periodic
+axis it has no value of its own, because it depends on the image taken for
+every atom. Along an open axis it has a value, but the value grows with the
+system: in a water slab its normal row grows linearly with the thickness
+(hopper job 713771). An atom's Born charge would then depend on its
+distance from the slab's middle. So `Z_q` leaves the term out along every
+axis (the user's decision of 2026-11-16).
+
+Without the term, `Z_q` misses the rule by exactly `−(∂Q̃/∂ε)ᵀ`, the
+response of `Q̃` to a uniform strain `ε`. This holds for a cell, a slab and
+a molecule alike. The reason is that `q̃_j` depends only on relative vectors,
 so a strain changes `Q̃` by the same double sum that `Σ_i Z_q,i` holds.
 Training on cells of one size leaves that response free, and the miss per
-atom does not fall with the cell's size (0.0007–0.0064 e per atom in bulk
-water; 0.0090 e per atom on a one-layer test model, for a cell and for its
-2×2×2 repeat alike). On charge-only water models the shift leaves the fitted
-`ε∞` and the test error unchanged (PR #11). `born_charges_reference` gives the
-same `∂P/∂r` by default (`form="pair"` for the engine's form) and applies
-the same shift; `sum_rule=False` gives the raw tensors. For a one-layer model (a receptive field of one
+atom does not fall with the system's size. It is 0.0007–0.0064 e per atom in
+bulk water, and 0.0090 e per atom on a one-layer test model for a cell and
+for its 2×2×2 repeat alike. On charge-only water models the shift leaves the
+fitted `ε∞` and the test error unchanged (PR #11). Along an open axis the
+current `Σ_i Z_i v_i` is therefore not the time derivative of the model's
+`polarization`; spectra are taken from the current.
+
+`born_charges_reference` gives the same `∂P/∂r` by default and applies the
+same shift. `form="pair"` gives `main`'s pair form, and `sum_rule=False`
+gives the raw tensors. The MD engine assembles the same form per edge and
+applies the same shift ([md.md](md.md)). For a one-layer model (a receptive field of one
 `r_max`) the charge part comes from one backward pass over the edges
 (`method="auto"`); deeper models take the per-atom Jacobian, one backward
 pass per atom. Either way a periodic cell must be wider than twice the

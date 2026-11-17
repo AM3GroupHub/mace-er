@@ -52,7 +52,7 @@ it. Useful keywords:
 | `compute_born`, `efield`, `eps_inf` | Born charges and an external field (below) |
 | `edge_padding` | `"compact"` (default) or `"masked"`: one host read per step fewer, slightly more memory |
 | `response_mode` | `"retain"` (default) or `"recompute"`: one more forward per step, much less memory |
-| `enable_cueq` | run the model with cuEquivariance kernels ([below](#cuequivariance)) |
+| `enable_cueq` | `None` (default): cuEquivariance kernels on a CUDA device when they are installed, e3nn otherwise; `True`/`False` force it ([below](#cuequivariance)) |
 | `charge_sign` | `"auto"` (default) reports charges and Born tensors on the chemically conventional sign branch; `+1`/`-1` fix it ([below](#born-charges-and-an-external-field)) |
 | `skin`, `repartition_every`, `memory_headroom` | halo control for several partitions (defaults are measured, see below) |
 
@@ -184,10 +184,20 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 ```
 
 - `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`, from
-  one extra backward pass. This is the local, translation-invariant Born
-  tensor (the definition deepmd-lr uses), not the derivative of `Σ q r`, which
-  is undefined in a periodic cell.
+  one extra backward pass. The tensor is `∂P/∂r` per edge,
+  `Z_i = q_i I − Σ_{src(e)=i} r_e ⊗ g_e`, the local form that
+  `born_charges_reference` computes ([multipoles.md](multipoles.md#born-charges)).
+  Each edge adds to its neighbour end, and a ghost's share goes back to its
+  owner as its force does. The projection's moment is left out along every
+  axis, periodic and open. Without it the tensors miss `Σ_i Z_i = Q I` by
+  about 1e-3 e per atom. `born_sum_rule=True` (default) shifts the mean to
+  restore the rule, so a neutral system feels no net field force;
+  `born_sum_rule=False` reports the raw tensors. `main`'s engine reports
+  deepmd-lr's symmetric pair form instead, which keeps the rule exactly but
+  is not the derivative of the moment.
 - `efield` (V/Å) adds the force `F_i = Z_iᵀ E`; it implies `compute_born`.
+  A checkpoint written in a field records the Born form, so a run in a field
+  cannot resume across the change from the pair form.
   The field force is not the gradient of an energy, so `E_tot` is not
   conserved under a field: use a thermostat.
 - `eps_inf` scales the reported charges and Born tensors by `√ε∞` (and hence
@@ -251,7 +261,7 @@ another job sharing the GPU, so upper bounds):
 | 192 | 64 ms/step | 33 ms/step | 0.4 GiB |
 | 1,536 | 408 ms/step | 164 ms/step | 3.0 GiB |
 
-Levers: cuEquivariance (`enable_cueq=True`, below), float32
+Levers: cuEquivariance (on by default on a GPU when installed, below), float32
 (`default_dtype="float32"` when loading), `response_mode="recompute"`,
 `edge_padding="masked"`, more GPUs (models with a receptive field of one
 `r_max`).
@@ -259,11 +269,13 @@ Levers: cuEquivariance (`enable_cueq=True`, below), float32
 ## cuEquivariance
 
 ```python
-ev = build_evaluator("water.model", atoms, enable_cueq=True)
+ev = build_evaluator("water.model", atoms)  # enable_cueq=None: on for a GPU
 ```
 
-converts the model to NVIDIA's cuEquivariance kernels after loading (needs the
-optional packages, [installation.md](installation.md)). Results equal the
+converts the model to NVIDIA's cuEquivariance kernels after loading whenever
+it runs on a CUDA device and the optional packages are installed
+([installation.md](installation.md)); `enable_cueq=False` keeps e3nn and
+`True` refuses to run without the kernels. Results equal the
 e3nn model to round-off, with the same per-step host reads. Measured in the
 engine on a GB10 (one-layer, 64-channel MACELR, one device; GPU shared with
 another job):
@@ -274,7 +286,8 @@ another job):
 | 1,536 | 415 ms | 221 ms | 116 ms | 72 ms | 3.0 → 2.2 GiB |
 | 6,144 | 1,481 ms | 723 ms | 579 ms | 250 ms | 11.9 → 8.9 GiB |
 
-Small systems in float32 are launch-bound and gain nothing; from about a
+Small systems in float32 are launch-bound and gain nothing (at 192 atoms the
+default costs 4 ms per step; `enable_cueq=False` avoids it); from about a
 thousand atoms the kernels halve the step. Two-layer models gain more (up to
 5.6× for a model evaluation).
 
@@ -282,4 +295,6 @@ thousand atoms the kernels halve the step. Two-layer models gain more (up to
 
 LAMMPS (see [installation.md](installation.md)); wires (`pbc` with exactly one
 periodic axis); a short-range-only export of a MACELR model (its short-range
-part learned only the screened remainder of the Coulomb interaction).
+part learned only the screened remainder of the Coulomb interaction);
+models with latent dipoles or induced terms, which the engine refuses: run
+them through `LongRangeCalculator` ([multipoles.md](multipoles.md)).

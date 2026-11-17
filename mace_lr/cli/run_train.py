@@ -10,8 +10,8 @@ per-epoch metrics gain ``lr_share_inter``, ``mean_abs_q`` and ``max_abs_q``.
 
 Notes: the ``_compiled.model`` file MACE tries to write is skipped (MACELR
 refuses TorchScript, and ``run_train`` swallows the exception); ``--enable_cueq
-True`` trains with cuEquivariance and saves e3nn models (convert on
-loading with ``enable_cueq=True``); ``--enable_oeq`` and ``--only_cueq`` are refused; ``--restart_latest`` with a changed ``alpha``
+True`` trains with cuEquivariance and saves e3nn models (converted on
+loading, by default on a GPU); ``--enable_oeq`` and ``--only_cueq`` are refused; ``--restart_latest`` with a changed ``alpha``
 or ``charge_scale`` in the YAML is refused when the checkpoint is loaded.
 """
 
@@ -144,9 +144,8 @@ def write_e3nn_models(args) -> list[str]:
     """After a cuEquivariance run, rewrite the saved ``.model`` files as e3nn.
 
     cuEquivariance models do not survive pickling (cuequivariance-torch 0.12),
-    so the files are e3nn; load them with ``LongRangeCalculator(...,
-    enable_cueq=True)`` or ``build_evaluator(..., enable_cueq=True)`` to run
-    with the kernels. Covers the final and stage-two models in ``model_dir``
+    so the files are e3nn; ``LongRangeCalculator`` and ``build_evaluator``
+    convert them on loading, by default on a GPU (``enable_cueq``). Covers the final and stage-two models in ``model_dir``
     and the per-tag copies in ``checkpoints_dir``. Checkpoints (state dicts)
     stay in the cuEquivariance layout and restart with ``--enable_cueq True``.
     """

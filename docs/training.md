@@ -100,6 +100,7 @@ charge_head_map: {mace: dft}        # optional: a head borrows another head's ch
 charge_filter: [0.0035, 0.0015]     # optional: trained charge filter
 sr_shift: mean                      # optional: mean | zero (short-range shift)
 allow_unsafe_alpha: false           # optional
+# dipole_net, induced_charge, induced_dipole: optional, see multipoles.md
 ```
 
 ### `charge_net`: the charge head
@@ -273,7 +274,9 @@ total exactly).
 
 The charge head is its own parameter group; scale its learning rate with
 `--lr_params_factors '{"charge_readouts_lr_factor": 0.1}'` (alongside MACE's
-own factors).
+own factors). The readouts of latent dipoles and induced terms form one more
+group, `multipoles_lr_factor`; 0 freezes them at their initial weights
+([multipoles.md](multipoles.md)).
 
 ## cuEquivariance
 
@@ -282,7 +285,8 @@ With cuEquivariance installed ([installation.md](installation.md)),
 foundation weights loaded) as usual, converted, and trained; the saved
 `.model` files are e3nn models — cuEquivariance models do not survive
 pickling in cuequivariance-torch 0.12 — which the calculator and the MD
-engine convert back on loading (`enable_cueq=True`). Checkpoints keep the
+engine convert back on loading (by default on a GPU, or with
+`enable_cueq=True`). Checkpoints keep the
 cuEquivariance layout: restart them with `--enable_cueq True` as well.
 Results are the same to round-off. `--only_cueq` and `--enable_oeq`
 (OpenEquivariance) are refused for MACELR: use `--enable_cueq True`, or

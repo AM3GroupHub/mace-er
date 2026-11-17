@@ -106,7 +106,9 @@ def short_range_block(
             lammps_natoms=(0, 0),
             **extra,
         )
-        node_feats = product(node_feats=node_feats, sc=sc, node_attrs=node_attrs)
+        node_feats = run_product(
+            product, node_feats, sc, node_attrs, getattr(model, "_product_chunk", None)
+        )
         node_feats_list.append(node_feats)
 
     for i, readout in enumerate(model.readouts):
@@ -123,6 +125,52 @@ def short_range_block(
         "node_feats_list": node_feats_list,
         "embedding_node_energy": embedding_node_energy,
     }
+
+
+def run_product(
+    product: torch.nn.Module,
+    node_feats: torch.Tensor,
+    sc: torch.Tensor | None,
+    node_attrs: torch.Tensor,
+    chunk: int | None,
+) -> torch.Tensor:
+    """The product block, over ``chunk`` atoms at a time when ``chunk`` is set.
+
+    The block works atom by atom (symmetric contraction, linear, skip), so
+    chunking changes no result beyond round-off. It bounds the temporaries of
+    the contraction, forward and backward, by the chunk; what the backward
+    pass keeps is the same. In a multipole model's last layer those
+    temporaries set the peak memory (docs/multipoles.md).
+    """
+    n = node_feats.shape[0]
+    if chunk is None or n <= chunk:
+        return product(node_feats=node_feats, sc=sc, node_attrs=node_attrs)
+    return torch.cat(
+        [
+            product(
+                node_feats=node_feats[i : i + chunk],
+                sc=None if sc is None else sc[i : i + chunk],
+                node_attrs=node_attrs[i : i + chunk],
+            )
+            for i in range(0, n, chunk)
+        ],
+        dim=0,
+    )
+
+
+def set_product_chunk(model: torch.nn.Module, atoms: int | None) -> None:
+    """Run ``model``'s product blocks over ``atoms`` atoms at a time (None: all).
+
+    A runtime setting for MACELR and ScaleShiftMACE alike, read by
+    :func:`short_range_block`: it lowers the peak memory of a large system at
+    the same results (:func:`run_product`).
+    """
+    if atoms is not None:
+        if isinstance(atoms, bool) or not isinstance(atoms, int) or atoms < 1:
+            raise ValueError(
+                f"product_chunk must be a positive int or None, got {atoms!r}"
+            )
+    model._product_chunk = atoms
 
 
 def graph_e0(

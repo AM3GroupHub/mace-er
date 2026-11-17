@@ -12,7 +12,21 @@ It wraps MACE's own converters (``mace.cli.convert_e3nn_cueq`` /
 * the model lands on the requested device (MACE's back-conversion leaves it
   on the CPU) and the caller's default dtype is restored (the converters set
   it globally);
-* a simulation-time charge-filter override survives the round trip.
+* a simulation-time charge-filter override survives the round trip;
+* a model built where cuEquivariance was not installed records
+  ``use_reduced_cg=True`` but holds its symmetric contractions in e3nn's
+  original basis (MACE's wrapper builds the reduced basis only with
+  cuEquivariance present), and MACE's converter would project those weights
+  as reduced ones (a shape error). The conversion reads the basis from the
+  contraction's coupling matrices instead (:func:`effective_reduced_cg`),
+  which is the case of every model trained in an environment without
+  cuEquivariance, the water models included;
+* a last layer kept with its l > 0 channels (models with dipoles or an
+  anisotropic α, :mod:`mace_lr.model.last_layer`) keeps every output irrep
+  of its symmetric contraction. MACE 0.3.15's converters assume a
+  scalar-only last layer and transfer only its ``l = 0`` weights
+  (``get_kmax_pairs``); ChengUCB/mace's ``keep_last_layer_irreps`` branch
+  makes the same change.
 
 **Files are always e3nn.** A cuEquivariance model does not survive
 ``torch.save``/``torch.load`` in cuequivariance-torch 0.12 (its fused
@@ -22,18 +36,37 @@ loading; :func:`rebuild` repairs a pickled cuEquivariance model from its
 weights. The e3nn model is also the portable copy: the cuEquivariance
 kernels are NVIDIA-proprietary binaries.
 
+**On by default on a GPU.** ``enable_cueq`` of the calculator, of
+:func:`mace_lr.io.load_model` and of :func:`mace_lr.nvalchemi.setup.build_evaluator`
+defaults to ``None``: cuEquivariance for a model on a CUDA device when it is
+installed, e3nn otherwise (:func:`wanted`; its fused kernels are CUDA's).
+``True`` requires it, ``False`` keeps e3nn. With the default, a model the
+converter refuses runs in e3nn with a warning (:func:`as_requested`).
+Training stays opt-in (``--enable_cueq True``).
+
 Requires ``cuequivariance``, ``cuequivariance-torch`` and
 ``cuequivariance-ops-torch-cu13`` (or ``-cu12``) 0.12.
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import logging
 from typing import Any
 
 import torch
 
-__all__ = ["available", "is_cueq", "rebuild", "to_cueq", "to_e3nn"]
+__all__ = [
+    "as_requested",
+    "available",
+    "effective_reduced_cg",
+    "is_cueq",
+    "rebuild",
+    "to_cueq",
+    "to_e3nn",
+    "wanted",
+]
 
 
 def available() -> bool:
@@ -82,7 +115,64 @@ def _carry_runtime_state(source: torch.nn.Module, target: torch.nn.Module) -> No
         target.set_charge_filter(override)
 
 
+def effective_reduced_cg(model: torch.nn.Module) -> bool:
+    """Whether ``model``'s e3nn symmetric contractions hold cuEquivariance's
+    reduced coupling basis (module docstring); a cuEquivariance model keeps
+    its recorded setting."""
+    flag = bool(getattr(model, "use_reduced_cg", False))
+    contractions = getattr(
+        model.products[0].symmetric_contractions, "contractions", None
+    )
+    if not flag or contractions is None:
+        return flag
+    from e3nn import o3  # noqa: PLC0415
+    from mace.tools.cg import U_matrix_real  # noqa: PLC0415
+
+    first = contractions[0]
+    irrep_out = model.products[0].symmetric_contractions.irreps_out[0].ir
+    stored = getattr(first, f"U_matrix_{first.correlation}")
+    original = U_matrix_real(
+        irreps_in=first.coupling_irreps,
+        irreps_out=o3.Irreps(str(irrep_out)),
+        correlation=first.correlation,
+        use_cueq_cg=False,
+        dtype=stored.dtype,
+    )[-1].to(stored.device)
+    same = stored.shape == original.shape and torch.allclose(
+        stored, original, rtol=1e-5, atol=1e-6
+    )
+    return not same
+
+
+@contextlib.contextmanager
+def _full_last_layer(full: bool):
+    """While open, both converters transfer every output irrep of the last
+    layer's symmetric contraction when ``full`` (module docstring)."""
+    import mace.cli.convert_cueq_e3nn as back  # noqa: PLC0415
+    import mace.cli.convert_e3nn_cueq as forth  # noqa: PLC0415
+
+    if not full:
+        yield
+        return
+    originals = {module: module.get_kmax_pairs for module in (forth, back)}
+
+    def every_irrep(num_product_irreps: int, correlation: int, num_layers: int):
+        if correlation not in (2, 3):
+            raise NotImplementedError(f"Correlation {correlation} not supported")
+        return [[i, num_product_irreps] for i in range(num_layers)]
+
+    try:
+        for module in originals:
+            module.get_kmax_pairs = every_irrep
+        yield
+    finally:
+        for module, original in originals.items():
+            module.get_kmax_pairs = original
+
+
 def _convert(model, device, which: int):
+    from mace_lr.model.last_layer import has_full_last_layer  # noqa: PLC0415
+
     run = _converters()[which]
     if device is None:
         device = next(model.parameters()).device
@@ -90,7 +180,10 @@ def _convert(model, device, which: int):
     dtype = torch.get_default_dtype()
     try:
         torch.set_default_dtype(next(model.parameters()).dtype)
-        out = run(copy.deepcopy(model), device=str(device)).to(device)
+        source = copy.deepcopy(model)
+        source.use_reduced_cg = effective_reduced_cg(source)
+        with _full_last_layer(has_full_last_layer(model)):
+            out = run(source, device=str(device)).to(device)
     finally:
         torch.set_default_dtype(dtype)
     _carry_runtime_state(model, out)
@@ -109,6 +202,40 @@ def to_e3nn(model: torch.nn.Module, device: Any = None) -> torch.nn.Module:
     if not is_cueq(model):
         return model
     return _convert(model, device, 1)
+
+
+def wanted(enable_cueq: bool | None, device: Any) -> bool:
+    """Whether a model on ``device`` runs with cuEquivariance: ``enable_cueq``
+    itself when given, else (``None``, the default) on a CUDA device when
+    cuEquivariance is installed."""
+    if enable_cueq is None:
+        return torch.device(device).type == "cuda" and available()
+    return bool(enable_cueq)
+
+
+def as_requested(
+    model: torch.nn.Module, enable_cueq: bool | None, device: Any = None
+) -> torch.nn.Module:
+    """``model`` converted to cuEquivariance when :func:`wanted`, else as it is.
+
+    With the default (``None``) a conversion that fails leaves the model in
+    e3nn and logs why, so that the default never stops a run e3nn can do;
+    an explicit ``True`` raises instead.
+    """
+    if device is None:
+        device = next(model.parameters()).device
+    if not wanted(enable_cueq, device):
+        return model
+    try:
+        return to_cueq(model, device=device)
+    except Exception as exc:
+        if enable_cueq is not None:
+            raise
+        logging.warning(
+            f"cuEquivariance conversion failed ({type(exc).__name__}: {exc}); "
+            "running in e3nn. Pass enable_cueq=False to skip the attempt."
+        )
+        return model
 
 
 def rebuild(model: torch.nn.Module, device: Any = None) -> torch.nn.Module:

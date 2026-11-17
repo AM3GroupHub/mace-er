@@ -146,3 +146,86 @@ def test_the_calculator_and_the_engine_pick_the_same_mesh():
         10,
         10,
     )
+
+
+def test_the_multipole_rule(tmp_path):
+    """A model with dipoles or induced terms meshes at h <= 1/(2.7 alpha),
+    the 24^3 the water models trained on, where the charge rule leaves 2 meV/A."""
+    from mace_lr.argcheck import LongRangeSettings
+    from mace_lr.lr.term import default_mesh_spacing
+    from tests.test_multipole_model import multipole_lr, multipole_model
+
+    assert follow_cell_mesh(0.71, 12.43, multipoles=True) == 24
+    assert follow_cell_mesh(0.71, 76.0, multipoles=True) == 146
+    assert follow_cell_mesh(0.71, 76.0) == 108
+    assert default_mesh_spacing(0.71, multipoles=True) == pytest.approx(
+        1 / (2.7 * 0.71)
+    )
+    term = LongRangeEnergy(alpha=0.71, mesh_dimensions=[24, 24, 24])
+    assert term.mesh_for_cell(_cell(76.0), follow=True) == (108, 108, 108)
+    assert term.mesh_for_cell(_cell(76.0), follow=True, multipoles=True) == (146,) * 3
+
+    pme = {"alpha": 0.71, "method": "pme"}
+    spacing = {
+        name: LongRangeSettings.from_dict(
+            {"reciprocal": dict(pme), **extra}, r_max=4.5
+        ).reciprocal["mesh_spacing"]
+        for name, extra in (
+            ("charges", {}),
+            ("dipoles", {"dipole_net": {}}),
+            ("alpha", {"induced_dipole": {}}),
+            ("fixed", {"dipole_net": {}, "reciprocal": {**pme, "mesh_spacing": 0.6}}),
+        )
+    }
+    assert spacing["charges"] == pytest.approx(1 / (2 * 0.71))
+    assert spacing["dipoles"] == spacing["alpha"] == pytest.approx(1 / (2.7 * 0.71))
+    assert spacing["fixed"] == 0.6
+
+    lr = multipole_lr(method="pme")
+    lr["reciprocal"]["alpha"] = 0.71
+    model = multipole_model(lr, num_interactions=1).double()
+    calc = LongRangeCalculator(models=[model], device="cpu", default_dtype="float64")
+    atoms = water_box(4, 76.0, 0)
+    calc._freeze_mesh(atoms)  # noqa: SLF001 -- the "once" sizing, without a PME call
+    assert tuple(model.long_range_energy.mesh_dimensions) == (146, 146, 146)
+
+
+def test_once_sizes_a_slab_from_its_open_axis_length():
+    """A bulk-trained model (24^3) on a slab: "once" meshes the periodic rows and
+    slab_open_axis_length at the rule, and refuses a slab without that length,
+    whose open row would be MACE's neighbour-list padding."""
+    from tests.test_multipole_model import multipole_lr, multipole_model
+
+    lr = multipole_lr(method="pme")
+    lr["reciprocal"]["alpha"] = 0.71
+    atoms = water_box(4, 30.0, 0)
+    atoms.set_pbc((True, True, False))
+    slab = {"slab_correction": True, "slab_open_axis_length": 76.0}
+    for model, expected in (
+        (multipole_model(lr, num_interactions=1).double(), (58, 58, 146)),
+        (make_model(lr_arguments=LR), (36, 36, 92)),  # alpha 0.6, charges: 2 alpha L
+    ):
+        calc = LongRangeCalculator(
+            models=[model], device="cpu", default_dtype="float64", long_range=slab
+        )
+        calc._freeze_mesh(atoms)  # noqa: SLF001 -- the "once" sizing, without a PME call
+        term = model.long_range_energy
+        assert tuple(term.mesh_dimensions) == expected
+        assert not term.mesh_follow_cell
+    bare = LongRangeCalculator(
+        models=[multipole_model(lr, num_interactions=1).double()],
+        device="cpu",
+        default_dtype="float64",
+        long_range={"slab_correction": True},
+    )
+    with pytest.raises(ValueError, match="slab_open_axis_length"):
+        bare._freeze_mesh(atoms)  # noqa: SLF001
+    never = LongRangeCalculator(
+        models=[multipole_model(lr, num_interactions=1).double()],
+        device="cpu",
+        default_dtype="float64",
+        long_range={"slab_correction": True},
+        mesh_follow_cell="never",
+    )
+    never._freeze_mesh(atoms)  # noqa: SLF001
+    assert tuple(never.models[0].long_range_energy.mesh_dimensions) == (24, 24, 24)

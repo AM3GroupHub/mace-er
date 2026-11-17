@@ -22,23 +22,28 @@ long-range term and fails on a GPU shared with another job.
 | the model | `test_charge_head`, `test_charge_envelope`, `test_joint_model`, `test_pbc_dispatch`, `test_one_layer`, `test_locality`, `test_graph_forward`, `test_hessian` |
 | registration with MACE | `test_plugin_registration`, `test_state_dict_keys`, `test_finetune_charge_head`, `test_charge_head_map` |
 | training features | `test_charge_filter`, `test_neutrality_loss`, `test_mesh_follow`, `test_training_smoke` |
-| tools | `test_ase_calculator`, `test_cli_tools`, `test_md_conservation` |
+| tools | `test_ase_calculator`, `test_gpu_graph` (the GPU graph against MACE's: calculator, `data_loader`, Born charges, `eval_configs`), `test_stress_on_demand`, `test_cli_tools`, `test_md_conservation` |
 | the MD engine | `test_nlist`, `test_nvalchemi`, `test_born`, `test_md`, `test_optimize`, `test_thermo`, `test_sync` |
 | cuEquivariance | `test_cueq` (skipped without the packages) |
+| latent dipoles and induced terms | `test_multipole_sums` (the torch sums against `oracles/multipoles`), `test_multipole_pme` (the PME route, GPU only), `test_induced`, `test_multipole_model`, `test_multipole_response` (Born charges, `ε_e`, the calculator and CLI outputs) |
 
 ## Package layout
 
 ```
 mace_lr/
   model/      MACELR, the shared short-range block, the graph-level forward,
-              local_block.py (the strictly local block), locality.py (receptive_hops)
-  fitting/    the charge head, projection, charge filter
+              local_block.py (the strictly local block), locality.py (receptive_hops),
+              last_layer.py (the last layer with l > 0 kept), born.py (Born charges)
+  fitting/    the charge head, projection, charge filter; multipole.py (the u, κ, α readouts)
   lr/         the long-range term: term.py (training, per-graph dispatch),
               system.py (MD, one system, no host reads), isolated.py (the
-              chunked isolated sum), reference/ (pure torch)
+              chunked isolated sum), induced.py (Δq, Δu, χ, ε_e),
+              multipole_pme.py (charges and dipoles on the PME mesh, with Φ
+              and E), reference/ (pure torch, multipole_torch.py among them)
   cli/        mace_lr_run_train, _eval_configs, _diagnose
   nvalchemi/  the GPU MD engine (neighbour list, partitioning, evaluator, integrators)
   ase.py      LongRangeCalculator
+  gpu_graph.py the calculator's MACE batch built on the GPU (the engine's neighbour list)
   io.py       load_model, data_loader (shared by the tools and the engine)
   cueq.py     cuEquivariance conversion
   register.py how MACELR is hooked into mace-torch 0.3.15

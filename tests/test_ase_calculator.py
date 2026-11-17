@@ -22,10 +22,13 @@ from tests.model_utils import (
 
 
 def _calc(device, **kwargs):
+    """A calculator and the model it runs: on a GPU with cuEquivariance
+    installed that is its converted copy (the default), not ``model``."""
     model = kwargs.pop("model", None) or make_model(lr_arguments=PME_LR, device=device)
-    return LongRangeCalculator(
+    calc = LongRangeCalculator(
         models=[model], device=device, default_dtype="float64", **kwargs
-    ), model
+    )
+    return calc, calc.models[0]
 
 
 def test_matches_the_model_forward(device):

@@ -57,7 +57,7 @@ from mace_lr.fitting.charge import (
     filter_charges,
     project_to_total_charge,
 )
-from mace_lr.nvalchemi.born import edge_born_response, screening_factor
+from mace_lr.nvalchemi.born import edge_moment_response, screening_factor
 from mace_lr.nvalchemi.model_api import EngineModel, as_engine_model
 from mace_lr.nvalchemi.nlist import GpuNeighborList
 from mace_lr.nvalchemi.partition import Partition, partition_system, whole_system
@@ -343,6 +343,7 @@ def evaluate_partitioned(
     response_mode: str = "retain",
     report_terms: bool = False,
     total_charge_device: torch.Tensor | None = None,
+    born_sum_rule: bool = True,
 ) -> dict[str, Any]:
     """Run ``model`` over spatial partitions and assemble the global result.
 
@@ -359,6 +360,11 @@ def evaluate_partitioned(
     (``model.long_range_energy_for(cell, pbc)``), required for a long-range
     model. ``charge`` and ``born_charge`` are reported times
     ``sqrt(eps_inf)``; energies and forces use the model's own charges.
+    ``born_charge`` is the local ``∂P/∂r`` form (:mod:`mace_lr.nvalchemi.born`),
+    as :func:`mace_lr.model.born.born_charges_reference` takes it, and, with
+    ``born_sum_rule`` (default), its mean shifted so that ``Σ_i Z_i = Q I``
+    (the form leaves the projection's moment out along every axis, which
+    breaks the rule by about 1e-3 e per atom; docs/multipoles.md).
     """
     model, charge_filter, long_range = _validated(
         model, charge_filter, compute_born, long_range_energy, edge_padding,
@@ -402,7 +408,7 @@ def evaluate_partitioned(
         )
     )
     if compute_born:
-        born = _born(run, launched, result["charge"])
+        born = _born(run, launched, result["charge"], born_sum_rule)
         result["born_charge"] = born * screening_factor(eps_inf)
     terms = _backward(run, launched, result["dE_dq"], report_terms)
     return _assembled(result, run, terms, eps_inf)
@@ -555,10 +561,16 @@ def _gather(run: _Run, launched: list[_Launched]) -> None:
             run.raw_charge.index_copy_(0, owned, item.raw.detach().to(home, dtype))
 
 
-def _born(run: _Run, launched: list[_Launched], charge: torch.Tensor) -> torch.Tensor:
-    """The Born tensors, unscreened: ``q delta`` plus one VJP of every
-    partition's raw charges (:func:`~mace_lr.nvalchemi.born.edge_born_response`),
-    taken before the backward frees the graphs."""
+def _born(
+    run: _Run,
+    launched: list[_Launched],
+    charge: torch.Tensor,
+    sum_rule: bool,
+) -> torch.Tensor:
+    """The ``∂P/∂r`` Born tensors, unscreened: ``q delta`` plus one VJP of every
+    partition's raw charges (:func:`~mace_lr.nvalchemi.born.edge_moment_response`),
+    taken before the backward frees the graphs, with ghost shares returned to
+    their owners; then, with ``sum_rule``, the mean shift to ``Σ Z = Q I``."""
     born = torch.zeros((run.n_atoms, 3, 3), dtype=run.dtype, device=run.home)
     for item in launched:
         part = item.part
@@ -569,7 +581,7 @@ def _born(run: _Run, launched: list[_Launched], charge: torch.Tensor) -> torch.T
             (g,) = torch.autograd.grad(
                 item.raw.sum(), graph.edge_vec, retain_graph=True
             )
-            node = edge_born_response(
+            node = edge_moment_response(
                 g.to(torch.float64),
                 graph.edge_vec.detach().to(torch.float64),
                 graph.edge_index,
@@ -582,7 +594,10 @@ def _born(run: _Run, launched: list[_Launched], charge: torch.Tensor) -> torch.T
         else:
             born.index_add_(0, part.views(run.home, run.dtype)["ids"], node)
     eye = torch.eye(3, dtype=run.dtype, device=run.home)
-    return born + charge.reshape(-1, 1, 1) * eye
+    born = born + charge.reshape(-1, 1, 1) * eye
+    if sum_rule:
+        born = born - (born.sum(0) - charge.sum() * eye) / run.n_atoms
+    return born
 
 
 def _backward(

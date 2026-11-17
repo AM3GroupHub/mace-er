@@ -9,16 +9,26 @@ import ase.io
 import torch
 from mace.tools import torch_tools
 
+from mace_lr.gpu_graph import NEIGHBOR_LISTS
 from mace_lr.io import data_loader, load_model
 
 
 def add_device_options(parser: argparse.ArgumentParser, batch_size: int) -> None:
-    """How the model runs: ``--device``, ``--default_dtype`` and ``--batch_size``."""
+    """How the model runs: ``--device``, ``--default_dtype``, ``--batch_size``
+    and ``--neighbor_list``."""
     parser.add_argument("--device", type=str, choices=["cpu", "cuda"], default="cpu")
     parser.add_argument(
         "--default_dtype", type=str, choices=["float32", "float64"], default="float64"
     )
     parser.add_argument("--batch_size", type=int, default=batch_size)
+    parser.add_argument(
+        "--neighbor_list",
+        type=str,
+        choices=list(NEIGHBOR_LISTS),
+        default="auto",
+        help="where the graphs are built: auto (the GPU with --device cuda), gpu, "
+        "or cpu (MACE's matscipy path); the two agree to round-off",
+    )
 
 
 def add_loader_options(
@@ -53,6 +63,8 @@ def read_frames(
         head=args.head,
         total_charge_key=args.total_charge_key,
         batch_size=args.batch_size,
+        device=args.device,
+        neighbor_list=getattr(args, "neighbor_list", "auto"),
         **keys,
     )
     return atoms_list, loader

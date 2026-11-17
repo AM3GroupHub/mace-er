@@ -50,6 +50,9 @@ from mace_lr.fitting.charge import (
     filter_charges,
     projection_shift,
 )
+from mace_lr.fitting.multipole import MultipoleReadouts
+from mace_lr.lr.induced import induced_charges, induced_dipoles
+from mace_lr.lr.reference.ewald_torch import open_axis_normal
 from mace_lr.lr.system import system_long_range_energy
 from mace_lr.lr.term import (
     _BATCH_SETTINGS,
@@ -57,8 +60,21 @@ from mace_lr.lr.term import (
     _SUM_SETTINGS,
     TERM_CLASSES,
 )
-from mace_lr.model.graph import forward_graph, graph_e0, short_range_block
+from mace_lr.model.graph import (
+    forward_graph,
+    graph_e0,
+    set_product_chunk,
+    short_range_block,
+)
 from mace_lr.model.hessian import lr_hessians
+from mace_lr.model.last_layer import keep_last_layer_irreps
+
+#: The multipole prefactor buffers and the settings each one must match.
+_MULTIPOLE_BUFFERS = (
+    ("lr_u_prefactor", "dipole_net", "dipole_scale"),
+    ("lr_kappa_prefactor", "induced_charge", "kappa_scale"),
+    ("lr_alpha_prefactor", "induced_dipole", "alpha_scale"),
+)
 
 #: Runtime-swappable reciprocal settings (the term holds no parameters):
 #: every setting but ``alpha``.
@@ -124,6 +140,17 @@ def _check_lr_buffers(module: torch.nn.Module, incompatible_keys: Any) -> None:
             f"{module.lr_settings.charge_net.charge_scale}; the charge head's weights are only "
             "meaningful with the scale they were trained at."
         )
+    for buffer_name, block_name, key in _MULTIPOLE_BUFFERS:
+        block = getattr(module.lr_settings, block_name, None)
+        buffer = getattr(module, buffer_name, None)
+        if block is not None and buffer is not None:
+            if _buffer_mismatch(buffer, getattr(block, key)):
+                raise ValueError(
+                    f"the loaded state dict carries {buffer_name}="
+                    f"{float(buffer.item())} but this model was built with "
+                    f"{block_name}.{key}={getattr(block, key)}; the readout's weights "
+                    "are only meaningful with the scale they were trained at."
+                )
     envelope = module.lr_charge_envelope
     trained_envelope = module.lr_settings.charge_net.envelope
     if envelope is not None and trained_envelope is not None:
@@ -194,6 +221,10 @@ class MACELR(ScaleShiftMACE):
         settings = LongRangeSettings.from_dict(
             lr_arguments or {}, r_max=float(self.r_max.item())
         )
+        if settings.needs_vector_features:
+            # Before anything copies the energy readouts: the last layer's
+            # readout is rebuilt for the full irreps (docs/multipoles.md).
+            keep_last_layer_irreps(self, kwargs)
         settings.validate_heads(
             list(self.heads),
             energy_mlp_width=energy_mlp_width(self.readouts, len(self.heads)),
@@ -233,6 +264,25 @@ class MACELR(ScaleShiftMACE):
                 cueq_config,
             )
         self.long_range_energy = settings.build_term()
+        #: Latent dipoles, inverse hardness and polarizability (docs/multipoles.md),
+        #: None unless configured. Named so that MACE's ``remove_pt_head``
+        #: slices only its per-head ``*_readouts`` (the class docstring).
+        self.multipoles: MultipoleReadouts | None = None
+        if settings.multipoles:
+            alpha = settings.induced_dipole
+            self.multipoles = MultipoleReadouts(
+                self.readouts,
+                dipoles=settings.dipole_net is not None,
+                kappa=settings.induced_charge is not None,
+                polarizability=None if alpha is None else alpha.readout_spec(),
+                cueq_config=cueq_config,
+            )
+            for buffer_name, block_name, key in _MULTIPOLE_BUFFERS:
+                block = getattr(settings, block_name)
+                if block is not None:
+                    self.register_buffer(
+                        buffer_name, torch.tensor(getattr(block, key), dtype=dtype)
+                    )
         #: Short-contact envelope on the charges (``charge_net.envelope``, on
         #: by default): buffers only when configured (``lr_charge_envelope``
         #: is None otherwise), so a model with an envelope and one without
@@ -269,18 +319,24 @@ class MACELR(ScaleShiftMACE):
         #: Simulation-time override: None = the model's own filter, False = off,
         #: (c_t, delta) = that filter. Refused in training (see forward).
         self._charge_filter_override: Any = None
+        #: Simulation-time: atoms per chunk of the product blocks, None = all
+        #: at once (:meth:`set_product_chunk`).
+        self._product_chunk: int | None = None
         self.register_load_state_dict_post_hook(_check_lr_buffers)
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         # A model saved by an older version lacks what was added since and
         # runs as it was saved: no charge_head_map, no charge envelope (the
-        # setting and the buffer), no simulation-time charge-filter override.
+        # setting and the buffer), no simulation-time charge-filter override,
+        # no product chunks.
         super().__setstate__(state)
         for name in (
             "lr_charge_head_index",
             "lr_charge_envelope",
             "charge_envelope",
             "_charge_filter_override",
+            "multipoles",
+            "_product_chunk",
         ):
             if not hasattr(self, name):
                 setattr(self, name, None)
@@ -452,6 +508,15 @@ class MACELR(ScaleShiftMACE):
             charge_filter = check_charge_filter(charge_filter)
         self._charge_filter_override = charge_filter
 
+    def set_product_chunk(self, atoms: int | None) -> None:
+        """Run the product blocks over ``atoms`` atoms at a time (None: all at once).
+
+        The same results to round-off, at a lower peak memory: in a model
+        with dipoles or an anisotropic α, the temporaries of the last layer's
+        l > 0 symmetric contraction set the peak (docs/multipoles.md).
+        """
+        set_product_chunk(self, atoms)
+
     def extra_repr(self) -> str:
         text = f"alpha={self.lr_settings.alpha}, charge_head={self.lr_settings.charge_net.type}"
         envelope = self.lr_charge_envelope
@@ -568,6 +633,146 @@ class MACELR(ScaleShiftMACE):
             num_graphs=num_graphs,
         )
 
+    def multipole_moments(
+        self,
+        node_feats_list: list[torch.Tensor],
+        node_heads: torch.Tensor,
+        num_atoms_arange: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        """``dipoles`` (N, 3) e·A, ``kappa`` (N,) e/V and ``atomic_polarizability``
+        (N,) or (N, 3, 3) e·A²/V, as configured: the readouts times their
+        prefactors, then the positivity maps."""
+        settings = self.lr_settings
+        raw = self.multipoles(
+            node_feats_list, _charge_heads(self, node_heads), num_atoms_arange
+        )
+        out: dict[str, torch.Tensor] = {}
+        if "dipoles" in raw:
+            out["dipoles"] = raw["dipoles"] * self.lr_u_prefactor
+        if "kappa" in raw:
+            kappa = raw["kappa"] * self.lr_kappa_prefactor
+            out["kappa"] = kappa * kappa if settings.induced_charge.positive else kappa
+        if "polarizability" in raw:
+            alpha = raw["polarizability"] * self.lr_alpha_prefactor
+            if settings.induced_dipole.positive:
+                alpha = (
+                    alpha * alpha
+                    if alpha.ndim == 1
+                    else alpha @ alpha.transpose(-1, -2)
+                )
+            out["atomic_polarizability"] = alpha
+        return out
+
+    def _long_range_multipoles(
+        self,
+        data: dict[str, torch.Tensor],
+        charges: torch.Tensor,
+        moments: dict[str, torch.Tensor],
+        cell: torch.Tensor,
+        displacement: torch.Tensor | None,
+        num_graphs: int,
+    ) -> dict[str, torch.Tensor]:
+        """The long-range energy of ``q`` and ``u`` plus the induced energies,
+        per atom, on the strained positions and cell, with Φ, E, Δq and Δu."""
+        pos_lr = data["positions"]
+        pbc = data.get("pbc")
+        if pbc is None:
+            pbc = torch.ones((num_graphs, 3), dtype=torch.bool, device=pos_lr.device)
+        head_index = (
+            data["head"]
+            if "head" in data
+            else torch.zeros(num_graphs, dtype=torch.long, device=pos_lr.device)
+        )
+        cell_lr = displaced_cell(cell, displacement)
+        terms = self.long_range_energy.multipoles(
+            pos_lr,
+            charges,
+            moments.get("dipoles"),
+            cell_lr,
+            data["batch"],
+            pbc.reshape(num_graphs, 3),
+            graph_mask=self.lr_head_enabled[head_index.to(torch.long)],
+            num_graphs=num_graphs,
+        )
+        out = {
+            "node_energy": terms.energy,
+            "potential": terms.potential,
+            "field": terms.field,
+        }
+        if "kappa" in moments:
+            dq, u_iq = induced_charges(
+                terms.potential,
+                moments["kappa"],
+                data["batch"],
+                num_graphs,
+                neutral=self.lr_settings.induced_charge.neutral,
+            )
+            out["induced_charges"] = dq
+            out["node_energy"] = out["node_energy"] + u_iq
+        if "atomic_polarizability" in moments:
+            du, u_iu = induced_dipoles(terms.field, moments["atomic_polarizability"])
+            out["induced_dipoles"] = du
+            out["node_energy"] = out["node_energy"] + u_iu
+        out["polarization"] = self._polarization(
+            data,
+            pos_lr,
+            cell_lr,
+            charges,
+            moments,
+            out,
+            pbc.reshape(num_graphs, 3),
+            num_graphs,
+        )
+        return out
+
+    def _polarization(
+        self,
+        data: dict[str, torch.Tensor],
+        positions: torch.Tensor,
+        cell: torch.Tensor,
+        charges: torch.Tensor,
+        moments: dict[str, torch.Tensor],
+        out: dict[str, torch.Tensor],
+        pbc: torch.Tensor,
+        num_graphs: int,
+    ) -> torch.Tensor:
+        """``(G, 3)`` e·A, Eq. 26: ``Σ (u + Δu)`` for every graph, plus the
+        charges' moment ``Σ (q + Δq) r`` along every open axis: all of it for
+        a graph without a periodic axis, and ``n̂ Σ (q + Δq) (r·n̂)`` for a
+        slab, with the slab unwrapped along its normal ``n̂`` as the slab term
+        unwraps it. Along a periodic axis the charge part is the Berry phase
+        of :func:`born_charges_multipole`, not reported here."""
+        batch = data["batch"]
+        moment = torch.zeros_like(positions)
+        for value in (moments.get("dipoles"), out.get("induced_dipoles")):
+            if value is not None:
+                moment = moment + value
+        total_q = charges
+        if out.get("induced_charges") is not None:
+            total_q = total_q + out["induced_charges"]
+        isolated = ~pbc.any(dim=1)
+        charge_part = (total_q * isolated[batch].to(total_q.dtype))[:, None] * positions
+        slab = pbc.sum(dim=1) == 2
+        if bool(slab.any()):
+            unwrapped, cell_s = self.long_range_energy.unwrap_slabs(
+                positions, cell, pbc, batch
+            )
+            zero = torch.zeros_like(cell_s[0, 0])
+            normals = torch.stack(
+                [
+                    open_axis_normal(cell_s[g], int((~pbc[g]).to(torch.long).argmax()))
+                    if bool(slab[g])
+                    else zero
+                    for g in range(num_graphs)
+                ]
+            )
+            n_atom = normals[batch]
+            z = (unwrapped * n_atom).sum(-1)
+            charge_part = charge_part + (total_q * z)[:, None] * n_atom
+        return torch.zeros(
+            num_graphs, 3, dtype=positions.dtype, device=positions.device
+        ).index_add(0, batch, moment + charge_part)
+
     def forward(
         self,
         data: dict[str, torch.Tensor],
@@ -639,9 +844,20 @@ class MACELR(ScaleShiftMACE):
             num_graphs,
             training,
         )
-        node_lr_energy = self._long_range(
-            data, charges, cell, displacement, num_graphs
-        ).to(inter_e.dtype)
+        multipole_out: dict[str, torch.Tensor] = {}
+        if self.multipoles is None:
+            node_lr_energy = self._long_range(
+                data, charges, cell, displacement, num_graphs
+            ).to(inter_e.dtype)
+        else:
+            moments = self.multipole_moments(
+                node_feats_list, node_heads, num_atoms_arange
+            )
+            multipole_out = self._long_range_multipoles(
+                data, charges, moments, cell, displacement, num_graphs
+            )
+            node_lr_energy = multipole_out.pop("node_energy").to(inter_e.dtype)
+            multipole_out.update(moments)
         lr_energy = scatter_sum(
             node_lr_energy, data["batch"], dim=0, dim_size=num_graphs
         )
@@ -675,6 +891,7 @@ class MACELR(ScaleShiftMACE):
             hessian = hessian_sr + hessian_lr
 
         return {
+            **multipole_out,
             "energy": total_energy,
             "node_energy": node_energy,
             "interaction_energy": inter_e,

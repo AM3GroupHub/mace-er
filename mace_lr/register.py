@@ -242,12 +242,15 @@ def _build_model(args, model_config, model_config_foundation, heads):
 def get_params_options(
     args: argparse.Namespace, model: torch.nn.Module
 ) -> dict[str, Any]:
-    """``get_params_options`` plus a ``charge_readouts`` group, appended LAST.
+    """``get_params_options`` plus a ``charge_readouts`` group, appended LAST,
+    and for a model with dipoles or induced terms a ``multipoles`` group after it.
 
     Optimizer state dicts are restored positionally on ``--restart_latest``,
-    so the new group must come after MACE's own. The charge head must land in
-    exactly one group and no parameter in two -- MACE's function has no
-    catch-all and an unlisted submodule would silently never be optimised.
+    so the new groups must come after MACE's own. The charge head and the
+    multipole readouts must land in exactly one group and no parameter in two
+    -- MACE's function has no catch-all and an unlisted submodule would
+    silently never be optimised (ChengUCB/mace at ``0e868db`` lists only
+    ``les_readouts``, so its u, κ and α readouts keep their initial weights).
     Parameters stock MACE itself leaves out (a fine-tuned model's
     ``bessel_weights``) are logged, not refused.
     """
@@ -282,6 +285,25 @@ def get_params_options(
         return options
 
     options["params"].append(group)
+    multipoles = getattr(model, "multipoles", None)
+    multipole_params = [] if multipoles is None else list(multipoles.parameters())
+    if multipole_params:
+        factor = factors.get("multipoles_lr_factor", 1.0)
+        # A learning rate of 0 alone does not freeze them: SWALR anneals every
+        # group to swa_lr. Without gradients no optimizer, scheduler or weight
+        # decay moves them; the group stays for --restart_latest. Set either
+        # way, so that a model saved frozen trains its readouts again when the
+        # factor is no longer 0.
+        for p in multipole_params:
+            p.requires_grad_(factor != 0.0)
+        options["params"].append(
+            {
+                "name": "multipoles",
+                "params": multipole_params,
+                "weight_decay": 0.0,
+                "lr": factor * args.lr,
+            }
+        )
     seen: dict[int, int] = {}
     for group in options["params"]:
         group["params"] = list(group["params"])
@@ -290,7 +312,8 @@ def get_params_options(
     names = {id(p): n for n, p in model.named_parameters()}
     missing = set(names) - set(seen)
     duplicated = [k for k, v in seen.items() if v > 1]
-    if duplicated or (missing & {id(p) for p in head_params}):
+    required = {id(p) for p in head_params} | {id(p) for p in multipole_params}
+    if duplicated or (missing & required):
         raise RuntimeError(
             "optimizer parameter groups do not cover the model exactly once: missing "
             f"{sorted(names[i] for i in missing)}, duplicated {sorted(names[i] for i in duplicated)}"

@@ -317,7 +317,8 @@ class TestSerialisation:
         del model.long_range_energy.mesh_follow_cell
         del model.lr_charge_head_index, model._charge_filter_override
         torch.save(model, tmp_path / "old.model")
-        old = load_model(tmp_path / "old.model", device=device)
+        # e3nn as saved: the state dict below goes into a model built from the config
+        old = load_model(tmp_path / "old.model", device=device, enable_cueq=False)
         assert old.long_range_energy.mesh_follow_cell is False
         assert old.lr_settings.charge_head_map == {}
         assert old.lr_settings.charge_filter is None

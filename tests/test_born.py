@@ -288,6 +288,11 @@ def test_cluster_born_matches_the_explicit_jacobian(model, n):
 
     atoms = as_cluster(atoms_of(*frame(n_mol=12, box=12.0, seed=3)), centre=True)
     coord, atype, cell = arrays_of(atoms)
+    if n > 1:
+        # The partitioner splits the atoms in the cell's coordinates, so it
+        # needs an invertible cell. With no periodic axis, a box around the
+        # cluster changes nothing else.
+        cell = np.eye(3) * 40.0
     pbc = (False, False, False)
     engine = to_numpy(
         evaluate_partitioned(

@@ -1,4 +1,5 @@
-r"""Charge-plus-dipole PME with the potential and field at the atoms, in e^2/A.
+r"""Charge, dipole and quadrupole PME with the potential, field and field
+gradient at the atoms, in e^2/A.
 
 The mesh pipeline of nvalchemiops 0.5.0's ``multipole_pme_reciprocal_space``
 (spread → ``rfftn`` → convolve → ``irfftn`` → spread-transpose gather), with
@@ -17,6 +18,16 @@ two changes:
   ``2π inv(cell) m`` only when ``inv(cell)`` is symmetric; triclinic cells
   get a wrong mesh (−6.7e-3 eV in the Appendix A cell). :func:`pme_k_squared`
   is plain torch, differentiable in the cell.
+
+**Quadrupoles** run the same ops at multipole order
+l = 2. The spread adds ``½ Q:∇∇B`` per stencil point
+(``pme_multipole_kernels.py:4072-4232``), the paper's ``−½ k·Q·k`` in
+``S(k)``, so the paper's traceless ``Q`` goes in unchanged (``Q_f = M Q Mᵀ``
+in ``fractionalize``). The gather's third array ``g_Q`` (with the spread's
+½) gives ``∂E/∂Q = 2 Mᵀ g_Q M`` and the field gradient
+``∇E_i = −4 Mᵀ g_Q,i M``. The self term ``(2α⁵/(5√π)) ‖Q‖²`` is subtracted
+here; a traceless ``Q`` adds nothing to the background. Without quadrupoles
+the calls are exactly the l = 1 ones.
 
 The cell enters through ``multipole_pme_fractionalize`` (fractional positions
 and dipoles, identity cell in the spread), the route the library itself takes
@@ -49,7 +60,12 @@ import math
 
 import torch
 
-from mace_lr.lr.reference.multipole_torch import MultipoleTerms
+from mace_lr.lr.reference.multipole_torch import (
+    MultipoleTerms,
+    quadrupole_self_coefficient,
+    traceless,
+)
+from mace_lr.lr.term import MIN_QUADRUPOLE_SPLINE_ORDER
 
 try:
     from nvalchemiops.torch.interactions.electrostatics.pme_multipole import (
@@ -117,13 +133,20 @@ def multipole_pme(
     spline_order: int,
     num_graphs: int | None = None,
     background: bool = True,
+    quadrupoles: torch.Tensor | None = None,
 ) -> MultipoleTerms:
-    r"""``recip - self - background`` of charges and dipoles by PME, with Φ and E.
+    r"""``recip - self - background`` of charges, dipoles and quadrupoles by PME,
+    with Φ, E and (with quadrupoles) ∇E.
 
     Parameters
     ----------
     positions, charges, dipoles
         ``(N, 3)`` A, ``(N,)`` e, ``(N, 3)`` e·A (Cartesian).
+    quadrupoles
+        ``(N, 3, 3)`` e·A², the paper's traceless second moment (projected
+        onto its symmetric traceless part here), or None. With None the
+        mesh runs at multipole order l = 1 exactly as before quadrupoles
+        existed; with a tensor at l = 2, which needs ``spline_order >= 5``.
     cell
         ``(B, 3, 3)``, rows are lattice vectors; one mesh for all graphs.
     batch_idx
@@ -131,7 +154,8 @@ def multipole_pme(
 
     Returns
     -------
-    :class:`MultipoleTerms` in e^2/A, e/A and e/A^2: the same quantities as
+    :class:`MultipoleTerms` in e^2/A, e/A, e/A^2 and e/A^3: the same
+    quantities as
     :func:`~mace_lr.lr.reference.multipole_torch.multipole_reciprocal`, up to
     the mesh error.
     """
@@ -145,12 +169,23 @@ def multipole_pme(
     batch_long = batch_idx.to(torch.long)
 
     cell_inv_t = torch.linalg.inv(cell).transpose(-1, -2).contiguous()  # M
-    no_quadrupoles = torch.zeros((positions.shape[0], 3, 3), dtype=dtype, device=device)
+    if quadrupoles is None:
+        lmax = 1
+        quad_in = torch.zeros((positions.shape[0], 3, 3), dtype=dtype, device=device)
+    else:
+        if spline_order < MIN_QUADRUPOLE_SPLINE_ORDER:
+            raise ValueError(
+                f"quadrupoles need spline_order >= {MIN_QUADRUPOLE_SPLINE_ORDER} "
+                f"(their forces use the third B-spline derivative), got {spline_order}"
+            )
+        lmax = 2
+        quadrupoles = traceless(quadrupoles)
+        quad_in = quadrupoles.contiguous()
     p_frac, d_frac, q_frac = torch.ops.nvalchemiops.multipole_pme_fractionalize(
         positions.contiguous(),
         cell_inv_t,
         dipoles.contiguous(),
-        no_quadrupoles,
+        quad_in,
         batch_idx,
     )
     identity = (
@@ -170,7 +205,7 @@ def multipole_pme(
         ny,
         nz,
         spline_order,
-        1,
+        lmax,
     )
     rho_k = torch.fft.rfftn(rho, dim=(1, 2, 3), norm="backward").contiguous()
     volume = torch.linalg.det(cell).abs()
@@ -186,8 +221,8 @@ def multipole_pme(
     phi_grid = torch.fft.irfftn(
         convolved, s=(nx, ny, nz), dim=(1, 2, 3), norm="forward"
     ).to(dtype)
-    g_q, g_d, _ = torch.ops.nvalchemiops.multipole_pme_gather_via_spread_t_batch(
-        phi_grid, p_frac, batch_idx, identity, nx, ny, nz, spline_order, 1
+    g_q, g_d, g_quad = torch.ops.nvalchemiops.multipole_pme_gather_via_spread_t_batch(
+        phi_grid, p_frac, batch_idx, identity, nx, ny, nz, spline_order, lmax
     )
     potential = 2.0 * g_q
     field = -2.0 * torch.einsum("nab,na->nb", cell_inv_t[batch_long], g_d)
@@ -200,4 +235,14 @@ def multipole_pme(
         )
         potential = potential - math.pi * (total / (alpha**2 * volume))[batch_long]
     energy = 0.5 * (charges * potential - (dipoles * field).sum(-1))
-    return MultipoleTerms(energy, potential, field)
+    if quadrupoles is None:
+        return MultipoleTerms(energy, potential, field)
+    # dE/dQ_f = 2 g_Q (g_Q carries the spread's 1/2), Q_f = M Q M^T, and
+    # grad E = -2 dE/dQ = -4 M^T g_Q M; then the self term, as in the torch sum
+    m_atom = cell_inv_t[batch_long]
+    gradient = -4.0 * torch.einsum("nac,nab,nbd->ncd", m_atom, g_quad, m_atom)
+    gradient = (
+        traceless(gradient) + (4.0 * quadrupole_self_coefficient(alpha)) * quadrupoles
+    )
+    energy = energy - 0.25 * (quadrupoles * gradient).sum((-1, -2))
+    return MultipoleTerms(energy, potential, field, gradient)

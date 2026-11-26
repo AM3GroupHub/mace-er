@@ -91,6 +91,8 @@ __all__ = [
     "BORN_METHODS",
     "born_charges_multipole",
     "born_charges_reference",
+    "phase_jacobian",
+    "phase_scalars",
 ]
 
 #: The forms of the charge part (module docstring).
@@ -443,28 +445,57 @@ def _phase_polarization_jacobian(
     ``q_i δ_ab``. ``offset`` (constant, ``(N, 3)``) is added to the positions
     first: the unwrapping of a slab (:func:`_slab_offset`).
     """
+    grads = []
+    for re, im, theta in phase_scalars(charges, positions, cell, pbc, offset):
+        (g_re,) = torch.autograd.grad(re, positions, retain_graph=True)
+        g_im = None
+        if im is not None:
+            (g_im,) = torch.autograd.grad(im, positions, retain_graph=True)
+        grads.append((g_re, g_im, theta))
+    return phase_jacobian(grads, cell)
+
+
+def phase_scalars(
+    charges: torch.Tensor,
+    positions: torch.Tensor,
+    cell: torch.Tensor,
+    pbc: tuple[bool, ...],
+    offset: torch.Tensor | None = None,
+) -> list[tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]]:
+    """The scalars whose position gradients make :func:`_phase_polarization_jacobian`,
+    one triple per lattice axis: ``(Σ q cos θ, Σ q sin θ, θ)`` along a periodic
+    axis (``θ = 2π s``, detached), ``(Σ q s, None, None)`` along an open one.
+    The MD engine takes their gradients through its partitions instead."""
     inv = torch.linalg.inv(cell)
     frac = (positions if offset is None else positions + offset) @ inv
-    jac = torch.zeros(
-        positions.shape[0], 3, 3, dtype=positions.dtype, device=positions.device
-    )
+    out = []
     for k in range(3):
         if pbc[k]:
             theta = 2.0 * torch.pi * frac[:, k]
-            parts = (
-                (charges * torch.cos(theta)).sum(),
-                (charges * torch.sin(theta)).sum(),
+            out.append(
+                (
+                    (charges * torch.cos(theta)).sum(),
+                    (charges * torch.sin(theta)).sum(),
+                    theta.detach(),
+                )
             )
-            (g_re,) = torch.autograd.grad(parts[0], positions, retain_graph=True)
-            (g_im,) = torch.autograd.grad(parts[1], positions, retain_graph=True)
+        else:
+            out.append(((charges * frac[:, k]).sum(), None, None))
+    return out
+
+
+def phase_jacobian(grads: list, cell: torch.Tensor) -> torch.Tensor:
+    """``(N, 3, 3)`` from the gradients ``(g_re, g_im, θ)`` (or ``(g, None, None)``
+    along an open axis) of :func:`phase_scalars`' triples, in their order."""
+    g0 = grads[0][0]
+    jac = torch.zeros(g0.shape[0], 3, 3, dtype=g0.dtype, device=g0.device)
+    for k, (g_re, g_im, theta) in enumerate(grads):
+        if theta is not None:
             # P̃ = (Re + i Im) / (2πi); dephase by e^{-iθ_i}, keep the real part
-            th = theta.detach()[:, None]
+            th = theta[:, None]
             jac[:, k] = (g_im * torch.cos(th) - g_re * torch.sin(th)) / (2.0 * torch.pi)
         else:
-            (g,) = torch.autograd.grad(
-                (charges * frac[:, k]).sum(), positions, retain_graph=True
-            )
-            jac[:, k] = g
+            jac[:, k] = g_re
     return torch.einsum("kc,ikb->icb", cell, jac)
 
 

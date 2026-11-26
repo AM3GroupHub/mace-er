@@ -1,6 +1,6 @@
-# Latent dipoles, induced charges and induced dipoles
+# Latent dipoles, quadrupoles, induced charges and induced dipoles
 
-mace-lr can add three terms to the latent charges, after Kim, King, Park,
+mace-lr can add four terms to the latent charges, after Kim, King, Park,
 Savoj, Hamel, Wang and Cheng, *Polarizable atomic multipoles for learning
 long-range electrostatics*, arXiv:2605.05746 (2026). Each is optional and off
 by default; a model without them is a charge-only model, unchanged.
@@ -8,13 +8,15 @@ by default; a model without them is a charge-only model, unchanged.
 | suffix | term | block | what it adds |
 |---|---|---|---|
 | `-u` | latent dipoles | `dipole_net` | a dipole `u_i` per atom, read from the l = 1 features |
+| `-Q` | latent quadrupoles | `quadrupole_net` | a traceless quadrupole `Q_i` per atom, read from the l = 1 features (and the l = 2 features when the model has them) |
 | `-iq` | induced charges | `induced_charge` | `Δq_i = −κ_i (Φ_i − μ_g)`, with a learned inverse hardness `κ_i ≥ 0` |
 | `-iu` | induced dipoles | `induced_dipole` | `Δu_i = α_i E_i`, with a learned polarizability `α_i`: one number per atom (isotropic) or a symmetric 3 × 3 tensor (anisotropic) |
 
 The paper's names combine them: `-uiu` is dipoles plus induced dipoles,
-`-uiqiu` all three. With a polarizability the model gives the system's
-electronic polarizability frame by frame, and from it Raman spectra; with dipoles or
-induced terms its Born charges gain a dipole part.
+`-uiqiu` dipoles and both induced terms, `-uQ` dipoles and quadrupoles. With
+a polarizability the model gives the system's electronic polarizability
+frame by frame, and from it Raman spectra; with dipoles or induced terms its
+Born charges gain a dipole part.
 
 ## The model
 
@@ -23,12 +25,18 @@ together, with the same `α`, mesh, slab correction and isolated sum as the
 charge-only term. `Φ_i = ∂E_lr/∂q_i` (V) and `E_i = −∂E_lr/∂u_i` (V/Å) are
 the potential and field of the fixed `q` and `u` at each atom, smooth part
 only (the `erf(αr)/r` kernel; the rest lies inside the short-range network,
-as for the energy). The induced terms are the paper's linear response, not
-self-consistent: the induced moments feel the fixed moments only and do not
-enter the sum.
+as for the energy). With quadrupoles the sum also takes a point quadrupole
+`Q_i` per atom. `Q` is the paper's traceless second moment, `Q = ∫ (r r −
+r²/3 I) ρ` (its Eq. 6, without Buckingham's factor 3/2). The field gradient
+`∇E_i = −2 ∂E_lr/∂Q_i` (V/Å²) is reported as its traceless part, the only
+part a traceless `Q` couples to. Quadrupoles carry no dipole moment, so they
+enter the polarization and the Born charges only through the `Φ` and `E`
+that drive the induced terms. The induced terms are the paper's linear
+response, not self-consistent: the induced moments feel the fixed moments
+only and do not enter the sum.
 
 ```
-E_total = E_sr + E_lr(q, u) + U_iq + U_iu
+E_total = E_sr + E_lr(q, u, Q) + U_iq + U_iu
 U_iq = −½ Σ_i κ_i (Φ_i − μ_g)²,   μ_g = Σ_{j∈g} κ_j Φ_j / Σ_{j∈g} κ_j
 U_iu = −½ Σ_i E_i · α_i E_i
 ```
@@ -51,11 +59,12 @@ a like-for-like comparison.)
 
 ## Configuration
 
-Three blocks in the `long_range` block ([training.md](training.md)), shown
+Four blocks in the `long_range` block ([training.md](training.md)), shown
 with their defaults; an empty mapping `{}` switches a term on with them:
 
 ```yaml
 dipole_net:     {dipole_scale: 0.1}
+quadrupole_net: {quadrupole_scale: 0.1, quadrupole_irreps: auto}
 induced_charge: {kappa_scale: 0.01, neutral: true, positive: true}
 induced_dipole: {alpha_scale: 0.01, anisotropic: true, alpha_irreps: 0e+1o+2e,
                  alpha_1o_weights_positive: false, positive: false}
@@ -63,7 +72,8 @@ induced_dipole: {alpha_scale: 0.01, anisotropic: true, alpha_irreps: 0e+1o+2e,
 
 | key | meaning |
 |---|---|
-| `dipole_scale`, `kappa_scale`, `alpha_scale` | multiply the readouts, like `charge_scale`; fixed for the life of the model |
+| `dipole_scale`, `quadrupole_scale`, `kappa_scale`, `alpha_scale` | multiply the readouts, like `charge_scale`; fixed for the life of the model |
+| `quadrupole_irreps` | the parts of `Q`: `1o` (`Σ_c w_c v_c ⊗ v_c` over vector channels, the paper's code's linear block) and `2e` (one `1x2e` readout, needs `2e` in the hidden irreps). `auto` takes every part the features allow; `1o`, `2e` or `1o+2e` fixes them. The sum is made traceless |
 | `neutral` | the constrained `Δq` above; `false` is the paper's `−κΦ` |
 | `positive` (κ) | `κ = κ̃²`; `neutral: true` requires it |
 | `anisotropic` | a 3 × 3 `α`; `false`: one number per atom |
@@ -78,7 +88,13 @@ part, and `max_L ≥ 2` for the `2e` part. The reciprocal `method` must be
 `pme` or `reference`. A new PME model's default mesh is finer than for
 charges, `h ≤ 1/(2.7α)` rather than `1/(2α)`: in a water model at
 α = 0.71 Å⁻¹ the charge rule leaves 2.0 meV/Å of mesh error in the forces,
-the finer one 0.4 meV/Å.
+the finer one 0.4 meV/Å. A model with quadrupoles takes `h ≤ 1/(3.8α)`,
+because its term weighs the mesh error by `k²`. On water at α = 0.71 Å⁻¹
+with quadrupoles of rms norm 0.3 e·Å², the 2.7 rule leaves 1.6 meV/Å of
+force error and the 3.8 rule about 0.4 meV/Å. The calculator and the MD
+engine apply the same rules to every cell they meet. Quadrupole forces use
+the third B-spline derivative, so quadrupoles need `spline_order ≥ 5`; the
+default 6 works.
 
 An anisotropic `-uiu` model with one interaction layer, `r_max` 4.5 Å and
 α = 0.71 Å⁻¹ (the paper's σ = 1 Å), as `--config` file:
@@ -113,7 +129,12 @@ mace_lr_run_train --config water-uiu.yaml --device cuda --seed 1
 ```
 
 The 24³ mesh suits a 12.4 Å cell (0.52 Å). Add `induced_charge: {}` for
-`-uiqiu`, or drop `induced_dipole` for `-u`.
+`-uiqiu`, or drop `induced_dipole` for `-u`. For the paper's `-uQ`, replace
+`induced_dipole` with `quadrupole_net: {quadrupole_scale: 0.1}` and the mesh
+with 34³ (0.37 Å, the quadrupole rule). The paper's code trains its water
+`-uQ` and `-uQiqiu` with `hidden_irreps: '128x0e + 128x1o'`, so their
+quadrupoles come from the `1o` part alone. Its `-uQiqiu` takes
+`induced_dipole: {alpha_irreps: 0e+1o, alpha_1o_weights_positive: true}`.
 [examples/03-water-multipoles](../examples/03-water-multipoles/README.md) runs
 this model end to end, from the paper's data to the IR and Raman spectra, with
 our results.
@@ -126,9 +147,11 @@ The model's forward pass, `LongRangeCalculator` and `mace_lr_eval_configs`
 | key | shape | unit | |
 |---|---|---|---|
 | `dipoles` | (N, 3) | e·Å | `u` |
+| `quadrupoles` | (N, 3, 3) | e·Å² | `Q`, traceless; 9 columns in `eval_configs` |
 | `kappa` | (N,) | e/V | `κ` |
 | `atomic_polarizability` | (N,) or (N, 3, 3) | e·Å²/V | `α_i`; times `k_e` = 14.3996 eV·Å/e² for Å³. Not MACE's `polarizability`, which is the system's tensor (below) |
 | `potential`, `field` | (N,), (N, 3) | V, V/Å | `Φ_i`, `E_i` |
+| `field_gradient` | (N, 3, 3) | V/Å² | `∇E_i`, traceless; models with quadrupoles only |
 | `induced_charges`, `induced_dipoles` | (N,), (N, 3) | e, e·Å | `Δq`, `Δu` |
 | `polarization` | (3,) per frame | e·Å | `Σ (u + Δu)`, plus the charges' moment `Σ (q + Δq) r` along open axes (all of it for a molecule, the normal component for a slab); not in `eval_configs` |
 
@@ -147,8 +170,9 @@ Given `eps_inf=` (the calculator) or `--eps_inf` (`mace_lr_eval_configs`):
   `polarizability` (3 × 3, Å³) per frame; its per-atom outputs stay latent,
   to be scaled by `√eps_e` frame by frame;
 - a model without one (`-u`, `-uiq`, and a charge-only model) has `χ = 0` and
-  `ε_e = ε∞`: its `charges`, `dipoles`, `induced_charges` and `polarization`
-  are reported times `√ε∞`. `kappa`, `potential` and `field` stay latent.
+  `ε_e = ε∞`: its `charges`, `dipoles`, `quadrupoles`, `induced_charges` and
+  `polarization` are reported times `√ε∞`. `kappa`, `potential`, `field` and
+  `field_gradient` stay latent.
 
 `eps_inf` changes no energy or force. It is fitted after training, by least
 squares to DFT Born charges (next section).
@@ -237,6 +261,22 @@ per step the charge part of the current `Σ_i Z_i v_i` in both forms, `Σ (u +
 and reduced Raman spectra, as the paper's notebooks do. The current needs a
 one-layer model without induced charges.
 
+## The MD engine
+
+The GPU MD engine (`mace_lr.nvalchemi`, [md.md](md.md)) runs these models on
+one GPU or several. Several GPUs need one interaction layer. Each partition
+returns its atoms' raw charges and local readouts (`u`, `Q`, `κ`, `α`). The
+first GPU then evaluates the long-range term with the induced terms for the
+whole system. `ev.results` holds the per-atom outputs above under the same
+keys, except `charges`, which the engine calls `charge`. With
+`compute_born=True` the results add `born_charge_q`, `born_charge_dq` and
+`born_charge_u` beside their total `born_charge`, as `born_charges_multipole`
+defines them. `Z_dq` and `Z_u` depend on every atom, so each tensor row
+costs one more backward pass through every partition (up to nine).
+`eps_inf` must stay 1 in the engine: these models scale latent quantities by
+`√(ε∞/(1 + χ))` per frame, which the engine does not apply. With Born charges
+the engine also refuses `response_mode="recompute"`.
+
 ## cuEquivariance and memory
 
 These models convert to NVIDIA's cuEquivariance kernels, the last layer with
@@ -264,9 +304,7 @@ cuEquivariance they gain nothing.
 
 ## Limits
 
-- **The GPU MD engine** refuses these models: run them through
-  `LongRangeCalculator`, which returns `α` and the dipoles per step.
-  `method: ewald` and the chunked isolated kernel are refused too.
+- **`method: ewald`** and the chunked isolated kernel take charges only.
 - **The energy is unbounded through the readouts.** Nothing caps `u`, `κ`
   or `α` (the short-contact envelope acts on `q` only), and `α` is not
   positive unless `positive: true`. In the water tests, MD from training
@@ -286,5 +324,4 @@ cuEquivariance they gain nothing.
   with `main`. Its multipole code, the cuEquivariance conversion and default,
   the product chunks, the Born charges (both paths), the PME route, training
   and the water runs have run on a GPU (H200) on the development branch.
-- **Not implemented:** quadrupoles (the paper's `-uQ` models) and the
-  paper's external field on the induced dipoles.
+- **Not implemented:** the paper's external field on the induced dipoles.

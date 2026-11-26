@@ -53,6 +53,7 @@ from mace_lr.fitting.charge import (
 from mace_lr.fitting.multipole import MultipoleReadouts
 from mace_lr.lr.induced import induced_charges, induced_dipoles
 from mace_lr.lr.reference.ewald_torch import open_axis_normal
+from mace_lr.lr.reference.multipole_torch import traceless
 from mace_lr.lr.system import system_long_range_energy
 from mace_lr.lr.term import (
     _BATCH_SETTINGS,
@@ -74,6 +75,7 @@ _MULTIPOLE_BUFFERS = (
     ("lr_u_prefactor", "dipole_net", "dipole_scale"),
     ("lr_kappa_prefactor", "induced_charge", "kappa_scale"),
     ("lr_alpha_prefactor", "induced_dipole", "alpha_scale"),
+    ("lr_quad_prefactor", "quadrupole_net", "quadrupole_scale"),
 )
 
 #: Runtime-swappable reciprocal settings (the term holds no parameters):
@@ -276,6 +278,9 @@ class MACELR(ScaleShiftMACE):
                 kappa=settings.induced_charge is not None,
                 polarizability=None if alpha is None else alpha.readout_spec(),
                 cueq_config=cueq_config,
+                quadrupoles=None
+                if settings.quadrupole_net is None
+                else {"parts": settings.quadrupole_net.parts},
             )
             for buffer_name, block_name, key in _MULTIPOLE_BUFFERS:
                 block = getattr(settings, block_name)
@@ -391,14 +396,20 @@ class MACELR(ScaleShiftMACE):
         simulation, not the checkpoint. ``alpha`` and ``charge_scale`` define
         what the network learned and are refused.
         """
+        self.lr_settings, self.long_range_energy = self.long_range_settings_with(
+            **runtime
+        )
+
+    def long_range_settings_with(self, **runtime: Any):
+        """``(settings, term)`` with ``runtime`` reciprocal settings applied, the
+        model left as it is (:meth:`set_long_range` installs them)."""
         reciprocal = self._runtime_reciprocal(runtime)
         new_settings = LongRangeSettings.from_dict(
             {**self.lr_settings.to_dict(), "reciprocal": reciprocal},
             r_max=float(self.r_max.item()),
             heads=list(self.heads),
         )
-        self.long_range_energy = new_settings.build_term()
-        self.lr_settings = new_settings
+        return new_settings, new_settings.build_term()
 
     def forward_graph(
         self,
@@ -413,18 +424,29 @@ class MACELR(ScaleShiftMACE):
         shift``, no zero-length edges. Returns ``node_energy_sr`` (E0 +
         scaled interaction energy) and ``charges_raw`` (after
         ``charge_scale``, before the projection onto the total charge, which
-        is per system and belongs to the caller), plus the pieces. Nothing is
-        batched, reduced or differentiated here.
+        is per system and belongs to the caller), plus the pieces. A model
+        with dipoles or induced terms adds its local readouts as
+        :meth:`multipole_moments` gives them (``dipoles``, ``quadrupoles``,
+        ``kappa``, ``atomic_polarizability``); Φ, E and the induced terms are global and
+        belong to the caller too. Nothing is batched, reduced or
+        differentiated here.
         """
         # mace_lr.model.graph's function; this method adds the raw charges.
         out = forward_graph(self, node_attrs, edge_index, vectors, head)
         n = node_attrs.shape[0]
+        arange = torch.arange(n, device=node_attrs.device)
         out["charges_raw"] = self.raw_charges(
             out["node_feats_list"],
             out["node_heads"],
-            torch.arange(n, device=node_attrs.device),
+            arange,
             edges=(out["edge_lengths"], node_attrs, edge_index),
         )
+        if self.multipoles is not None:
+            out.update(
+                self.multipole_moments(
+                    out["node_feats_list"], out["node_heads"], arange
+                )
+            )
         return out
 
     def envelope_factors(
@@ -484,6 +506,10 @@ class MACELR(ScaleShiftMACE):
         mesh, never coarser than ``1/(2 alpha)``. ``settings`` overrides the
         model's ``reciprocal`` block (alpha may not change).
         """
+        if self.lr_settings.multipoles:
+            from mace_lr.lr.system import SystemMultipoleEnergy
+
+            return SystemMultipoleEnergy.for_model(self, cell, pbc, settings)
         block = self._runtime_reciprocal(settings or {})
         return system_long_range_energy(
             block, cell, pbc, default_kernel_dtype=next(self.parameters()).dtype
@@ -639,9 +665,10 @@ class MACELR(ScaleShiftMACE):
         node_heads: torch.Tensor,
         num_atoms_arange: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
-        """``dipoles`` (N, 3) e·A, ``kappa`` (N,) e/V and ``atomic_polarizability``
-        (N,) or (N, 3, 3) e·A²/V, as configured: the readouts times their
-        prefactors, then the positivity maps."""
+        """``dipoles`` (N, 3) e·A, ``quadrupoles`` (N, 3, 3) e·A² (traceless),
+        ``kappa`` (N,) e/V and ``atomic_polarizability`` (N,) or (N, 3, 3)
+        e·A²/V, as configured: the readouts times their prefactors, then the
+        positivity maps and the quadrupoles' trace removal."""
         settings = self.lr_settings
         raw = self.multipoles(
             node_feats_list, _charge_heads(self, node_heads), num_atoms_arange
@@ -649,6 +676,8 @@ class MACELR(ScaleShiftMACE):
         out: dict[str, torch.Tensor] = {}
         if "dipoles" in raw:
             out["dipoles"] = raw["dipoles"] * self.lr_u_prefactor
+        if "quadrupoles" in raw:
+            out["quadrupoles"] = traceless(raw["quadrupoles"] * self.lr_quad_prefactor)
         if "kappa" in raw:
             kappa = raw["kappa"] * self.lr_kappa_prefactor
             out["kappa"] = kappa * kappa if settings.induced_charge.positive else kappa
@@ -672,8 +701,9 @@ class MACELR(ScaleShiftMACE):
         displacement: torch.Tensor | None,
         num_graphs: int,
     ) -> dict[str, torch.Tensor]:
-        """The long-range energy of ``q`` and ``u`` plus the induced energies,
-        per atom, on the strained positions and cell, with Φ, E, Δq and Δu."""
+        """The long-range energy of ``q``, ``u`` and ``Q`` plus the induced
+        energies, per atom, on the strained positions and cell, with Φ, E,
+        ∇E (with quadrupoles), Δq and Δu."""
         pos_lr = data["positions"]
         pbc = data.get("pbc")
         if pbc is None:
@@ -693,12 +723,15 @@ class MACELR(ScaleShiftMACE):
             pbc.reshape(num_graphs, 3),
             graph_mask=self.lr_head_enabled[head_index.to(torch.long)],
             num_graphs=num_graphs,
+            quadrupoles=moments.get("quadrupoles"),
         )
         out = {
             "node_energy": terms.energy,
             "potential": terms.potential,
             "field": terms.field,
         }
+        if terms.field_gradient is not None:
+            out["field_gradient"] = terms.field_gradient
         if "kappa" in moments:
             dq, u_iq = induced_charges(
                 terms.potential,

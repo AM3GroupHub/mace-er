@@ -39,6 +39,11 @@ from mace_lr.model.locality import receptive_hops
 __all__ = ["EngineModel", "as_engine_model", "load_model"]
 
 
+#: The local readouts of a model with dipoles, quadrupoles or induced terms, as
+#: the engine carries them from the partitions to the global long-range step.
+MOMENT_KEYS = ("dipoles", "quadrupoles", "kappa", "atomic_polarizability")
+
+
 class EngineModel(torch.nn.Module):
     """A MACE / MACELR model as the engine sees it (see the module docstring).
 
@@ -58,13 +63,10 @@ class EngineModel(torch.nn.Module):
                 "charge embedding) are not supported by the MD engine"
             )
         settings = getattr(model, "lr_settings", None)
-        if settings is not None and getattr(settings, "multipoles", False):
-            raise NotImplementedError(
-                "the MD engine runs charge-only models; this one has latent dipoles or "
-                "induced terms (docs/multipoles.md). Run it through "
-                "mace_lr.ase.LongRangeCalculator, which evaluates every term and "
-                "returns the dipoles and polarizabilities per step."
-            )
+        #: Latent dipoles or induced terms (docs/multipoles.md): the forward
+        #: also returns their local readouts, and the long-range term
+        #: (:class:`~mace_lr.lr.system.SystemMultipoleEnergy`) is global.
+        self.has_multipoles = bool(getattr(settings, "multipoles", False))
         self.model = model
         heads = list(getattr(model, "heads", ["Default"]))
         if head is None:
@@ -189,15 +191,25 @@ class EngineModel(torch.nn.Module):
         ``edge_vec`` is the engine's (``x_src - x_dst + shift``), in any float
         dtype; it is cast to the model's and negated into MACE's convention.
         Returns ``energy`` ``(n_node,)`` (E0 + scaled short-range energy, in
-        the model's dtype) and ``charge_raw`` ``(n_node,)`` or ``None``.
+        the model's dtype), ``charge_raw`` ``(n_node,)`` or ``None``, and
+        ``moments``: for a model with dipoles or induced terms its local
+        readouts (``dipoles``, ``quadrupoles``, ``kappa``,
+        ``atomic_polarizability``, those it has), else ``None``.
         """
         vectors = -edge_vec.to(self.dtype)
         attrs = self.node_attrs(node_type)
         if self.has_long_range:
             out = self.model.forward_graph(attrs, edge_index, vectors, self._head_t)
-            return {"energy": out["node_energy_sr"], "charge_raw": out["charges_raw"]}
+            moments = None
+            if self.has_multipoles:
+                moments = {key: out[key] for key in MOMENT_KEYS if key in out}
+            return {
+                "energy": out["node_energy_sr"],
+                "charge_raw": out["charges_raw"],
+                "moments": moments,
+            }
         out = forward_graph(self.model, attrs, edge_index, vectors, self._head_t)
-        return {"energy": out["node_energy_sr"], "charge_raw": None}
+        return {"energy": out["node_energy_sr"], "charge_raw": None, "moments": None}
 
 
 def as_engine_model(model: Any, head: Any = None) -> EngineModel:

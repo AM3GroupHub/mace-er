@@ -127,6 +127,9 @@ MAX_SPLINE_ORDER = 6
 
 #: Default B-spline order: the highest that is correct.
 DEFAULT_SPLINE_ORDER = 6
+#: Quadrupoles need order >= 5: their forces use the third
+#: B-spline derivative, which is continuous from order 5 on.
+MIN_QUADRUPOLE_SPLINE_ORDER = 5
 
 #: Default Ewald splitting parameter, 1/A: erfc(0.4 * 6 A) = 7e-4 for r_max = 6.
 DEFAULT_ALPHA = 0.4
@@ -219,22 +222,35 @@ MESH_RULE = 2.0
 #: charge rule leaves 2.0 meV/A of force error, c = 2.7 (the 24^3 mesh the
 #: water models trained on) 0.4 meV/A.
 MULTIPOLE_MESH_RULE = 2.7
+#: The rule for models with quadrupoles (the user's choice of 2026-11-24):
+#: their term weighs the mesh by k². On water at alpha 0.71 with
+#: quadrupoles of rms norm 0.3 e·A², c = 2.7 leaves 1.6 meV/A of force
+#: error and c = 3.8 about 0.4 meV/A, the dipole rule's level without them
+#: (docs/multipoles.md).
+QUADRUPOLE_MESH_RULE = 3.8
 
 
-def _rule(multipoles: bool) -> float:
+def _rule(multipoles: bool, quadrupoles: bool = False) -> float:
+    if quadrupoles:
+        return QUADRUPOLE_MESH_RULE
     return MULTIPOLE_MESH_RULE if multipoles else MESH_RULE
 
 
-def default_mesh_spacing(alpha: float, multipoles: bool = False) -> float:
+def default_mesh_spacing(
+    alpha: float, multipoles: bool = False, quadrupoles: bool = False
+) -> float:
     """``min(1.0 A, 1/(c alpha))`` -- deepmd-lr's 1.0 A default, never coarser than the rule
-    (``c`` 2, or 2.7 with ``multipoles``)."""
-    return min(1.0, 1.0 / (_rule(multipoles) * alpha))
+    (``c`` 2, 2.7 with ``multipoles``, 3.8 with ``quadrupoles``)."""
+    return min(1.0, 1.0 / (_rule(multipoles, quadrupoles) * alpha))
 
 
-def follow_cell_mesh(alpha: float, length: float, multipoles: bool = False) -> int:
+def follow_cell_mesh(
+    alpha: float, length: float, multipoles: bool = False, quadrupoles: bool = False
+) -> int:
     """Smallest mesh with spacing <= 1/(c alpha) along an axis of ``length`` A (>= 2);
-    ``c`` 2, or 2.7 with ``multipoles``."""
-    return max(int(math.ceil(_rule(multipoles) * alpha * length - 1e-9)), 2)
+    ``c`` 2, 2.7 with ``multipoles``, 3.8 with ``quadrupoles``."""
+    c = _rule(multipoles, quadrupoles)
+    return max(int(math.ceil(c * alpha * length - 1e-9)), 2)
 
 
 def pme_mesh(
@@ -244,6 +260,7 @@ def pme_mesh(
     dims: Any,
     follow: bool,
     multipoles: bool = False,
+    quadrupoles: bool = False,
 ) -> tuple[int, int, int]:
     """The PME mesh for cell vectors of ``lengths`` A: the one rule of the
     training term, the ASE calculator and the MD engine.
@@ -253,11 +270,12 @@ def pme_mesh(
     calculator's ``mesh_follow_cell`` and the engine): every axis at least
     ``ceil(c alpha L)``, so never coarser than ``1/(c alpha)``; a fixed entry
     never shrinks and a spacing-derived one is taken with a 1e-9 tolerance
-    at exact multiples of the spacing. ``c`` is 2, or 2.7 with ``multipoles``
-    (:data:`MULTIPOLE_MESH_RULE`).
+    at exact multiples of the spacing. ``c`` is 2, 2.7 with ``multipoles``
+    (:data:`MULTIPOLE_MESH_RULE`) and 3.8 with ``quadrupoles``
+    (:data:`QUADRUPOLE_MESH_RULE`).
     """
     dims = dims if dims is not None else (None, None, None)
-    spacing = spacing or default_mesh_spacing(alpha, multipoles)
+    spacing = spacing or default_mesh_spacing(alpha, multipoles, quadrupoles)
     if not follow:
         return tuple(
             int(m) if m is not None else max(int(math.ceil(length / spacing)), 2)
@@ -266,7 +284,7 @@ def pme_mesh(
     return tuple(
         max(
             int(m) if m is not None else int(math.ceil(length / spacing - 1e-9)),
-            follow_cell_mesh(alpha, length, multipoles),
+            follow_cell_mesh(alpha, length, multipoles, quadrupoles),
         )
         for m, length in zip(dims, lengths, strict=True)
     )
@@ -501,12 +519,16 @@ def _isolated_multipoles(
     dipoles: torch.Tensor,
     batch: torch.Tensor,
     graph_mask: torch.Tensor | None,
+    quadrupoles: torch.Tensor | None = None,
 ) -> MultipoleTerms:
-    """The isolated erf sum of charges and dipoles, e^2/A, e/A, e/A^2 (dense only)."""
+    """The isolated erf sum of charges, dipoles and quadrupoles, e^2/A, e/A,
+    e/A^2, e/A^3 (dense only)."""
     if graph_mask is not None:
         enabled = graph_mask[batch].to(charges.dtype)
         charges = charges * enabled
         dipoles = dipoles * enabled[:, None]
+        if quadrupoles is not None:
+            quadrupoles = quadrupoles * enabled[:, None, None]
     n = positions.shape[0]
     if term.isolated_kernel == "chunked" or n > term.max_isolated_atoms:
         raise ValueError(
@@ -514,12 +536,16 @@ def _isolated_multipoles(
             f"sums dipoles, and it takes at most max_isolated_atoms="
             f"{term.max_isolated_atoms}; raise max_isolated_atoms"
         )
-    return isolated_multipole(positions, charges, dipoles, term.alpha, batch=batch)
+    return isolated_multipole(
+        positions, charges, dipoles, term.alpha, batch=batch, quadrupoles=quadrupoles
+    )
 
 
 def _to_ev(terms: MultipoleTerms) -> MultipoleTerms:
-    """e^2/A, e/A, e/A^2 -> eV, V, V/A."""
-    return MultipoleTerms(*(t * COULOMB_CONSTANT_EV_A for t in terms))
+    """e^2/A, e/A, e/A^2, e/A^3 -> eV, V, V/A, V/A^2 (a None field gradient stays None)."""
+    return MultipoleTerms(
+        *(None if t is None else t * COULOMB_CONSTANT_EV_A for t in terms)
+    )
 
 
 # ---------------------------------------------------------------------- kernels
@@ -772,12 +798,17 @@ class LongRangeEnergy(torch.nn.Module):
 
     # --------------------------------------------------------------- helpers
     def mesh_for_cell(
-        self, cell: torch.Tensor, follow: bool | None = None, multipoles: bool = False
+        self,
+        cell: torch.Tensor,
+        follow: bool | None = None,
+        multipoles: bool = False,
+        quadrupoles: bool = False,
     ) -> tuple[int, int, int]:
         """PME mesh for one (3, 3) cell (:func:`pme_mesh`): fixed dimensions,
         or ceil(|a_i| / h); with ``follow`` (default: ``mesh_follow_cell``)
         never coarser than ``1/(2 alpha)`` on any axis, as in the MD engine,
-        or ``1/(2.7 alpha)`` with ``multipoles``."""
+        ``1/(2.7 alpha)`` with ``multipoles`` or ``1/(3.8 alpha)`` with
+        ``quadrupoles``."""
         return pme_mesh(
             cell.detach().norm(dim=-1).tolist(),
             self.alpha,
@@ -785,6 +816,7 @@ class LongRangeEnergy(torch.nn.Module):
             self.mesh_dimensions,
             self.mesh_follow_cell if follow is None else follow,
             multipoles,
+            quadrupoles,
         )
 
     def unwrap_slabs(
@@ -1103,9 +1135,11 @@ class LongRangeEnergy(torch.nn.Module):
         graph_mask: torch.Tensor | None,
         sel_graphs: torch.Tensor,
         slab: torch.Tensor,
+        quadrupoles: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         """The graphs ``sel_graphs``, re-indexed, with disabled graphs zeroed
-        (charges, dipoles) and given an identity cell, and slabs unwrapped."""
+        (charges, dipoles, quadrupoles) and given an identity cell, and slabs
+        unwrapped."""
         device = positions.device
         num_graphs = sel_graphs.shape[0]
         gid = sel_graphs.nonzero(as_tuple=True)[0]
@@ -1125,10 +1159,13 @@ class LongRangeEnergy(torch.nn.Module):
         enabled = enabled_all[gid]
         is_slab = slab[gid]
         u_p = None if dipoles is None else dipoles[atom_idx]
+        quad_p = None if quadrupoles is None else quadrupoles[atom_idx]
         if not bool(enabled.all()):
             q_p = q_p * enabled[batch_p].to(q_p.dtype)
             if u_p is not None:
                 u_p = u_p * enabled[batch_p].to(u_p.dtype)[:, None]
+            if quad_p is not None:
+                quad_p = quad_p * enabled[batch_p].to(quad_p.dtype)[:, None, None]
             eye = torch.eye(3, dtype=cell_p.dtype, device=device).expand_as(cell_p)
             cell_p = torch.where(enabled[:, None, None], cell_p, eye)
         if bool(is_slab.any()):
@@ -1147,6 +1184,7 @@ class LongRangeEnergy(torch.nn.Module):
             "positions": pos_p,
             "charges": q_p,
             "dipoles": u_p,
+            "quadrupoles": quad_p,
             "cell": cell_p,
             "pbc": pbc_p,
             "batch": batch_p,
@@ -1155,25 +1193,38 @@ class LongRangeEnergy(torch.nn.Module):
         }
 
     def _periodic_multipoles(self, g: dict[str, Any]) -> MultipoleTerms:
-        """recip − self − background (+ the slab term) of charges and dipoles,
-        e^2/A, e/A, e/A^2, for the gathered graphs ``g``."""
+        """recip − self − background (+ the slab term) of charges, dipoles and
+        quadrupoles, e^2/A, e/A, e/A^2 (and e/A^3), for the gathered graphs ``g``."""
         pos, q, u, cell = g["positions"], g["charges"], g["dipoles"], g["cell"]
+        quad = g.get("quadrupoles")
         batch, num_graphs = g["batch"], g["num_graphs"]
         if self.method == "reference":
             terms = batched_multipole_reciprocal(
-                pos, q, u, cell, batch, self.alpha, self.k_cutoff, num_graphs
+                pos,
+                q,
+                u,
+                cell,
+                batch,
+                self.alpha,
+                self.k_cutoff,
+                num_graphs,
+                quadrupoles=quad,
             )
         else:
             from mace_lr.lr.multipole_pme import multipole_pme
 
             meshes = [
-                self.mesh_for_cell(cell[k], multipoles=True) for k in range(num_graphs)
+                self.mesh_for_cell(
+                    cell[k], multipoles=True, quadrupoles=quad is not None
+                )
+                for k in range(num_graphs)
             ]
             groups: dict[tuple[int, int, int], list[int]] = {}
             for k, mesh in enumerate(meshes):
                 groups.setdefault(mesh, []).append(k)
             energy, potential = torch.zeros_like(q), torch.zeros_like(q)
             field = torch.zeros_like(pos)
+            gradient = None if quad is None else torch.zeros_like(quad)
             for mesh, graph_ids in groups.items():
                 gid = torch.tensor(graph_ids, dtype=torch.long, device=pos.device)
                 sel = torch.zeros(num_graphs, dtype=torch.bool, device=pos.device)
@@ -1193,23 +1244,35 @@ class LongRangeEnergy(torch.nn.Module):
                     mesh,
                     self.spline_order,
                     num_graphs=len(graph_ids),
+                    quadrupoles=None if quad is None else quad[idx],
                 )
                 energy = energy.index_add(0, idx, part.energy.to(q.dtype))
                 potential = potential.index_add(0, idx, part.potential.to(q.dtype))
                 field = field.index_add(0, idx, part.field.to(pos.dtype))
-            terms = MultipoleTerms(energy, potential, field)
+                if gradient is not None:
+                    gradient = gradient.index_add(
+                        0, idx, part.field_gradient.to(quad.dtype)
+                    )
+            terms = MultipoleTerms(energy, potential, field, gradient)
         if bool(g["is_slab"].any()):
-            energy, potential, field = terms
+            energy, potential, field, gradient = terms
             for k in g["is_slab"].nonzero(as_tuple=True)[0].tolist():
                 idx = (batch == k).nonzero(as_tuple=True)[0]
                 open_axis = int((~g["pbc"][k]).to(torch.long).argmax())
                 yb = multipole_slab_correction(
-                    pos[idx], q[idx], u[idx], cell[k], open_axis
+                    pos[idx],
+                    q[idx],
+                    u[idx],
+                    cell[k],
+                    open_axis,
+                    quadrupoles=None if quad is None else quad[idx],
                 )
                 energy = energy.index_add(0, idx, yb.energy)
                 potential = potential.index_add(0, idx, yb.potential)
                 field = field.index_add(0, idx, yb.field)
-            terms = MultipoleTerms(energy, potential, field)
+                if gradient is not None:
+                    gradient = gradient.index_add(0, idx, yb.field_gradient)
+            terms = MultipoleTerms(energy, potential, field, gradient)
         return terms
 
     # ---------------------------------------------------------------- forward
@@ -1288,13 +1351,18 @@ class LongRangeEnergy(torch.nn.Module):
         pbc: torch.Tensor | None = None,
         graph_mask: torch.Tensor | None = None,
         num_graphs: int | None = None,
+        quadrupoles: torch.Tensor | None = None,
     ) -> MultipoleTerms:
-        """The same sum for charges and point dipoles, with the potential and field.
+        """The same sum for charges, point dipoles and point quadrupoles, with
+        the potential, field and field gradient.
 
         Returns per-atom ``energy`` (eV), ``potential`` Φ_i = ∂E/∂q_i (V) and
         ``field`` E_i = −∂E/∂u_i (V/A), the fields of every periodic image and,
-        for slabs, of the Yeh-Berkowitz term (docs/multipoles.md). Arguments as
-        :meth:`forward`, plus ``dipoles`` ``(N, 3)`` e·A (None: zero).
+        for slabs, of the Yeh-Berkowitz term (docs/multipoles.md), and with
+        quadrupoles the traceless ``field_gradient`` ∇E_i = −2 ∂E/∂Q_i (V/A²;
+        None without them). Arguments as :meth:`forward`, plus ``dipoles``
+        ``(N, 3)`` e·A (None: zero) and ``quadrupoles`` ``(N, 3, 3)`` e·A² (the
+        paper's traceless second moment; None: none).
         """
         if self.method not in MULTIPOLE_METHODS:
             raise ValueError(
@@ -1310,6 +1378,13 @@ class LongRangeEnergy(torch.nn.Module):
             raise ValueError(
                 f"dipoles must have shape (N, 3), got {tuple(dipoles.shape)}"
             )
+        gradient = None
+        if quadrupoles is not None:
+            if quadrupoles.shape != (positions.shape[0], 3, 3):
+                raise ValueError(
+                    f"quadrupoles must have shape (N, 3, 3), got {tuple(quadrupoles.shape)}"
+                )
+            gradient = torch.zeros_like(quadrupoles)
         energy = torch.zeros_like(charges)
         potential = torch.zeros_like(charges)
         field = torch.zeros_like(positions)
@@ -1325,6 +1400,7 @@ class LongRangeEnergy(torch.nn.Module):
                 graph_mask,
                 periodic,
                 kinds["slab"],
+                quadrupoles=quadrupoles,
             )
             part = self._periodic_multipoles(g)
             energy = energy.index_add(0, g["atom_idx"], part.energy.to(energy.dtype))
@@ -1332,15 +1408,29 @@ class LongRangeEnergy(torch.nn.Module):
                 0, g["atom_idx"], part.potential.to(potential.dtype)
             )
             field = field.index_add(0, g["atom_idx"], part.field.to(field.dtype))
+            if gradient is not None:
+                gradient = gradient.index_add(
+                    0, g["atom_idx"], part.field_gradient.to(gradient.dtype)
+                )
         if bool(kinds["isolated"].any()):
             idx = kinds["isolated"][batch].nonzero(as_tuple=True)[0]
             part = _isolated_multipoles(
-                self, positions[idx], charges[idx], dipoles[idx], batch[idx], graph_mask
+                self,
+                positions[idx],
+                charges[idx],
+                dipoles[idx],
+                batch[idx],
+                graph_mask,
+                quadrupoles=None if quadrupoles is None else quadrupoles[idx],
             )
             energy = energy.index_add(0, idx, part.energy.to(energy.dtype))
             potential = potential.index_add(0, idx, part.potential.to(potential.dtype))
             field = field.index_add(0, idx, part.field.to(field.dtype))
-        return _to_ev(MultipoleTerms(energy, potential, field))
+            if gradient is not None:
+                gradient = gradient.index_add(
+                    0, idx, part.field_gradient.to(gradient.dtype)
+                )
+        return _to_ev(MultipoleTerms(energy, potential, field, gradient))
 
 
 class IsolatedLongRangeEnergy(torch.nn.Module):
@@ -1475,8 +1565,10 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
         pbc: torch.Tensor | None = None,
         graph_mask: torch.Tensor | None = None,
         num_graphs: int | None = None,
+        quadrupoles: torch.Tensor | None = None,
     ) -> MultipoleTerms:
-        """Charges and dipoles: per-atom energy (eV), potential (V), field (V/A)."""
+        """Charges, dipoles and quadrupoles: per-atom energy (eV), potential
+        (V), field (V/A) and, with quadrupoles, field gradient (V/A²)."""
         del cell, pbc, num_graphs
         n_atoms = _check_atoms(positions, charges)
         if dipoles is None:
@@ -1487,7 +1579,15 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
         if graph_mask is not None:
             graph_mask = graph_mask.to(device=positions.device, dtype=torch.bool)
         return _to_ev(
-            _isolated_multipoles(self, positions, charges, dipoles, batch, graph_mask)
+            _isolated_multipoles(
+                self,
+                positions,
+                charges,
+                dipoles,
+                batch,
+                graph_mask,
+                quadrupoles=quadrupoles,
+            )
         )
 
 

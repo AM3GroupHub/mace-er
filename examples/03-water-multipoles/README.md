@@ -100,9 +100,10 @@ paper's settle at an unphysical O–O distance of 0.7–0.8 Å: nothing in the
 energy keeps the dipoles and polarizabilities bounded at such contacts
 ([docs/multipoles.md](../../docs/multipoles.md#limits)).
 
-The current needs a one-layer model without induced charges. The GPU MD engine
-(`mace_lr.nvalchemi`) does not run multipole models; the script goes through
-`LongRangeCalculator`, which uses cuEquivariance on a GPU when it is installed.
+The current needs a one-layer model without induced charges. The script goes
+through `LongRangeCalculator`, which uses cuEquivariance on a GPU when it is
+installed. The GPU MD engine (`mace_lr.nvalchemi`) runs these models too
+([docs/md.md](../../docs/md.md)).
 
 ## Outcomes
 

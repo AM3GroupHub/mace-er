@@ -7,9 +7,9 @@ computed with NVIDIA's `nvalchemi-toolkit-ops` (import name `nvalchemiops`).
 The short-range network and the charges are trained jointly, on energies,
 forces and stress only — no charge labels.
 
-**This branch (`uiqiu`)** adds the latent dipoles (`-u`), induced charges
-(`-iq`) and induced dipoles (`-iu`) of Kim … Cheng (arXiv:2605.05746) to the
-latent charges, for IR and Raman spectra and Born charges; see
+**This branch (`uiqiu`)** adds the latent dipoles (`-u`), quadrupoles
+(`-Q`), induced charges (`-iq`) and induced dipoles (`-iu`) of Kim … Cheng
+(arXiv:2605.05746) to the latent charges, for IR and Raman spectra and Born charges; see
 [Dipoles, induced charges and induced dipoles](#dipoles-induced-charges-and-induced-dipoles)
 below.
 
@@ -30,8 +30,8 @@ What you get:
   EMA/SWA, restarts);
 - bulk cells, **slabs** (Yeh–Berkowitz) and **molecules** in one batch,
   charged systems, several heads (levels of theory);
-- optional **latent dipoles, induced charges and induced dipoles** with a
-  learned polarizability (Kim … Cheng, arXiv:2605.05746): the system's
+- optional **latent dipoles, quadrupoles, induced charges and induced
+  dipoles** with a learned polarizability (Kim … Cheng, arXiv:2605.05746): the system's
   polarizability for Raman spectra and the dipole part of the Born charges
   ([docs/multipoles.md](docs/multipoles.md));
 - an ASE calculator, evaluation and diagnostic tools;
@@ -106,11 +106,12 @@ the IR and Raman spectra of water are
 
 ## Dipoles, induced charges and induced dipoles
 
-Three optional terms ride on the latent charges, learned like them from
+Four optional terms ride on the latent charges, learned like them from
 energies and forces alone: a dipole `u_i` per atom read from the l = 1
-features (`-u`), induced charges `Δq_i = −κ_i (Φ_i − μ)` that respond to the
-electrostatic potential (`-iq`), and induced dipoles `Δu_i = α_i E_i` with a
-learned isotropic or anisotropic polarizability (`-iu`). A model with `α`
+features (`-u`), a traceless quadrupole `Q_i` per atom (`-Q`), induced
+charges `Δq_i = −κ_i (Φ_i − μ)` that respond to the electrostatic potential
+(`-iq`), and induced dipoles `Δu_i = α_i E_i` with a learned isotropic or
+anisotropic polarizability (`-iu`). A model with `α`
 gives the system's electronic polarizability frame by frame, hence Raman
 spectra; dipoles and induced terms add their parts to the Born charges, hence
 IR spectra. On the paper's water set (RPBE-D3), the test force error falls
@@ -128,6 +129,7 @@ lr_arguments:
   dipole_net: {dipole_scale: 0.1}                         # -u
   induced_dipole: {alpha_scale: 0.01, anisotropic: true}  # -iu
   # induced_charge: {}                                    # -iq
+  # quadrupole_net: {quadrupole_scale: 0.1}               # -Q: mesh h <= 1/(3.8 alpha)
 ```
 
 Train as above (`mace_lr_run_train --config water-uiu.yaml`). With one
@@ -162,9 +164,12 @@ spectra. `scripts/dipole_water_eval.py` and `scripts/dipole_born_eps.py` fit
 runs all of it on water, with a smoke run and our results: test errors by
 level, Born charges and the IR and Raman spectra against experiment.
 
-**Limits.** The GPU MD engine (`mace_lr.nvalchemi`) refuses these models:
-run them through `LongRangeCalculator`. `method: ewald` is refused, and the
-IR current needs a one-layer model without induced charges. Details, outputs
+**MD.** The GPU MD engine (`mace_lr.nvalchemi`) runs these models too, with
+their Born charges, on one GPU or several ([docs/md.md](docs/md.md)).
+
+**Limits.** `method: ewald` is refused, and the IR current of
+`scripts/dipole_water_md.py` needs a one-layer model without induced
+charges. Details, outputs
 and units: [docs/multipoles.md](docs/multipoles.md).
 
 ## Documentation

@@ -128,3 +128,143 @@ def pair_loop_isolated(pos, q, u, alpha, batch=None):
                 -q[j] * b1 * r + b2 * float(u[j] @ r) * r - b1 * u[j]
             )
     return energy, potential, [f.tolist() for f in field]
+
+
+# ---------------------------------------------------------------- quadrupoles
+# Independent references for the quadrupole terms. The kernel
+# derivatives come from autograd of erf(αr)/r and erfc(αr)/r, so the pair
+# algebra of mace_lr.lr.reference.multipole_torch is checked against the
+# multipole operators applied term by term, not against itself.
+
+
+def random_quadrupoles(n=6, seed=0, scale=0.25, device="cpu"):
+    """``(n, 3, 3)`` seeded symmetric traceless tensors, entries of rms ~ ``scale``."""
+    rng = np.random.default_rng(1000 + seed)
+    a = rng.normal(size=(n, 3, 3))
+    a = 0.5 * (a + a.transpose(0, 2, 1))
+    a = a - np.trace(a, axis1=1, axis2=2)[:, None, None] * np.eye(3) / 3.0
+    return torch.tensor(scale * a, dtype=DT, device=device)
+
+
+def quadrupoles_as_point_charges(pos, quadrupoles, d):
+    """Sites ``(6N, 3)`` and charges ``(6N,)``: each traceless ``Q = Σ_k λ_k e_k e_kᵀ``
+    as charges ``λ_k / (2 d²)`` at ``r ± d e_k``. Their total charge and dipole
+    vanish, their second moment ``∫ (r r − r²/3) ρ`` is exactly ``Q`` (the
+    trace part ``Σ λ_k = 0``), and the next moment they carry is O(d²)."""
+    lam, vec = torch.linalg.eigh(quadrupoles)  # (N, 3), (N, 3, 3) columns e_k
+    sites, charges = [], []
+    for k in range(3):
+        e = vec[:, :, k]
+        c = lam[:, k] / (2.0 * d * d)
+        sites += [pos + d * e, pos - d * e]
+        charges += [c, c]
+    return torch.cat(sites), torch.cat(charges)
+
+
+def _kernel_derivatives(kernel, vectors, order=4):
+    """``[T0 (P,), T1 (P, 3), …, T_order (P, 3, …, 3)]``: Cartesian derivatives of
+    ``kernel(|r|)`` at each row of ``vectors``, by nested autograd."""
+    from torch.func import jacfwd, jacrev, vmap
+
+    def scalar(v):
+        return kernel(torch.sqrt((v * v).sum()))
+
+    funcs = [scalar, jacrev(scalar)]
+    for _ in range(order - 1):
+        funcs.append(jacfwd(funcs[-1]))
+    return [vmap(f)(vectors) for f in funcs[: order + 1]]
+
+
+def _pair_operator_energy(t, qi, ui, Qi, qj, uj, Qj):
+    """``D_i D_j φ`` per pair, ``D_i = q_i − u_i·∂ + ½ Q_i:∂∂`` (source at r_i),
+    ``D_j = q_j + u_j·∂ + ½ Q_j:∂∂``, with ``∂`` along ``r = r_j − r_i``."""
+    t0, t1, t2, t3, t4 = t
+    e = qi * qj * t0
+    e = e + ((qi[:, None] * uj - qj[:, None] * ui) * t1).sum(-1)
+    e = e - torch.einsum("pa,pab,pb->p", ui, t2, uj)
+    e = e + 0.5 * ((qi[:, None, None] * Qj + qj[:, None, None] * Qi) * t2).sum((-1, -2))
+    e = e + 0.5 * torch.einsum("pab,pc,pabc->p", Qi, uj, t3)
+    e = e - 0.5 * torch.einsum("pa,pbc,pabc->p", ui, Qj, t3)
+    e = e + 0.25 * torch.einsum("pab,pabcd,pcd->p", Qi, t4, Qj)
+    return e
+
+
+def realspace_erfc_quadrupole_energy(pos, q, u, quadrupoles, cell, alpha, r_cutoff):
+    """``½ Σ_{i,j} Σ_n' D_i D_j erfc(α|r|)/|r|`` at ``r = r_j − r_i + n``, the
+    screened real-space lattice sum of charges, dipoles and quadrupoles, float.
+    The prime drops ``i = j`` at ``n = 0``. Kernel derivatives by autograd."""
+    with torch.no_grad():
+        reciprocal = torch.linalg.inv(cell).T
+        n_max = [math.ceil(r_cutoff * float(b.norm())) for b in reciprocal]
+    shifts = (
+        torch.tensor(
+            list(itertools.product(*[range(-m, m + 1) for m in n_max])), dtype=DT
+        )
+        @ cell
+    )
+    n = len(q)
+    ii, jj = torch.meshgrid(torch.arange(n), torch.arange(n), indexing="ij")
+    ii, jj = ii.reshape(-1), jj.reshape(-1)
+    r = pos[jj][None, :, :] - pos[ii][None, :, :] + shifts[:, None, :]  # (S, n², 3)
+    r = r.reshape(-1, 3)
+    i_idx = ii.repeat(shifts.shape[0])
+    j_idx = jj.repeat(shifts.shape[0])
+    dist = r.norm(dim=-1)
+    keep = (dist < r_cutoff) & (dist > 1e-12)
+    r, i_idx, j_idx = r[keep], i_idx[keep], j_idx[keep]
+    t = _kernel_derivatives(lambda x: torch.erfc(alpha * x) / x, r)
+    e = _pair_operator_energy(
+        t,
+        q[i_idx],
+        u[i_idx],
+        quadrupoles[i_idx],
+        q[j_idx],
+        u[j_idx],
+        quadrupoles[j_idx],
+    )
+    return float(0.5 * e.sum())
+
+
+def pair_loop_isolated_quadrupoles(pos, q, u, quadrupoles, alpha, batch=None):
+    """``(energy per atom, Φ, E, ∇E)`` of the isolated erf sum by the multipole
+    operators with autograd kernel derivatives: ``Φ_i = Σ_j [q_j T0 − u_j·T1 +
+    ½ Q_j:T2]``, ``E_i = −Σ_j [q_j T1 − u_j·T2 + ½ Q_j:T3]``, ``∇E_i = −Σ_j
+    [q_j T2 − u_j·T3 + ½ Q_j:T4]`` at ``s = r_i − r_j``, and the energy from the
+    symmetric pair operator. ``∇E`` is returned in full (not detraced)."""
+    n = len(q)
+    batch = torch.zeros(n, dtype=torch.long) if batch is None else batch
+    ii, jj = torch.meshgrid(torch.arange(n), torch.arange(n), indexing="ij")
+    ii, jj = ii.reshape(-1), jj.reshape(-1)
+    keep = (ii != jj) & (batch[ii] == batch[jj])
+    ii, jj = ii[keep], jj[keep]
+    kernel = lambda x: torch.erf(alpha * x) / x  # noqa: E731
+    s = pos[ii] - pos[jj]
+    t0, t1, t2, t3, t4 = _kernel_derivatives(kernel, s)
+    qj, uj, Qj = q[jj], u[jj], quadrupoles[jj]
+    phi = qj * t0 - (uj * t1).sum(-1) + 0.5 * (Qj * t2).sum((-1, -2))
+    field = -(
+        qj[:, None] * t1
+        - torch.einsum("pa,pab->pb", uj, t2)
+        + 0.5 * torch.einsum("pab,pabc->pc", Qj, t3)
+    )
+    grad = -(
+        qj[:, None, None] * t2
+        - torch.einsum("pa,pabc->pbc", uj, t3)
+        + 0.5 * torch.einsum("pab,pabcd->pcd", Qj, t4)
+    )
+    zeros = torch.zeros(n, dtype=DT)
+    potential = zeros.index_add(0, ii, phi)
+    e_field = torch.zeros(n, 3, dtype=DT).index_add(0, ii, field)
+    gradient = torch.zeros(n, 3, 3, dtype=DT).index_add(0, ii, grad)
+    r = pos[jj] - pos[ii]
+    pair = _pair_operator_energy(
+        _kernel_derivatives(kernel, r),
+        q[ii],
+        u[ii],
+        quadrupoles[ii],
+        q[jj],
+        u[jj],
+        quadrupoles[jj],
+    )
+    energy = zeros.index_add(0, ii, 0.5 * pair)
+    return energy, potential, e_field, gradient

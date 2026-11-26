@@ -258,8 +258,10 @@ of any atom's `Z_q` or `Z_q_pair` was the same at crossing steps as elsewhere
 `scripts/dipole_water_md.py` runs NVT water through the calculator and records
 per step the charge part of the current `Σ_i Z_i v_i` in both forms, `Σ (u +
 Δu)`, `Σ α_i` and `χ`; `scripts/dipole_water_spectra.py` turns them into IR
-and reduced Raman spectra, as the paper's notebooks do. The current needs a
-one-layer model without induced charges.
+and reduced Raman spectra, as the paper's notebooks do. The IR spectrum takes
+the charge part in the pair form (B), the form simulations use, since
+2026-11-26. The spectrum in the moment form (A) is stored beside it as
+`ir_moment`. The current needs a one-layer model without induced charges.
 
 ## The MD engine
 

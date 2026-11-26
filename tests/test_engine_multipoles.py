@@ -213,13 +213,26 @@ def test_what_the_engine_refuses_for_these_models():
 
 # ------------------------------------------------- Born charges (Phase B2b)
 def reference_born(model, atoms, form="pair", sum_rule=True) -> dict:
-    """:func:`~mace_lr.model.born.born_charges_multipole` on the same model
-    (e3nn, the host graph): the charge part per edge in ``form`` and the
-    exact non-local ``Z_dq`` and ``Z_u``."""
+    """:func:`~mace_lr.model.born.born_charges_multipole` on the model the
+    calculator runs (e3nn, the host graph, the PME mesh frozen by its "once"
+    rule, as the engine sizes it): the charge part per edge in ``form`` and
+    the exact non-local ``Z_dq`` and ``Z_u``. The model's own mesh would not
+    do for the slab: its fixed 24 points along the 30 A open axis are coarser
+    than the 1/(2.7 alpha) the engine keeps; it moved ``Z_dq`` by up to 4.5e-4 e."""
     from mace_lr.model.born import born_charges_multipole
 
+    calc = LongRangeCalculator(
+        models=[copy.deepcopy(model)],
+        device="cuda",
+        default_dtype="float64",
+        enable_cueq=False,
+        neighbor_list="cpu",
+    )
+    moved = atoms.copy()
+    moved.calc = calc
+    moved.get_potential_energy()  # freezes the mesh
     return born_charges_multipole(
-        copy.deepcopy(model), atoms, neighbor_list="cpu", form=form, sum_rule=sum_rule
+        calc.models[0], atoms, neighbor_list="cpu", form=form, sum_rule=sum_rule
     )
 
 

@@ -322,7 +322,8 @@ class TestIsolated:
         pos[1] = pos[0] + 1e-9
         inputs = tuple(t.clone().requires_grad_(True) for t in (pos, q, u))
         out = isolated_multipole(*inputs, 0.7)
-        assert all(bool(torch.isfinite(t).all()) for t in out)
+        assert out.field_gradient is None  # no quadrupoles
+        assert all(bool(torch.isfinite(t).all()) for t in out[:3])
         (forces,) = torch.autograd.grad(out.energy.sum(), inputs[0], create_graph=True)
         (curv,) = torch.autograd.grad(forces.sum(), inputs[0])
         assert bool(torch.isfinite(forces).all()) and bool(torch.isfinite(curv).all())

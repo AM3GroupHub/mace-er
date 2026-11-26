@@ -57,7 +57,12 @@ from mace_lr.fitting.charge import (
     filter_charges,
     project_to_total_charge,
 )
-from mace_lr.nvalchemi.born import edge_moment_response, screening_factor
+from mace_lr.model.born import BORN_FORMS
+from mace_lr.nvalchemi.born import (
+    edge_born_response,
+    edge_moment_response,
+    screening_factor,
+)
 from mace_lr.nvalchemi.model_api import EngineModel, as_engine_model
 from mace_lr.nvalchemi.nlist import GpuNeighborList
 from mace_lr.nvalchemi.partition import Partition, partition_system, whole_system
@@ -344,6 +349,7 @@ def evaluate_partitioned(
     report_terms: bool = False,
     total_charge_device: torch.Tensor | None = None,
     born_sum_rule: bool = True,
+    born_form: str = "pair",
 ) -> dict[str, Any]:
     """Run ``model`` over spatial partitions and assemble the global result.
 
@@ -360,12 +366,17 @@ def evaluate_partitioned(
     (``model.long_range_energy_for(cell, pbc)``), required for a long-range
     model. ``charge`` and ``born_charge`` are reported times
     ``sqrt(eps_inf)``; energies and forces use the model's own charges.
-    ``born_charge`` is the local ``∂P/∂r`` form (:mod:`mace_lr.nvalchemi.born`),
-    as :func:`mace_lr.model.born.born_charges_reference` takes it, and, with
-    ``born_sum_rule`` (default), its mean shifted so that ``Σ_i Z_i = Q I``
-    (the form leaves the projection's moment out along every axis, which
-    breaks the rule by about 1e-3 e per atom; docs/multipoles.md).
+    ``born_charge``'s charge part is in ``born_form`` (:mod:`mace_lr.nvalchemi.born`),
+    as :func:`mace_lr.model.born.born_charges_reference` takes it: the pair
+    form (B) by default since 2026-11-24, ``"moment"`` for the local
+    ``∂P/∂r`` (form (A)). With ``born_sum_rule`` (default) its mean is
+    shifted so that ``Σ_i Z_i = Q I``. The shift is round-off for the pair
+    form. It is a correction for the moment form, which leaves the
+    projection's moment out along every axis and breaks the rule by about
+    1e-3 e per atom (docs/multipoles.md).
     """
+    if born_form not in BORN_FORMS:
+        raise ValueError(f"born_form must be one of {BORN_FORMS}, got {born_form!r}")
     model, charge_filter, long_range = _validated(
         model, charge_filter, compute_born, long_range_energy, edge_padding,
         response_mode,
@@ -408,7 +419,7 @@ def evaluate_partitioned(
         )
     )
     if compute_born:
-        born = _born(run, launched, result["charge"], born_sum_rule)
+        born = _born(run, launched, result["charge"], born_sum_rule, born_form)
         result["born_charge"] = born * screening_factor(eps_inf)
     terms = _backward(run, launched, result["dE_dq"], report_terms)
     return _assembled(result, run, terms, eps_inf)
@@ -566,11 +577,15 @@ def _born(
     launched: list[_Launched],
     charge: torch.Tensor,
     sum_rule: bool,
+    form: str = "pair",
 ) -> torch.Tensor:
-    """The ``∂P/∂r`` Born tensors, unscreened: ``q delta`` plus one VJP of every
-    partition's raw charges (:func:`~mace_lr.nvalchemi.born.edge_moment_response`),
+    """The Born tensors' charge part in ``form``, unscreened: ``q delta`` plus one
+    VJP of every partition's raw charges, assembled per edge
+    (:func:`~mace_lr.nvalchemi.born.edge_born_response` for the pair form,
+    :func:`~mace_lr.nvalchemi.born.edge_moment_response` for ``∂P/∂r``),
     taken before the backward frees the graphs, with ghost shares returned to
     their owners; then, with ``sum_rule``, the mean shift to ``Σ Z = Q I``."""
+    assemble = edge_born_response if form == "pair" else edge_moment_response
     born = torch.zeros((run.n_atoms, 3, 3), dtype=run.dtype, device=run.home)
     for item in launched:
         part = item.part
@@ -581,7 +596,7 @@ def _born(
             (g,) = torch.autograd.grad(
                 item.raw.sum(), graph.edge_vec, retain_graph=True
             )
-            node = edge_moment_response(
+            node = assemble(
                 g.to(torch.float64),
                 graph.edge_vec.detach().to(torch.float64),
                 graph.edge_index,

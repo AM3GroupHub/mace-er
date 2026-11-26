@@ -798,6 +798,27 @@ class TestCheckpoints:
                 make_ev(model, atoms), atoms.copy(), path, timestep=1.0
             )
 
+    def test_a_field_run_resumes_only_in_its_born_form(self, model, tmp_path):
+        """The field force is built from Z, so the checkpoint of a run in a
+        field records ``born_form``: a run started in the moment form (the
+        engine's default until 2026-11-24) does not resume under the pair
+        form, the default since."""
+        atoms = make_atoms(model)
+        field = [0.0, 0.0, 0.01]
+        md = VelocityVerlet(
+            make_ev(model, atoms, efield=field, born_form="moment"), atoms.copy(), DT
+        )
+        md.run(2)
+        path = md.save_checkpoint(tmp_path / "field.npz")
+        with pytest.raises(ValueError, match="different system or evaluator"):
+            VelocityVerlet.from_checkpoint(
+                make_ev(model, atoms, efield=field), atoms.copy(), path
+            )
+        again = VelocityVerlet.from_checkpoint(
+            make_ev(model, atoms, efield=field, born_form="moment"), atoms.copy(), path
+        )
+        again.run(1)
+
     def test_a_hard_kill_is_trimmed_back(self, model, tmp_path):
         atoms = make_atoms(model)
         log = tmp_path / "md.log"

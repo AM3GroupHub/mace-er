@@ -184,20 +184,23 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 ```
 
 - `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`, from
-  one extra backward pass. The tensor is `∂P/∂r` per edge,
-  `Z_i = q_i I − Σ_{src(e)=i} r_e ⊗ g_e`, the local form that
-  `born_charges_reference` computes ([multipoles.md](multipoles.md#born-charges)).
-  Each edge adds to its neighbour end, and a ghost's share goes back to its
-  owner as its force does. The projection's moment is left out along every
-  axis, periodic and open. Without it the tensors miss `Σ_i Z_i = Q I` by
-  about 1e-3 e per atom. `born_sum_rule=True` (default) shifts the mean to
-  restore the rule, so a neutral system feels no net field force;
-  `born_sum_rule=False` reports the raw tensors. `main`'s engine reports
-  deepmd-lr's symmetric pair form instead, which keeps the rule exactly but
-  is not the derivative of the moment.
+  one extra backward pass. `born_form` sets the form. The default since
+  2026-11-24 is `"pair"`, deepmd-lr's and `main`'s symmetric pair form (B),
+  `Z_i = q_i I + ½ Σ_{dst(e)=i} r_e ⊗ g_e − ½ Σ_{src(e)=i} r_e ⊗ g_e`.
+  It keeps the acoustic sum rule `Σ_i Z_i = Q I` exactly.
+  `born_form="moment"` gives the local `∂P/∂r` per edge (form (A)),
+  `Z_i = q_i I − Σ_{src(e)=i} r_e ⊗ g_e`, which `born_charges_reference`
+  also computes ([multipoles.md](multipoles.md#born-charges)). It was the
+  engine's form from 2026-11-11 to 2026-11-24 and is kept for tests. In both
+  forms a ghost's share goes back to its owner as its force does. The moment
+  form leaves the projection's moment out along every axis, periodic and
+  open, and so misses `Σ_i Z_i = Q I` by about 1e-3 e per atom.
+  `born_sum_rule=True` (default) shifts the mean to restore the rule, so a
+  neutral system feels no net field force. For the pair form the shift is
+  round-off. `born_sum_rule=False` reports the raw tensors.
 - `efield` (V/Å) adds the force `F_i = Z_iᵀ E`; it implies `compute_born`.
-  A checkpoint written in a field records the Born form, so a run in a field
-  cannot resume across the change from the pair form.
+  A checkpoint written in a field records `born_form`, so a run in a field
+  resumes only in the form it started in.
   The field force is not the gradient of an energy, so `E_tot` is not
   conserved under a field: use a thermostat.
 - `eps_inf` scales the reported charges and Born tensors by `√ε∞` (and hence

@@ -7,8 +7,13 @@ Ported from deepmd-lr (``dev-md`` @ ``3967793``, ``deepmd_lr/born.py``):
 :mod:`mace_lr.fitting.charge` (the calculator and the CLI use it too) and is
 re-exported here.
 
-The engine's Born tensor is the local ``∂P/∂r`` (moment) form of
-:mod:`mace_lr.model.born` (docs/multipoles.md, "Born charges"), assembled by
+The engine's Born tensor has its charge part in the evaluator's
+``born_form``. The default since 2026-11-24 is the pair form (B), qNEP's
+Eq. 28 and ``main``'s, assembled by :func:`edge_born_response`:
+``q_i δ + ½ Σ_{dst=i} r ⊗ g − ½ Σ_{src=i} r ⊗ g``. It obeys the acoustic sum
+rule as it is. ``born_form="moment"`` gives the local ``∂P/∂r`` (moment) form
+(A) of :mod:`mace_lr.model.born` (docs/multipoles.md, "Born charges"), the
+engine's from 2026-11-11 to 2026-11-24, assembled by
 :func:`edge_moment_response`:
 
 .. math:: Z_{i,\\alpha\\beta} = q_i\\,\\delta_{\\alpha\\beta}
@@ -25,9 +30,8 @@ it): it is MACE's ``d_e ⊗ ∂q~_rcv/∂d_e``, MACE's sender being the engine's
 source. The projection's moment is left out along every axis, as
 :mod:`mace_lr.model.born` leaves it out; the driver adds the acoustic sum
 rule (:func:`mace_lr.nvalchemi.driver.evaluate_partitioned`).
-:func:`edge_born_response` is ``main``'s pair form,
-``q_i δ + ½ Σ_{dst=i} r ⊗ g − ½ Σ_{src=i} r ⊗ g``, kept for comparison
-(``born_charges_multipole``'s ``Z_q_pair``); the engine no longer reports it.
+Both forms use the same ``g``; the driver adds ``q_i δ`` and, by default, the
+sum rule's mean shift, which is round-off for the pair form.
 """
 
 from __future__ import annotations

@@ -255,7 +255,7 @@ def test_eps_inf_scales_a_model_without_a_polarizability(tmp_path):
 def test_cheng_form_born_charges_are_reported_too():
     model = multipole_model(multipole_lr(neutral=False), num_interactions=1).eval()
     z = born_charges_multipole(model, water_cluster(3, seed=1))
-    assert set(z) == {"Z_q", "Z_q_pair", "Z_dq", "Z_u", "Z", "Z_les"}
+    assert set(z) == {"Z_q", "Z_q_pair", "Z_q_moment", "Z_dq", "Z_u", "Z", "Z_les"}
     assert all(np.isfinite(v).all() for v in z.values())
 
 
@@ -325,7 +325,7 @@ def test_charge_born_charges_of_a_molecule_are_the_local_moment_derivative(model
     2026-11-16), and so is the raw ``Z`` with ``∂P/∂r``; the pair form is
     neither."""
     atoms = water_cluster(3, seed=1)
-    z = born_charges_multipole(model, atoms, sum_rule=False)
+    z = born_charges_multipole(model, atoms, sum_rule=False, form="moment")
     dropped = projection_moment(model, atoms)
 
     def charge_moment(out, atoms):
@@ -508,7 +508,7 @@ def test_slab_born_charges_and_polarization_use_the_unwrapped_normal(
     numeric = finite_difference(
         slab_model, atoms, normal_moments, atoms_index=picked
     ).numpy()
-    z = born_charges_multipole(slab_model, atoms, sum_rule=False)
+    z = born_charges_multipole(slab_model, atoms, sum_rule=False, form="moment")
     z_all = atoms.positions[:, 2] + shift[:, 2]
     dropped = (z_all[picked] - z_all.mean())[:, None] * numeric[:, 3]
     assert np.abs(numeric[:, 1]).max() > 1e-4
@@ -594,8 +594,8 @@ def test_the_sum_rule_is_imposed_in_a_cell(model, charge):
     """The bulk moment form misses the projection's moment; the mean removal restores Σ Z = Q I."""
     atoms = water_box(4, box=9.0, seed=0)
     atoms.info["total_charge"] = charge
-    raw = born_charges_multipole(model, atoms, sum_rule=False)
-    z = born_charges_multipole(model, atoms)
+    raw = born_charges_multipole(model, atoms, sum_rule=False, form="moment")
+    z = born_charges_multipole(model, atoms, form="moment")
     assert np.abs(raw["Z_q"].sum(0) - charge * np.eye(3)).max() > 1e-6
     assert np.abs(raw["Z_q_pair"].sum(0) - charge * np.eye(3)).max() < 1e-10
     assert np.abs(z["Z_q"].sum(0) - charge * np.eye(3)).max() < 1e-10
@@ -651,3 +651,23 @@ def test_born_method_is_validated(model):
         born_charges_reference(two, atoms, method="edges")
     # auto falls back to the Jacobian for two layers
     born_charges_multipole(two, atoms)
+
+
+@pytest.mark.parametrize("charge", [0.0, 1.0])
+def test_the_default_charge_part_is_the_pair_form(model, charge):
+    """Since 2026-11-24 ``Z_q`` is the pair form by default (the user's
+    decision): it is ``Z_q_pair`` up to the sum rule's round-off shift, and
+    ``form="moment"`` gives the moment form, reported as ``Z_q_moment`` either
+    way."""
+    atoms = water_box(4, box=9.0, seed=0)
+    atoms.info["total_charge"] = charge
+    pair = born_charges_multipole(model, atoms)
+    moment = born_charges_multipole(model, atoms, form="moment")
+    assert np.abs(pair["Z_q"] - pair["Z_q_pair"]).max() < 1e-10
+    assert np.abs(pair["Z"] - (pair["Z_q"] + pair["Z_dq"] + pair["Z_u"])).max() == 0
+    raw = born_charges_multipole(model, atoms, sum_rule=False, form="moment")
+    assert np.abs(raw["Z_q"] - raw["Z_q_moment"]).max() == 0
+    assert np.abs(moment["Z_q_moment"] - pair["Z_q_moment"]).max() == 0
+    assert np.abs(pair["Z_q"] - moment["Z_q"]).max() > 1e-4
+    with pytest.raises(ValueError, match="form must be one of"):
+        born_charges_multipole(model, atoms, form="berry")

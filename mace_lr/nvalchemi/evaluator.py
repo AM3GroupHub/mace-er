@@ -48,6 +48,7 @@ import torch
 
 from mace_lr.fitting.charge import PAULING_ELECTRONEGATIVITY, check_charge_filter
 from mace_lr.lr.cell import inverse_3x3
+from mace_lr.model.born import BORN_FORMS
 from mace_lr.nvalchemi.born import (
     field_force,
     screening_factor,
@@ -238,7 +239,7 @@ class DistributedEvaluator:
     compute_born
         Also assemble Born effective charge tensors, available afterwards as
         ``results["born_charge"]`` with shape ``(natoms, 3, 3)``: the
-        ``∂P/∂r`` form of :mod:`mace_lr.model.born`, per edge
+        ``born_form`` of :mod:`mace_lr.model.born`, per edge
         (:mod:`mace_lr.nvalchemi.born`; docs/multipoles.md). The global
         total-charge projection is no obstacle: it enters the ``q_i delta``
         term, which arrives already projected; the derivative half uses the
@@ -246,10 +247,19 @@ class DistributedEvaluator:
         out along every axis, :mod:`mace_lr.model.born`).
     born_sum_rule
         Shift the Born tensors' mean so that ``Σ_i Z_i = Q I`` (default). The
-        local ``∂P/∂r`` form leaves the projection's moment out, along every
-        axis, and misses the rule by about 1e-3 e per atom; without the shift
-        a neutral system in a field would feel a net force. ``False`` reports the
-        raw tensors.
+        pair form obeys the rule as it is, so the shift is round-off there.
+        The local ``∂P/∂r`` form leaves the projection's moment out, along
+        every axis, and misses the rule by about 1e-3 e per atom; without the
+        shift a neutral system in a field would feel a net force. ``False``
+        reports the raw tensors.
+    born_form
+        The form of the Born tensors (:data:`mace_lr.model.born.BORN_FORMS`):
+        ``"pair"`` (the default since 2026-11-24; form (B), qNEP's Eq. 28,
+        ``q_i I + ½ Σ_{dst=i} r ⊗ g − ½ Σ_{src=i} r ⊗ g``, ``main``'s form) or
+        ``"moment"`` (form (A), the local ``∂P/∂r``, the engine's from
+        2026-11-11 to 2026-11-24). Form (A) misses the acoustic sum rule
+        before the shift (``born_sum_rule``), so it is kept for tests and
+        comparisons. The field force ``F_i = Z_iᵀ E`` takes ``Z`` in this form.
     compute_virial
         Also assemble the virial, exposed as :attr:`virial` (eV) and
         :attr:`stress` (eV/angstrom^3, ASE sign convention) after each call.
@@ -358,6 +368,7 @@ class DistributedEvaluator:
         eps_inf: float = 1.0,
         memory_headroom: float | None = 0.8,
         born_sum_rule: bool = True,
+        born_form: str = "pair",
         charge_filter: Any = None,
         edge_padding: str = "compact",
         response_mode: str = "retain",
@@ -386,6 +397,12 @@ class DistributedEvaluator:
         )
         #: Whether the Born tensors obey ``Σ_i Z_i = Q I`` (class docstring).
         self.born_sum_rule = bool(born_sum_rule)
+        if born_form not in BORN_FORMS:
+            raise ValueError(
+                f"born_form must be one of {BORN_FORMS}, got {born_form!r}"
+            )
+        #: The form of the Born tensors' charge part (class docstring).
+        self.born_form = born_form
         #: The model's device: the results are assembled and the forces kept here.
         self.home = next(model.parameters()).device
         self.atype = np.asarray(atype, dtype=np.int64).reshape(-1)
@@ -1074,6 +1091,7 @@ class DistributedEvaluator:
                     compute_virial=self.compute_virial,
                     compute_born=self.compute_born,
                     born_sum_rule=self.born_sum_rule,
+                    born_form=self.born_form,
                     total_charge=self.total_charge,
                     total_charge_device=self._total_charge_dev,
                     eps_inf=self.eps_inf,

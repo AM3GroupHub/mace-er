@@ -194,7 +194,9 @@ class Recorder:
 
         # raw tensors from the per-atom Jacobian: a check independent of the
         # edge assembly the current uses, and of the sum rule's mean removal
-        z = born_charges_multipole(self.model, atoms, method="jacobian", sum_rule=False)
+        z = born_charges_multipole(
+            self.model, atoms, method="jacobian", sum_rule=False, form="moment"
+        )
         self.check["frame"].append(self.frame)
         self.check["J_u_exact"].append(np.einsum("iab,ib->a", z["Z_u"], v))
         self.check["J_exact"].append(np.einsum("iab,ib->a", z["Z"], v))

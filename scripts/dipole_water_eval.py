@@ -73,7 +73,7 @@ def predict(args) -> None:
             atoms.arrays["MACE_latent_alphas"] = alpha.reshape(len(atoms), -1)
         if args.born:
             n = len(atoms)
-            z = born_charges_multipole(model, atoms)
+            z = born_charges_multipole(model, atoms, form="moment")
             atoms.arrays["MACE_BEC"] = z["Z"].reshape(n, 9)
             atoms.arrays["MACE_BEC_les"] = z["Z_les"].reshape(n, 9)
             for key, part in (

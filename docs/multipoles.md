@@ -164,8 +164,8 @@ z["Z"]  # Z_q + Z_dq + Z_u
 
 | key | part |
 |---|---|
-| `Z_q` | the latent charges, `∂P/∂r` of `P = Σ_j q_j r_j` in its local form (the moment form), as the MD engine reports it. It leaves out the moment of the total-charge projection along every axis, and so misses the sum rule (below). |
-| `Z_q_pair` | the same charges in `main`'s symmetrised pair form (Eq. 28 of qNEP, Fan et al., arXiv:2601.19034), for comparison |
+| `Z_q` | the latent charges in the form that `form` selects. The default since 2026-11-24 is the pair form (B), `main`'s symmetrised form (Eq. 28 of qNEP, Fan et al., arXiv:2601.19034), as the MD engine reports it. It keeps the acoustic sum rule exactly. `form="moment"` gives form (A), `∂P/∂r` of `P = Σ_j q_j r_j` in its local form. Form (A) leaves out the moment of the total-charge projection along every axis, and so misses the sum rule (below). |
+| `Z_q_pair`, `Z_q_moment` | the same charges in each form, raw (without the shift below), whatever `form` is |
 | `Z_dq` | the induced charges, which depend on every atom: the Berry phase at the smallest reciprocal vector per periodic axis (Eq. 28 of the latent-multipole paper), the plain moment along open axes |
 | `Z_u` | `∂ Σ_j (u_j + Δu_j) / ∂r_i`, exact under periodic boundaries |
 | `Z_les` | the paper's code's form: the Berry phase of `q + Δq`, plus `Z_u` |
@@ -173,19 +173,23 @@ z["Z"]  # Z_q + Z_dq + Z_u
 By default (`sum_rule=True`) the mean of `Z_q`, `Z_dq` and `Z_u` is shifted
 so that `Σ_i Z_i = Q I` (with `Δq`'s own total on the open directions when
 `Δq` is not neutral). The shift is a correction applied after the
-derivative, not part of it.
+derivative, not part of it. For the pair form it is round-off.
 
-The exact derivative of `Σ_j q_j r_j` has one more term than `Z_q`. That
-term is the moment of the projection, `(r_i − r̄) ⊗ ∇_i Q̃`, with `Q̃ = Σ_j q̃_j`
+Simulations use the pair form, because the moment form misses the acoustic
+sum rule before the shift. The moment form is kept for tests and
+comparisons. The rest of this section explains its miss.
+
+The exact derivative of `Σ_j q_j r_j` has one more term than the moment
+form. That term is the moment of the projection, `(r_i − r̄) ⊗ ∇_i Q̃`, with `Q̃ = Σ_j q̃_j`
 the raw total charge and `r̄` the atoms' mean position. Along a periodic
 axis it has no value of its own, because it depends on the image taken for
 every atom. Along an open axis it has a value, but the value grows with the
 system: in a water slab its normal row grows linearly with the thickness
 (hopper job 713771). An atom's Born charge would then depend on its
-distance from the slab's middle. So `Z_q` leaves the term out along every
-axis (the user's decision of 2026-11-16).
+distance from the slab's middle. So the moment form leaves the term out
+along every axis (the user's decision of 2026-11-16).
 
-Without the term, `Z_q` misses the rule by exactly `−(∂Q̃/∂ε)ᵀ`, the
+Without the term, the moment form misses the rule by exactly `−(∂Q̃/∂ε)ᵀ`, the
 response of `Q̃` to a uniform strain `ε`. This holds for a cell, a slab and
 a molecule alike. The reason is that `q̃_j` depends only on relative vectors,
 so a strain changes `Q̃` by the same double sum that `Σ_i Z_q,i` holds.
@@ -197,10 +201,10 @@ fitted `ε∞` and the test error unchanged (PR #11). Along an open axis the
 current `Σ_i Z_i v_i` is therefore not the time derivative of the model's
 `polarization`; spectra are taken from the current.
 
-`born_charges_reference` gives the same `∂P/∂r` by default and applies the
-same shift. `form="pair"` gives `main`'s pair form, and `sum_rule=False`
-gives the raw tensors. The MD engine assembles the same form per edge and
-applies the same shift ([md.md](md.md)). For a one-layer model (a receptive field of one
+`born_charges_reference` takes the same `form` (the pair form by default)
+and applies the same shift. `sum_rule=False` gives the raw tensors. The MD
+engine assembles either form per edge (`born_form`, the pair form by
+default) and applies the same shift ([md.md](md.md)). For a one-layer model (a receptive field of one
 `r_max`) the charge part comes from one backward pass over the edges
 (`method="auto"`); deeper models take the per-atom Jacobian, one backward
 pass per atom. Either way a periodic cell must be wider than twice the
@@ -215,7 +219,9 @@ and reports the error on the rest (with `--ref-alpha` and the model's `α`
 predictions, also the `α` each `ε∞` gives). On
 water (100 DFT frames of 64 molecules, fitted on 50, scored on 50), seven
 mace-lr models reach test RMSEs of 0.018–0.021 e in the `∂P/∂r` form, at
-`ε∞` = 1.46–1.69 against experiment's 1.78.
+`ε∞` = 1.46–1.69 against experiment's 1.78. `dipole_water_eval.py` still
+writes `Z_q` in that form (`form="moment"`), so these numbers stay
+reproducible.
 
 Both forms of the charge part read only minimum-image vectors to neighbours
 inside the cutoff, so neither jumps when an atom crosses the cell boundary.

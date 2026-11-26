@@ -13,9 +13,9 @@ takes one backward of the raw charges through the explicit-edge forward,
 ``g_e = ∂q~_rcv/∂d_e`` with ``d_e = r_rcv − r_snd`` at the minimum image, and
 builds three charge parts of the Born tensor from it:
 
-* ``moment``: ``∂P/∂r``, ``Z_i = q_i I − Σ_{snd=i} d_e ⊗ g_e`` (mace-lr's ``Z_q``);
+* ``moment``: ``∂P/∂r``, ``Z_i = q_i I − Σ_{snd=i} d_e ⊗ g_e`` (mace-lr's ``Z_q_moment``);
 * ``pair``: ``Z_i = q_i I + ½ Σ_{rcv=i} d_e ⊗ g_e − ½ Σ_{snd=i} d_e ⊗ g_e``
-  (qNEP's Eq. 28, mace-lr's ``Z_q_pair``);
+  (qNEP's Eq. 28, mace-lr's ``Z_q_pair`` and default ``Z_q``);
 * ``absolute``, the control: the moment form with the difference of the
   positions as held, ``r_rcv − r_snd``, in place of ``d_e``. It is ``∂P/∂r``
   on absolute positions and must jump when an atom is wrapped.

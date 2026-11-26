@@ -7,7 +7,9 @@ dtype is restored; the product block's cuEquivariance path runs no
 ``nonzero``; the calculator, the MD engine (parity and its download budget)
 and the training CLI (``--enable_cueq True`` trains with the kernels and
 saves e3nn models) all take cuEquivariance models; a pickled cuEquivariance
-model (broken by pickling in cuequivariance-torch 0.12) is rebuilt on load.
+model (broken by pickling in cuequivariance-torch 0.12) is rebuilt on load,
+and a deep copy (broken the same way) keeps its fused convolution, which the
+engine's copy on a second GPU needs.
 """
 
 from __future__ import annotations
@@ -154,6 +156,41 @@ def test_a_pickled_cueq_model_is_rebuilt_on_load(tmp_path):
         model_paths=str(path), device="cuda", default_dtype="float64"
     )
     assert atoms.get_potential_energy() == pytest.approx(float(ref["energy"]), abs=1e-9)
+
+
+def test_a_copy_keeps_the_fused_convolution():
+    model = build()
+    data = _data()
+    ref = model(dict(data), compute_force=True)
+    copied = cueq.copy_model(cueq.to_cueq(model))
+    _compare(
+        copied(dict(data), compute_force=True),
+        ref,
+        ["energy", "forces", "charges"],
+        1e-10,
+    )
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
+def test_the_md_engine_on_two_gpus():
+    from mace_lr.nvalchemi import DistributedEvaluator
+
+    model = build()
+    other = next(
+        torch.device(f"cuda:{k}")
+        for k in range(torch.cuda.device_count())
+        if k != DEVICE.index
+    )
+    c, a, h = frame_np(n_mol=16, box=14.0)
+    out = {}
+    for name, m in (("e3nn", model), ("cueq", cueq.to_cueq(model))):
+        ev = DistributedEvaluator(
+            m, a, h, devices=[DEVICE, other], memory_headroom=None
+        )
+        e, f = ev(c)
+        out[name] = (e, f.cpu().numpy().copy())
+    assert out["cueq"][0] == pytest.approx(out["e3nn"][0], abs=1e-9)
+    np.testing.assert_allclose(out["cueq"][1], out["e3nn"][1], atol=1e-10)
 
 
 def test_the_calculator(tmp_path):

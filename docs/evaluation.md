@@ -21,7 +21,7 @@ It is MACE's `MACECalculator` (all its arguments work: `head=`,
 | argument | effect |
 |---|---|
 | `long_range={...}` | runtime reciprocal settings for this calculator: `method`, mesh, `slab_correction`, `slab_open_axis_length` … (`alpha` cannot change) |
-| `mesh_follow_cell="once"` (default) | size the PME mesh from the first periodic cell — never coarser than `1/(2α)` (`1/(2.7α)` with dipoles or induced terms), so a supercell gets a finer mesh than the training cell — then keep it (smooth under NPT). A slab's open axis is sized from `slab_open_axis_length`, which `"once"` then requires. `"always"` re-derives it each call, `"never"` keeps the trained mesh |
+| `mesh_follow_cell="once"` (default) | size the PME mesh from the first periodic cell — never coarser than `1/(2α)` (`1/(2.7α)` with dipoles or induced terms, `1/(3.8α)` with quadrupoles), so a supercell gets a finer mesh than the training cell — then keep it (smooth under NPT). A slab's open axis is sized from `slab_open_axis_length`, which `"once"` then requires. `"always"` re-derives it each call, `"never"` keeps the trained mesh |
 | `charge_filter=` | override a trained charge filter: `False` off, `(c_t, delta)` another one |
 | `eps_inf=` | high-frequency dielectric constant of the medium (default 1): `charges` and `charges_raw` are reported times `√ε∞`, the MD engine's convention ([md.md](md.md#born-charges-and-an-external-field)), and so are the dipoles and induced charges of a model with them; a model with a polarizability keeps its outputs latent and adds `chi`, `eps_e` and the system `polarizability` instead ([multipoles.md](multipoles.md#outputs)); energies and forces are unchanged |
 | `enable_cueq=None` (default) | cuEquivariance kernels on a CUDA device when they are installed, e3nn otherwise; `True` requires them, `False` keeps e3nn. Exact to round-off and faster; a model the converter refuses runs in e3nn with a warning under the default |
@@ -147,14 +147,18 @@ of one `r_max` (one layer, or local blocks for layers 2+); for any depth,
 `mace_lr.model.born.born_charges_reference(model, atoms)` takes the explicit
 autograd Jacobian of the batched model instead, an independent check (slow,
 and the cell must be larger than twice `receptive_hops × r_max`). Both give
-the local `∂P/∂r`, the moment form (as `born_charges_multipole`'s `Z_q`).
-The reference gives `main`'s pair form (qNEP's symmetrized form) with
-`form="pair"`. Both shift the tensors' mean so that `Σ_i Z_i = Q I`, the
-acoustic sum rule, which the local moment form misses
-([multipoles.md](multipoles.md#born-charges)). `sum_rule=False` (the
-engine's `born_sum_rule=False`) gives the raw tensors. For models with latent dipoles or induced terms,
-`born_charges_multipole` returns every part of the tensor and
-`scripts/dipole_born_eps.py` fits `ε∞` ([multipoles.md](multipoles.md#born-charges)).
+qNEP's symmetrized pair form (B) by default since 2026-11-24, the form
+`main`'s engine reports. `form="moment"` (the reference) and
+`born_form="moment"` (the engine) give the local `∂P/∂r`, the moment form
+(A), which was the default from 2026-11-12 to 2026-11-24. Both shift the
+tensors' mean so that `Σ_i Z_i = Q I`, the acoustic sum rule. The pair form
+keeps the rule as it is, so its shift is round-off. The moment form misses
+the rule ([multipoles.md](multipoles.md#born-charges)), so it is kept for
+tests and comparisons. `sum_rule=False` (the engine's `born_sum_rule=False`)
+gives the raw tensors. For models with latent dipoles or induced terms,
+`born_charges_multipole` returns every part of the tensor, `Z_q` in the pair
+form by default, and `scripts/dipole_born_eps.py` fits `ε∞`
+([multipoles.md](multipoles.md#born-charges)).
 
 ## Python access
 

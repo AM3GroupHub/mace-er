@@ -26,7 +26,8 @@ Per production frame (every step) it records, in ``prod_<first frame>.npz`` chun
   derivative is the dipole part of the current, ``Σ_i Z_u,i v_i`` (taken by
   the spectra script).
 * ``alpha_sum`` (e·Å²/V, 9 numbers): ``Σ_i α_i``; ``chi``: ``Σ tr α_i/3/(ε0 V)``,
-  from which ε_e = ε∞/(1 + χ) and the frame's α = ε_e k_e Σ α_i follow.
+  from which ε_e = ε∞/(1 + χ) and the frame's α = ε_e k_e Σ α_i follow
+  (zero for a model without induced dipoles, such as ``-u`` or ``-uQ``).
 * ``epot`` (eV) and ``temperature`` (K).
 
 ``--check-current K`` compares, on the first K production frames, ``J_q``
@@ -164,7 +165,8 @@ class Recorder:
         p_u = np.asarray(res["dipoles"]).sum(0)
         if "induced_dipoles" in res:
             p_u = p_u + np.asarray(res["induced_dipoles"]).sum(0)
-        alpha = np.asarray(res["atomic_polarizability"])
+        # a model without induced dipoles (-u, -uQ) has no polarizability: α = 0
+        alpha = np.asarray(res.get("atomic_polarizability", np.zeros(len(atoms))))
         if alpha.size == 9 * len(atoms):
             alpha = alpha.reshape(len(atoms), 3, 3)
         else:
@@ -194,7 +196,9 @@ class Recorder:
 
         # raw tensors from the per-atom Jacobian: a check independent of the
         # edge assembly the current uses, and of the sum rule's mean removal
-        z = born_charges_multipole(self.model, atoms, method="jacobian", sum_rule=False)
+        z = born_charges_multipole(
+            self.model, atoms, method="jacobian", sum_rule=False, form="moment"
+        )
         self.check["frame"].append(self.frame)
         self.check["J_u_exact"].append(np.einsum("iab,ib->a", z["Z_u"], v))
         self.check["J_exact"].append(np.einsum("iab,ib->a", z["Z"], v))

@@ -100,7 +100,7 @@ charge_head_map: {mace: dft}        # optional: a head borrows another head's ch
 charge_filter: [0.0035, 0.0015]     # optional: trained charge filter
 sr_shift: mean                      # optional: mean | zero (short-range shift)
 allow_unsafe_alpha: false           # optional
-# dipole_net, induced_charge, induced_dipole: optional, see multipoles.md
+# dipole_net, quadrupole_net, induced_charge, induced_dipole: optional, see multipoles.md
 ```
 
 ### `charge_net`: the charge head

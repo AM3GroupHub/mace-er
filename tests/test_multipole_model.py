@@ -349,11 +349,14 @@ class TestHeadsAndNames:
 
 
 class TestRefusals:
-    def test_the_md_engine_names_the_calculator(self):
+    def test_the_md_engine_takes_the_multipoles(self):
+        """Since Phase B2a (docs/multipoles.md) the engine runs these models;
+        its forward returns the local readouts with the raw charges."""
         from mace_lr.nvalchemi.model_api import EngineModel
 
-        with pytest.raises(NotImplementedError, match="LongRangeCalculator"):
-            EngineModel(multipole_model())
+        engine = EngineModel(multipole_model(num_interactions=1).eval())
+        assert engine.has_multipoles
+        assert not EngineModel(make_model()).has_multipoles
 
     @pytest.mark.parametrize(
         "change,message",

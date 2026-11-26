@@ -34,7 +34,11 @@ convolution then fails with "the number of inputs must match the number of
 inputs of the polynomial"), so mace-lr saves e3nn models and converts after
 loading; :func:`rebuild` repairs a pickled cuEquivariance model from its
 weights. The e3nn model is also the portable copy: the cuEquivariance
-kernels are NVIDIA-proprietary binaries.
+kernels are NVIDIA-proprietary binaries. ``copy.deepcopy`` breaks it the
+same way (``SegmentedPolynomial.__reduce__`` rebuilds the module from its
+constructor, on the CPU, and drops MACE's fused ``forward``);
+:func:`copy_model` copies onto a device and fuses again, and the MD engine
+copies a model to another GPU with it.
 
 **On by default on a GPU.** ``enable_cueq`` of the calculator, of
 :func:`mace_lr.io.load_model` and of :func:`mace_lr.nvalchemi.setup.build_evaluator`
@@ -60,6 +64,7 @@ import torch
 __all__ = [
     "as_requested",
     "available",
+    "copy_model",
     "effective_reduced_cg",
     "is_cueq",
     "rebuild",
@@ -236,6 +241,23 @@ def as_requested(
             "running in e3nn. Pass enable_cueq=False to skip the attempt."
         )
         return model
+
+
+def copy_model(model: torch.nn.Module, device: Any = None) -> torch.nn.Module:
+    """``copy.deepcopy(model)`` on ``device`` (the model's own by default), with
+    its fused convolutions working (module docstring)."""
+    if device is None:
+        device = next(model.parameters()).device
+    out = copy.deepcopy(model).to(device)
+    copies = dict(out.named_modules())
+    for name, module in model.named_modules():
+        fused = "original_forward" in vars(module)
+        cuet = type(module).__module__.startswith("cuequivariance_torch")
+        if fused and cuet and "original_forward" not in vars(copies[name]):
+            from mace.modules.wrapper_ops import with_cueq_conv_fusion  # noqa: PLC0415
+
+            with_cueq_conv_fusion(copies[name])
+    return out
 
 
 def rebuild(model: torch.nn.Module, device: Any = None) -> torch.nn.Module:

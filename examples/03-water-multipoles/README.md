@@ -100,9 +100,10 @@ paper's settle at an unphysical O–O distance of 0.7–0.8 Å: nothing in the
 energy keeps the dipoles and polarizabilities bounded at such contacts
 ([docs/multipoles.md](../../docs/multipoles.md#limits)).
 
-The current needs a one-layer model without induced charges. The GPU MD engine
-(`mace_lr.nvalchemi`) does not run multipole models; the script goes through
-`LongRangeCalculator`, which uses cuEquivariance on a GPU when it is installed.
+The current needs a one-layer model without induced charges. The script goes
+through `LongRangeCalculator`, which uses cuEquivariance on a GPU when it is
+installed. The GPU MD engine (`mace_lr.nvalchemi`) runs these models too
+([docs/md.md](../../docs/md.md)).
 
 ## Outcomes
 
@@ -166,8 +167,10 @@ with each other and both miss. Below 1,000 cm⁻¹ the anisotropic Raman of both
 models is about three times too strong relative to the bend. The IR stretch
 band is 14 % and the anisotropic Raman stretch band 22 % wider than measured
 (9 and 13 % once the experiment is smoothed alike). The IR current of these
-runs is the pair form (qNEP's Eq. 28); by our estimate the `∂P/∂r` current that
-`dipole_water_md.py` now records raises the libration and the bend by 3–8 %.
+runs is the pair form (qNEP's Eq. 28), which `dipole_water_spectra.py` takes
+for its IR spectrum. `dipole_water_md.py` also records the `∂P/∂r` current;
+by our estimate its spectrum (`ir_moment`) has the libration and the bend
+3–8 % higher.
 
 **Cost.** With cuEquivariance, an NVT step of this model through the
 calculator takes 41 ms for 1,536 atoms, 47 ms for 12,288 and 59 ms for 24,000

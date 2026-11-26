@@ -32,7 +32,8 @@ Differences from :class:`mace.calculators.MACECalculator`:
 * ``mesh_follow_cell=`` (PME): ``"once"`` (default) sizes the mesh from the
   first periodic cell -- per axis ``max(trained, ceil(2 alpha L))``, so
   a supercell is never meshed coarser than ``1/(2 alpha)`` (``2.7 alpha`` and
-  ``1/(2.7 alpha)`` for a model with dipoles or induced terms) -- and then freezes
+  ``1/(2.7 alpha)`` for a model with dipoles or induced terms, ``3.8 alpha``
+  and ``1/(3.8 alpha)`` for one with quadrupoles) -- and then freezes
   it, which keeps NPT smooth; a slab's open axis takes ``L =
   slab_open_axis_length``, which "once" then requires; ``"always"`` re-derives
   it every call; ``"never"`` keeps the model's settings;
@@ -43,8 +44,9 @@ Differences from :class:`mace.calculators.MACECalculator`:
   ``sqrt(eps_inf)``, the MD engine's convention (the model's Coulomb energy
   ``q_i q_j / (4 pi eps_0 r)`` is the screened ``q~_i q~_j / (4 pi eps_0 eps_inf r)``
   with ``q~ = sqrt(eps_inf) q``); energies and forces are unchanged. A model
-  with dipoles or induced charges but no polarizability reports its dipoles,
-  induced charges and ``polarization`` times ``sqrt(eps_inf)`` too (its
+  with dipoles, quadrupoles or induced charges but no polarizability reports
+  its dipoles, quadrupoles, induced charges and ``polarization`` times
+  ``sqrt(eps_inf)`` too (its
   ``sqrt(eps_e)`` at ``chi = 0``); a model with a polarizability keeps them
   all latent and reports ``eps_e`` instead (last item);
 * ``neighbor_list=``: ``"auto"`` (default) builds the graph on the GPU when
@@ -64,7 +66,9 @@ Differences from :class:`mace.calculators.MACECalculator`:
 * a model with dipoles or induced terms (docs/multipoles.md) adds ``dipoles``,
   ``kappa``, ``atomic_polarizability``, ``potential``, ``field``,
   ``induced_charges`` and ``induced_dipoles`` (latent quantities, e, e·A, V,
-  V/A, e·A²/V) and the frame's ``polarization`` (3,) e·A (Eq. 26: the
+  V/A, e·A²/V), with quadrupoles also ``quadrupoles`` (e·A², traceless) and
+  ``field_gradient`` (V/A², traceless), and the frame's
+  ``polarization`` (3,) e·A (Eq. 26: the
   dipoles, plus the charges' moment when nothing is periodic), and, given
   ``eps_inf=``, ``chi``, ``eps_e`` and the physical
   system ``polarizability`` (3, 3) in A³ (Eqs. 24-25, 30; MACE's key and
@@ -98,17 +102,24 @@ STRESS_MODES = ("auto", "always")
 #: (no energy-unit conversion).
 MULTIPOLE_RESULT_KEYS = (
     "dipoles",
+    "quadrupoles",
     "kappa",
     "atomic_polarizability",
     "potential",
     "field",
+    "field_gradient",
     "induced_charges",
     "induced_dipoles",
 )
 
 #: The moments among them, which ``eps_inf`` scales like the charges for a
 #: model without a polarizability.
-SCREENED_MULTIPOLE_KEYS = ("dipoles", "induced_charges", "induced_dipoles")
+SCREENED_MULTIPOLE_KEYS = (
+    "dipoles",
+    "quadrupoles",
+    "induced_charges",
+    "induced_dipoles",
+)
 
 LR_RESULT_KEYS = (
     "charges",
@@ -281,6 +292,8 @@ class LongRangeCalculator(MACECalculator):
                 term.mesh_dimensions,
                 follow=True,
                 multipoles=model.lr_settings.multipoles,
+                quadrupoles=getattr(model.lr_settings, "quadrupole_net", None)
+                is not None,
             )
             model.set_long_range(mesh_dimensions=list(mesh), mesh_follow_cell=False)
         self._mesh_frozen = True

@@ -7,12 +7,15 @@
 
 * **IR** (``water_IR.ipynb``): the power spectrum of the current
   ``J = √ε_e (J_q + dP_u/dt)``, averaged over x, y, z; no quantum correction.
-  ``J_q`` is the ``∂P/∂r`` (moment) form; ``ir_pair`` is the spectrum with the
-  pair form ``J_q_pair`` recorded beside it. Runs made before both were
-  recorded hold the pair form in ``J_q``: their spectrum is stored as
-  ``ir`` with ``current_form`` "pair".
+  ``ir`` takes the charge part in the pair form (B), the form simulations use
+  (``current_form`` "pair"; the user's choice of 2026-11-26), from the
+  recorded ``J_q_pair``. ``ir_moment`` is the spectrum with the ``∂P/∂r``
+  (moment) form (A), recorded as ``J_q``, for comparison. Runs made before
+  both were recorded hold the pair form in ``J_q``: their spectrum is stored
+  as ``ir`` alone. From 2026-11-12 to 2026-11-26 ``ir`` was the moment form
+  and ``ir_pair`` the pair form.
   ASE's Nosé-Hoover integrator reports ``v = (r(t+Δt) − r(t−Δt))/(2Δt)``,
-  which ``J_q`` uses, so ``dP_u/dt`` is the same central difference: both
+  which ``J_q`` and ``J_q_pair`` use, so ``dP_u/dt`` is the same central difference: both
   parts are the current of those velocities, as in Cheng's ``Σ Z*·v``. (On a
   test run it agreed with ``Σ Z_u v`` to 2e-3; a five-point stencil, closer
   to the exact derivative, disagrees by up to 5e-3, the velocities' own
@@ -112,7 +115,8 @@ def spectra(data, dt, eps_inf, dlen, window, sigma, ir_length, raman_length) -> 
             omega[:ir_length], smooth(ir, window, sigma)[:ir_length]
         )
 
-    omega_ir, ir = ir_of(data["J_q"])
+    both = "J_q_pair" in data  # else J_q holds the pair form (older runs)
+    omega_ir, ir = ir_of(data["J_q_pair"] if both else data["J_q"])
     alpha = (eps_e * KE)[:, None] * data["alpha_sum"]  # Å^3, (frames, 9)
     iso = alpha[:, [0, 4, 8]].mean(1)
     beta = alpha.copy()
@@ -123,10 +127,10 @@ def spectra(data, dt, eps_inf, dlen, window, sigma, ir_length, raman_length) -> 
         "omega_ir": omega_ir[:ir_length],
         "ir": ir,
         "omega_raman": omega_r[:raman_length],
-        "current_form": np.array("moment" if "J_q_pair" in data else "pair"),
+        "current_form": np.array("pair"),
     }
-    if "J_q_pair" in data:
-        out["ir_pair"] = ir_of(data["J_q_pair"])[1]
+    if both:
+        out["ir_moment"] = ir_of(data["J_q"])[1]
     for name, p in (("raman_iso", p_iso), ("raman_aniso", p_aniso)):
         s = smooth(omega_r**2 * p, window, sigma)[:raman_length]
         out[name] = normalise(out["omega_raman"], s)
@@ -170,13 +174,13 @@ def plot(result: dict, path: str, title: str) -> None:
     axes[0].plot(
         result["omega_ir"], result["ir"], color="#1f77b4", label=f"{form} form"
     )
-    if "ir_pair" in result:
+    if "ir_moment" in result:
         axes[0].plot(
             result["omega_ir"],
-            result["ir_pair"],
+            result["ir_moment"],
             color="#999999",
             ls="--",
-            label="pair form",
+            label="moment form",
         )
     axes[0].legend(frameon=False)
     axes[0].set(

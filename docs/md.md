@@ -67,7 +67,8 @@ refused unless `total_charge=` explicitly selects the value for this run.
 
 The structure's `pbc` picks the 3D, the slab or the isolated sum
 ([below](#clusters-and-molecules)). For the periodic sums the PME mesh is set
-from the structure's cell, never coarser than `1/(2α)`, and kept for the run.
+from the structure's cell, never coarser than `1/(2α)` (`1/(2.7α)` with
+dipoles or induced terms, `1/(3.8α)` with quadrupoles), and kept for the run.
 
 ## Integrators
 
@@ -184,20 +185,23 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 ```
 
 - `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`, from
-  one extra backward pass. The tensor is `∂P/∂r` per edge,
-  `Z_i = q_i I − Σ_{src(e)=i} r_e ⊗ g_e`, the local form that
-  `born_charges_reference` computes ([multipoles.md](multipoles.md#born-charges)).
-  Each edge adds to its neighbour end, and a ghost's share goes back to its
-  owner as its force does. The projection's moment is left out along every
-  axis, periodic and open. Without it the tensors miss `Σ_i Z_i = Q I` by
-  about 1e-3 e per atom. `born_sum_rule=True` (default) shifts the mean to
-  restore the rule, so a neutral system feels no net field force;
-  `born_sum_rule=False` reports the raw tensors. `main`'s engine reports
-  deepmd-lr's symmetric pair form instead, which keeps the rule exactly but
-  is not the derivative of the moment.
+  one extra backward pass. `born_form` sets the form. The default since
+  2026-11-24 is `"pair"`, deepmd-lr's and `main`'s symmetric pair form (B),
+  `Z_i = q_i I + ½ Σ_{dst(e)=i} r_e ⊗ g_e − ½ Σ_{src(e)=i} r_e ⊗ g_e`.
+  It keeps the acoustic sum rule `Σ_i Z_i = Q I` exactly.
+  `born_form="moment"` gives the local `∂P/∂r` per edge (form (A)),
+  `Z_i = q_i I − Σ_{src(e)=i} r_e ⊗ g_e`, which `born_charges_reference`
+  also computes ([multipoles.md](multipoles.md#born-charges)). It was the
+  engine's form from 2026-11-11 to 2026-11-24 and is kept for tests. In both
+  forms a ghost's share goes back to its owner as its force does. The moment
+  form leaves the projection's moment out along every axis, periodic and
+  open, and so misses `Σ_i Z_i = Q I` by about 1e-3 e per atom.
+  `born_sum_rule=True` (default) shifts the mean to restore the rule, so a
+  neutral system feels no net field force. For the pair form the shift is
+  round-off. `born_sum_rule=False` reports the raw tensors.
 - `efield` (V/Å) adds the force `F_i = Z_iᵀ E`; it implies `compute_born`.
-  A checkpoint written in a field records the Born form, so a run in a field
-  cannot resume across the change from the pair form.
+  A checkpoint written in a field records `born_form`, so a run in a field
+  resumes only in the form it started in.
   The field force is not the gradient of an energy, so `E_tot` is not
   conserved under a field: use a thermostat.
 - `eps_inf` scales the reported charges and Born tensors by `√ε∞` (and hence
@@ -219,6 +223,25 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
   or local blocks for layers 2+), and are refused together with
   `compute_virial` (field) and a charge filter. A reference for any depth
   and the comparison with DFT: [evaluation.md](evaluation.md#born-charges-against-dft).
+
+## Models with dipoles, quadrupoles and induced terms
+
+A MACELR model with latent dipoles, quadrupoles, induced charges or induced
+dipoles ([multipoles.md](multipoles.md)) runs in the engine like any other,
+on one GPU or several (one interaction layer for several). `ev.results` then
+also holds `dipoles`, `kappa`, `atomic_polarizability`, `potential`,
+`field`, `induced_charges` and `induced_dipoles`, and with quadrupoles also
+`quadrupoles` and `field_gradient`. These are latent quantities in the
+model's units, so `Σ_i (u_i + Δu_i)` and `Σ_i α_i` come every step without a
+backward pass. The long-range step checks its inputs on the host at every
+call (it wraps the training term), so a step costs a few host reads more
+than a charge-only model's. With `compute_born=True` the results add
+`born_charge_q`, `born_charge_dq` and `born_charge_u` beside their total
+`born_charge`, as `born_charges_multipole` defines them. `born_form` sets the
+form of `born_charge_q` only. The two induced parts cost one backward pass
+per tensor row (up to nine). `eps_inf` must stay 1: these models turn latent
+into physical quantities with `√(ε∞/(1 + χ))` per frame, which the engine
+does not apply.
 
 ## Slabs
 
@@ -295,6 +318,4 @@ thousand atoms the kernels halve the step. Two-layer models gain more (up to
 
 LAMMPS (see [installation.md](installation.md)); wires (`pbc` with exactly one
 periodic axis); a short-range-only export of a MACELR model (its short-range
-part learned only the screened remainder of the Coulomb interaction);
-models with latent dipoles or induced terms, which the engine refuses: run
-them through `LongRangeCalculator` ([multipoles.md](multipoles.md)).
+part learned only the screened remainder of the Coulomb interaction).

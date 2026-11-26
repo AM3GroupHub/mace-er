@@ -1,4 +1,5 @@
-"""Readouts for latent dipoles, inverse hardness and polarizability (docs/multipoles.md).
+"""Readouts for latent dipoles, quadrupoles, inverse hardness and polarizability
+(docs/multipoles.md).
 
 Built as ChengUCB/mace's ``MACELES`` builds them (``extensions.py`` at
 ``0e868db``), one block per interaction layer, summed over layers with MACE's
@@ -16,6 +17,13 @@ feature-index rule:
   (``2e``, needs ``max_L >= 2``); and ``Σ_c w_c(s) v_c ⊗ v_c`` over the layer's
   vector channels after an equivariant linear map (``1o``,
   :class:`DyadicPolarizabilityBlock`).
+* ``Q`` -- per layer the same ``1o`` outer-product block with
+  unsigned weights (MACELES's ``LinearLesReadoutBlock`` with
+  ``make_w_pos=False``; the linear block, the user's choice of 2026-11-24)
+  plus, when the layer's features hold ``2e``, a ``1x2e`` linear readout
+  mapped to a symmetric tensor by e3nn's ``ReducedTensorProducts('ij=ji',
+  i='1o', filter_ir_out=['2e'])`` basis (``extensions.py:181-197``). The
+  same for every head. The model scales the sum and removes its trace.
 
 State-dict names follow mace-lr's ``remove_pt_head`` rule
 (tests/test_state_dict_keys.py): the per-head copies are ``*_readouts`` with
@@ -26,9 +34,9 @@ and ``shift``.
 With an enabled ``cueq_config`` every block is built with cuEquivariance's
 linear maps, the state dict keeps its keys, and the node features arrive in
 the config's layout: in ``ir_mul`` a ``1o`` segment of ``c`` channels is
-``(3, c)`` rather than e3nn's ``(c, 3)``, which only the ``1o`` part of α
-reads directly. The ``1x1o`` and ``1x0e + 1x2e`` outputs have one channel,
-so their layout is e3nn's either way.
+``(3, c)`` rather than e3nn's ``(c, 3)``, which only the ``1o`` parts of α and
+Q read directly. The ``1x1o``, ``1x2e`` and ``1x0e + 1x2e`` outputs have one
+channel, so their layout is e3nn's either way.
 """
 
 from __future__ import annotations
@@ -43,14 +51,28 @@ from mace.modules.wrapper_ops import Linear
 
 from .charge import copy_readout
 
-__all__ = ["DyadicPolarizabilityBlock", "MultipoleReadouts", "symmetric_basis"]
+__all__ = [
+    "DyadicPolarizabilityBlock",
+    "MultipoleReadouts",
+    "quadrupole_basis",
+    "symmetric_basis",
+]
 
 ALPHA_PARTS = ("0e", "1o", "2e")
+QUADRUPOLE_PARTS = ("1o", "2e")
 
 
 def symmetric_basis() -> torch.Tensor:
     """``(6, 3, 3)``: ``1x0e + 1x2e`` components to a symmetric 3x3 tensor (e3nn)."""
     return CartesianTensor("ij=ji").reduced_tensor_products().change_of_basis
+
+
+def quadrupole_basis() -> torch.Tensor:
+    """``(5, 3, 3)``: ``1x2e`` components to a symmetric traceless 3x3 tensor,
+    MACELES's ``change_of_basis_quads`` (e3nn's reduced tensor products)."""
+    return o3.ReducedTensorProducts(
+        "ij=ji", i="1o", filter_ir_out=["2e"]
+    ).change_of_basis
 
 
 class DyadicPolarizabilityBlock(torch.nn.Module):
@@ -132,8 +154,12 @@ class MultipoleReadouts(torch.nn.Module):
 
     ``forward(node_feats_list, node_heads, num_atoms_arange)`` returns the
     raw outputs ``{"dipoles": (N, 3), "kappa": (N,), "polarizability": (N,)
-    or (N, 3, 3)}`` (each present only when configured), summed over layers,
-    before the prefactors and the positivity maps, which belong to the model.
+    or (N, 3, 3), "quadrupoles": (N, 3, 3)}`` (each present only when
+    configured), summed over layers, before the prefactors, the positivity
+    maps and the quadrupoles' trace removal, which belong to the model.
+
+    ``quadrupoles`` is None (off) or ``{"parts": None | list}``: None takes
+    every part each layer's features allow, a list fixes them.
     """
 
     def __init__(
@@ -143,6 +169,7 @@ class MultipoleReadouts(torch.nn.Module):
         kappa: bool,
         polarizability: dict[str, Any] | None,
         cueq_config: Any = None,
+        quadrupoles: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
         layers = [_layer_irreps(r) for r in readouts]
@@ -198,6 +225,53 @@ class MultipoleReadouts(torch.nn.Module):
                     ]
                 )
         self.register_buffer("cartesian_basis", symmetric_basis(), persistent=False)
+        #: Latent quadrupoles: None unless configured, so a
+        #: model without them keeps its modules and state-dict keys.
+        self.quadrupole_1o_blocks = None
+        self.quadrupole_2e_blocks = None
+        if quadrupoles is not None:
+            self._build_quadrupoles(layers, quadrupoles.get("parts"), cueq_config)
+
+    def _build_quadrupoles(
+        self, layers: list[o3.Irreps], parts: list[str] | None, cueq_config: Any
+    ) -> None:
+        def has(irreps: o3.Irreps, ir: str) -> bool:
+            return o3.Irrep(ir) in [i for _, i in irreps]
+
+        if parts is None:  # MACELES's rule: every part the features allow
+            parts = [p for p in QUADRUPOLE_PARTS if all(has(i, p) for i in layers)]
+            if not parts:
+                raise ValueError(
+                    f"quadrupoles need 1o or 2e node features, got {[str(i) for i in layers]}"
+                )
+        for part in parts:
+            for irreps in layers:
+                if not has(irreps, part):
+                    raise ValueError(
+                        f"the {part} part of the quadrupoles needs {part} node "
+                        f"features, got {irreps}"
+                    )
+        if "1o" in parts:
+            self.quadrupole_1o_blocks = torch.nn.ModuleList(
+                [
+                    DyadicPolarizabilityBlock(irreps, False, cueq_config)
+                    for irreps in layers
+                ]
+            )
+        if "2e" in parts:
+            self.quadrupole_2e_blocks = torch.nn.ModuleList(
+                [
+                    LinearReadoutBlock(irreps, o3.Irreps("1x2e"), cueq_config)
+                    for irreps in layers
+                ]
+            )
+        self.register_buffer("quadrupole_basis", quadrupole_basis(), persistent=False)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        super().__setstate__(state)
+        for name in ("quadrupole_1o_blocks", "quadrupole_2e_blocks"):
+            if name not in self.__dict__ and name not in self._modules:
+                self.__dict__[name] = None  # saved before quadrupoles existed
 
     def forward(
         self,
@@ -212,6 +286,8 @@ class MultipoleReadouts(torch.nn.Module):
             or self.dipole_blocks
             or self.alpha_2e_blocks
             or self.alpha_1o_blocks
+            or self.quadrupole_1o_blocks
+            or self.quadrupole_2e_blocks
         )
 
         def feats(i: int) -> torch.Tensor:  # MACE's rule (models.py, readouts loop)
@@ -250,4 +326,18 @@ class MultipoleReadouts(torch.nn.Module):
                     for i, block in enumerate(self.alpha_1o_blocks):
                         alpha = alpha + block(feats(i))
                 out["polarizability"] = alpha
+        if (
+            self.quadrupole_1o_blocks is not None
+            or self.quadrupole_2e_blocks is not None
+        ):
+            n = node_heads.shape[0]
+            quad = node_feats_list[-1].new_zeros((n, 3, 3))
+            if self.quadrupole_1o_blocks is not None:
+                for i, block in enumerate(self.quadrupole_1o_blocks):
+                    quad = quad + block(feats(i))
+            if self.quadrupole_2e_blocks is not None:
+                basis = self.quadrupole_basis.to(quad.dtype)
+                for i, block in enumerate(self.quadrupole_2e_blocks):
+                    quad = quad + torch.einsum("ijk,ni->njk", basis, block(feats(i)))
+            out["quadrupoles"] = quad
         return out

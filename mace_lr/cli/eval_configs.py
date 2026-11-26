@@ -9,15 +9,18 @@ long-range part). ``--long_range`` swaps the model's runtime reciprocal
 settings first (e.g. ``'{"method": "ewald", "accuracy": 1e-8}'`` as a cross-check).
 ``--eps_inf`` writes ``MACE_charges`` times ``sqrt(eps_inf)`` (the convention
 of the calculator and the MD engine; energies and forces are unchanged), and
-for a model with dipoles or induced charges but no polarizability its
-``MACE_dipoles`` and ``MACE_induced_charges`` too.
+for a model with dipoles, quadrupoles or induced charges but no
+polarizability its ``MACE_dipoles``, ``MACE_quadrupoles`` and
+``MACE_induced_charges`` too.
 
 A model with dipoles or induced terms (docs/multipoles.md) adds the per-atom
 arrays ``MACE_dipoles``, ``MACE_kappa``, ``MACE_atomic_polarizability``
 (flattened to 9 columns when a tensor), ``MACE_potential``, ``MACE_field``,
-``MACE_induced_charges`` and ``MACE_induced_dipoles``. With a polarizability
-they stay latent, like its ``MACE_charges``, and ``--eps_inf`` adds
-``MACE_chi``, ``MACE_eps_e`` and the physical ``MACE_polarizability``
+``MACE_induced_charges`` and ``MACE_induced_dipoles``, and one with
+quadrupoles ``MACE_quadrupoles`` and ``MACE_field_gradient`` (9 columns). With
+a polarizability they stay latent, like its ``MACE_charges``, and
+``--eps_inf`` adds ``MACE_chi``, ``MACE_eps_e`` and the physical
+``MACE_polarizability``
 (9 numbers, A³) per frame.
 
 ``--neighbor_list`` (``auto``, the default, builds the graphs on the GPU with

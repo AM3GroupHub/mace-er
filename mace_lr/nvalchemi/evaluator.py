@@ -48,6 +48,7 @@ import torch
 
 from mace_lr.fitting.charge import PAULING_ELECTRONEGATIVITY, check_charge_filter
 from mace_lr.lr.cell import inverse_3x3
+from mace_lr.model.born import BORN_FORMS
 from mace_lr.nvalchemi.born import (
     field_force,
     screening_factor,
@@ -56,6 +57,7 @@ from mace_lr.nvalchemi.driver import (
     _check_options,
     _indexed_device,
     _to_host,
+    check_multipole_options,
     device_replicas,
     evaluate_partitioned,
 )
@@ -83,6 +85,25 @@ __all__ = [
 #: Below this the halo is no longer what is using the memory, so backing off
 #: further would trade real speed for nothing.
 MIN_AUTO_SKIN = 0.1
+
+#: Results that change sign with the charges: on the other branch of a
+#: trained head the charges, dipoles, potential, field and induced moments all
+#: flip together and the energy does not (``charge_sign``).
+ODD_IN_CHARGE = (
+    "charge",
+    "dE_dq",
+    "born_charge",
+    "born_charge_q",
+    "born_charge_dq",
+    "born_charge_u",
+    "dipoles",
+    "quadrupoles",
+    "potential",
+    "field",
+    "field_gradient",
+    "induced_charges",
+    "induced_dipoles",
+)
 
 #: Slot of the status word that the evaluator owns: a slab atom outside the
 #: cell along an open axis (the list's own slots are the ``STATUS_*`` ones).
@@ -238,18 +259,33 @@ class DistributedEvaluator:
     compute_born
         Also assemble Born effective charge tensors, available afterwards as
         ``results["born_charge"]`` with shape ``(natoms, 3, 3)``: the
-        ``∂P/∂r`` form of :mod:`mace_lr.model.born`, per edge
+        ``born_form`` of :mod:`mace_lr.model.born`, per edge
         (:mod:`mace_lr.nvalchemi.born`; docs/multipoles.md). The global
         total-charge projection is no obstacle: it enters the ``q_i delta``
         term, which arrives already projected; the derivative half uses the
         raw charges and is strictly local (the projection's moment is left
-        out along every axis, :mod:`mace_lr.model.born`).
+        out along every axis, :mod:`mace_lr.model.born`). A model with
+        dipoles or induced terms also reports the parts ``born_charge_q``,
+        ``born_charge_dq`` and ``born_charge_u``, whose sum is
+        ``born_charge``, as :func:`mace_lr.model.born.born_charges_multipole`
+        defines them. ``Z_dq`` and ``Z_u`` depend on every atom, so each
+        tensor row takes one more backward through every partition.
     born_sum_rule
         Shift the Born tensors' mean so that ``Σ_i Z_i = Q I`` (default). The
-        local ``∂P/∂r`` form leaves the projection's moment out, along every
-        axis, and misses the rule by about 1e-3 e per atom; without the shift
-        a neutral system in a field would feel a net force. ``False`` reports the
-        raw tensors.
+        pair form obeys the rule as it is, so the shift is round-off there.
+        The local ``∂P/∂r`` form leaves the projection's moment out, along
+        every axis, and misses the rule by about 1e-3 e per atom; without the
+        shift a neutral system in a field would feel a net force. ``False``
+        reports the raw tensors.
+    born_form
+        The form of the Born tensors (:data:`mace_lr.model.born.BORN_FORMS`):
+        ``"pair"`` (the default since 2026-11-24; form (B), qNEP's Eq. 28,
+        ``q_i I + ½ Σ_{dst=i} r ⊗ g − ½ Σ_{src=i} r ⊗ g``, ``main``'s form) or
+        ``"moment"`` (form (A), the local ``∂P/∂r``, the engine's from
+        2026-11-11 to 2026-11-24). Form (A) misses the acoustic sum rule
+        before the shift (``born_sum_rule``), so it is kept for tests and
+        comparisons. Only the charge part depends on the form. The field
+        force ``F_i = Z_iᵀ E`` takes the total ``Z``.
     compute_virial
         Also assemble the virial, exposed as :attr:`virial` (eV) and
         :attr:`stress` (eV/angstrom^3, ASE sign convention) after each call.
@@ -358,6 +394,7 @@ class DistributedEvaluator:
         eps_inf: float = 1.0,
         memory_headroom: float | None = 0.8,
         born_sum_rule: bool = True,
+        born_form: str = "pair",
         charge_filter: Any = None,
         edge_padding: str = "compact",
         response_mode: str = "retain",
@@ -386,6 +423,12 @@ class DistributedEvaluator:
         )
         #: Whether the Born tensors obey ``Σ_i Z_i = Q I`` (class docstring).
         self.born_sum_rule = bool(born_sum_rule)
+        if born_form not in BORN_FORMS:
+            raise ValueError(
+                f"born_form must be one of {BORN_FORMS}, got {born_form!r}"
+            )
+        #: The form of the Born tensors' charge part (class docstring).
+        self.born_form = born_form
         #: The model's device: the results are assembled and the forces kept here.
         self.home = next(model.parameters()).device
         self.atype = np.asarray(atype, dtype=np.int64).reshape(-1)
@@ -567,6 +610,8 @@ class DistributedEvaluator:
         #: Validated here so a typo fails at construction, not mid-run.
         screening_factor(eps_inf)
         self.eps_inf = float(eps_inf)
+        if model.has_long_range and model.has_multipoles:
+            check_multipole_options(self.compute_born, self.eps_inf, self.response_mode)
 
     def _charge_sign_atoms(self) -> torch.Tensor | None:
         """Atoms of the most electronegative element present: the ``"auto"``
@@ -1074,6 +1119,7 @@ class DistributedEvaluator:
                     compute_virial=self.compute_virial,
                     compute_born=self.compute_born,
                     born_sum_rule=self.born_sum_rule,
+                    born_form=self.born_form,
                     total_charge=self.total_charge,
                     total_charge_device=self._total_charge_dev,
                     eps_inf=self.eps_inf,
@@ -1267,7 +1313,8 @@ class DistributedEvaluator:
         return None if sign is None else float(sign)
 
     def _apply_charge_sign(self, out: dict) -> None:
-        """Put ``charge``, ``dE_dq`` and ``born_charge`` on the conventional branch."""
+        """Put the results odd in the charges (:data:`ODD_IN_CHARGE`) on the
+        conventional branch."""
         if out.get("charge") is None:
             return
         sign = self._charge_sign_t
@@ -1281,7 +1328,7 @@ class DistributedEvaluator:
             self._charge_sign_t = sign
         if isinstance(sign, float) and sign == 1.0:
             return
-        for key in ("charge", "dE_dq", "born_charge"):
+        for key in ODD_IN_CHARGE:
             if out.get(key) is not None:
                 out[key] = out[key] * sign
 

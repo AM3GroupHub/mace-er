@@ -5,8 +5,8 @@ with ``d_ij = r_j - r_i`` (minimum image along periodic axes), ``q`` the
 projected charges and ``q~`` the raw ones (before the total-charge
 projection):
 
-* ``"pair"``, deepmd-lr's definition and ``main``'s engine form
-  (:func:`mace_lr.nvalchemi.born.edge_born_response`), kept for comparison:
+* ``"pair"``, form (B), deepmd-lr's definition and ``main``'s engine form
+  (:func:`mace_lr.nvalchemi.born.edge_born_response`), the default:
 
   .. math::
       Z_{i,ab} = q_i \\delta_{ab} + \\tfrac12 \\sum_j d_{ij,a}
@@ -16,8 +16,8 @@ projection):
   It obeys the acoustic sum rule exactly, but it is the derivative of the
   charges' moment only when the charge flow is made of antisymmetric pair
   transfers.
-* ``"moment"``, the local ``∂P/∂r`` of ``P = Σ_j q_j r_j`` (docs/multipoles.md),
-  the MD engine's form:
+* ``"moment"``, form (A), the local ``∂P/∂r`` of ``P = Σ_j q_j r_j``
+  (docs/multipoles.md), for tests and comparisons:
 
   .. math::
       Z_{i,ab} = q_i \\delta_{ab} + \\sum_j d_{ij,a}
@@ -44,6 +44,12 @@ projection):
   model's ``polarization`` (``Σ_j q_j r_j`` there): the two differ by
   ``Σ_i (r_i − r̄) (∇_i Q̃ · v_i)`` and by the shift's current. Spectra are
   taken from the current.
+
+**The default form is ``"pair"``** since 2026-11-24, in
+:func:`born_charges_reference`, :func:`born_charges_multipole`'s ``Z_q`` and
+the MD engine (``born_form``). The moment form misses the acoustic sum rule
+before the shift, so it is kept for tests and comparisons. ``"moment"`` gives
+the ``∂P/∂r`` numbers of 2026-11-11 to 2026-11-24 wherever it is passed.
 
 Two ways to take the charges' Jacobian (``method``):
 
@@ -85,6 +91,8 @@ __all__ = [
     "BORN_METHODS",
     "born_charges_multipole",
     "born_charges_reference",
+    "phase_jacobian",
+    "phase_scalars",
 ]
 
 #: The forms of the charge part (module docstring).
@@ -371,16 +379,17 @@ def born_charges_reference(
     total_charge_key: str = "total_charge",
     n_atoms: int | None = None,
     rows_per_backward: int = 64,
-    form: str = "moment",
+    form: str = "pair",
     neighbor_list: str = "auto",
     method: str = "jacobian",
     sum_rule: bool = True,
 ) -> np.ndarray:
     """``(N, 3, 3)`` Born tensors (``eps_inf = 1``, the model's own sign).
 
-    ``form`` is ``"moment"`` (the local ``∂P/∂r``, the default since
-    2026-11-12, as ``born_charges_multipole``'s ``Z_q`` and the MD engine's)
-    or ``"pair"`` (qNEP's Eq. 28, ``main``'s engine form; module docstring). ``n_atoms`` restricts the result to the
+    ``form`` is ``"pair"`` (form (B), qNEP's Eq. 28; the default since
+    2026-11-24, as the MD engine's and ``born_charges_multipole``'s ``Z_q``)
+    or ``"moment"`` (form (A), the local ``∂P/∂r``; the default from
+    2026-11-12 to 2026-11-24; module docstring). ``n_atoms`` restricts the result to the
     first atoms (a supercell built with ``atoms.repeat`` lists the original
     cell first, so a model whose receptive field exceeds half the cell is
     evaluated on a supercell and read off its first image).
@@ -436,28 +445,57 @@ def _phase_polarization_jacobian(
     ``q_i δ_ab``. ``offset`` (constant, ``(N, 3)``) is added to the positions
     first: the unwrapping of a slab (:func:`_slab_offset`).
     """
+    grads = []
+    for re, im, theta in phase_scalars(charges, positions, cell, pbc, offset):
+        (g_re,) = torch.autograd.grad(re, positions, retain_graph=True)
+        g_im = None
+        if im is not None:
+            (g_im,) = torch.autograd.grad(im, positions, retain_graph=True)
+        grads.append((g_re, g_im, theta))
+    return phase_jacobian(grads, cell)
+
+
+def phase_scalars(
+    charges: torch.Tensor,
+    positions: torch.Tensor,
+    cell: torch.Tensor,
+    pbc: tuple[bool, ...],
+    offset: torch.Tensor | None = None,
+) -> list[tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]]:
+    """The scalars whose position gradients make :func:`_phase_polarization_jacobian`,
+    one triple per lattice axis: ``(Σ q cos θ, Σ q sin θ, θ)`` along a periodic
+    axis (``θ = 2π s``, detached), ``(Σ q s, None, None)`` along an open one.
+    The MD engine takes their gradients through its partitions instead."""
     inv = torch.linalg.inv(cell)
     frac = (positions if offset is None else positions + offset) @ inv
-    jac = torch.zeros(
-        positions.shape[0], 3, 3, dtype=positions.dtype, device=positions.device
-    )
+    out = []
     for k in range(3):
         if pbc[k]:
             theta = 2.0 * torch.pi * frac[:, k]
-            parts = (
-                (charges * torch.cos(theta)).sum(),
-                (charges * torch.sin(theta)).sum(),
+            out.append(
+                (
+                    (charges * torch.cos(theta)).sum(),
+                    (charges * torch.sin(theta)).sum(),
+                    theta.detach(),
+                )
             )
-            (g_re,) = torch.autograd.grad(parts[0], positions, retain_graph=True)
-            (g_im,) = torch.autograd.grad(parts[1], positions, retain_graph=True)
+        else:
+            out.append(((charges * frac[:, k]).sum(), None, None))
+    return out
+
+
+def phase_jacobian(grads: list, cell: torch.Tensor) -> torch.Tensor:
+    """``(N, 3, 3)`` from the gradients ``(g_re, g_im, θ)`` (or ``(g, None, None)``
+    along an open axis) of :func:`phase_scalars`' triples, in their order."""
+    g0 = grads[0][0]
+    jac = torch.zeros(g0.shape[0], 3, 3, dtype=g0.dtype, device=g0.device)
+    for k, (g_re, g_im, theta) in enumerate(grads):
+        if theta is not None:
             # P̃ = (Re + i Im) / (2πi); dephase by e^{-iθ_i}, keep the real part
-            th = theta.detach()[:, None]
+            th = theta[:, None]
             jac[:, k] = (g_im * torch.cos(th) - g_re * torch.sin(th)) / (2.0 * torch.pi)
         else:
-            (g,) = torch.autograd.grad(
-                (charges * frac[:, k]).sum(), positions, retain_graph=True
-            )
-            jac[:, k] = g
+            jac[:, k] = g_re
     return torch.einsum("kc,ikb->icb", cell, jac)
 
 
@@ -471,14 +509,16 @@ def born_charges_multipole(
     neighbor_list: str = "auto",
     method: str = "auto",
     sum_rule: bool = True,
+    form: str = "pair",
 ) -> dict[str, np.ndarray]:
     r"""Born tensors ``(N, 3, 3)`` of a model with dipoles or induced terms (docs/multipoles.md).
 
-    * ``Z_q`` -- the latent charges, ``∂P/∂r`` in the local moment form
-      (:func:`born_charges_reference` with ``form="moment"``), which leaves
-      the projection's moment out along every axis (module docstring);
-    * ``Z_q_pair`` -- the same charges in ``main``'s pair form, for
-      comparison only;
+    * ``Z_q`` -- the latent charges in ``form`` (:data:`BORN_FORMS`): the pair
+      form (B) by default since 2026-11-24, or ``"moment"``, the local
+      ``∂P/∂r`` (form (A)), which leaves the projection's moment out along
+      every axis (module docstring);
+    * ``Z_q_pair`` and ``Z_q_moment`` -- the same charges in each form, both
+      always reported, raw (without the sum-rule shift);
     * ``Z_dq`` -- the induced charges, which depend on every atom through Φ:
       the Berry-phase form at the smallest reciprocal vector per periodic axis
       (Eq. 28), the direct moment along open axes, so the exact
@@ -487,6 +527,9 @@ def born_charges_multipole(
       boundaries (three backward passes);
     * ``Z`` -- ``Z_q + Z_dq + Z_u``; ``Z_les`` -- LES's own form for comparison
       with the paper: the Berry phase of ``q + Δq`` (mean removed) plus ``Z_u``.
+
+    ``form="moment"`` gives the ``Z_q`` and ``Z`` this function returned
+    before 2026-11-24.
 
     Raw latent quantities (``eps_inf = 1``): physical Born charges are
     ``√ε_e Z`` (:func:`mace_lr.lr.induced.dielectric_scaling`). A slab is
@@ -509,10 +552,12 @@ def born_charges_multipole(
     does not fall with the system's size (module docstring). ``Z_dq`` and
     ``Z_u`` keep their exact non-local derivatives: the atom-wise ``Δq``
     depends on every atom through Φ along every axis, and its ``Z_dq`` grows
-    with a slab or cluster as the projection's moment would.
-    ``Z_q_pair`` obeys it exactly as it is; ``Z_les`` is left as LES
-    computes it.
+    with a slab or cluster as the projection's moment would. The pair form
+    obeys the rule exactly as it is, so its shift is round-off; ``Z_les`` is
+    left as LES computes it.
     """
+    if form not in BORN_FORMS:
+        raise ValueError(f"form must be one of {BORN_FORMS}, got {form!r}")
     if getattr(getattr(model, "lr_settings", None), "multipoles", False) is False:
         raise ValueError(
             "born_charges_multipole needs a model with dipoles or induced terms"
@@ -566,7 +611,7 @@ def born_charges_multipole(
     total_q = total_q - total_q.mean()
     z_les = _phase_polarization_jacobian(total_q, positions, cell, pbc, offset) + z_u
     as_np = lambda t: t.detach().cpu().numpy()  # noqa: E731
-    z_q, z_dq, z_u = charge["moment"], as_np(z_dq), as_np(z_u)
+    z_q, z_dq, z_u = charge[form], as_np(z_dq), as_np(z_u)
     if sum_rule:
         open_directions = as_np(
             _open_part(torch.eye(3, dtype=dtype, device=device), cell, pbc)
@@ -578,6 +623,7 @@ def born_charges_multipole(
     return {
         "Z_q": z_q,
         "Z_q_pair": charge["pair"],
+        "Z_q_moment": charge["moment"],
         "Z_dq": z_dq,
         "Z_u": z_u,
         "Z": z_q + z_dq + z_u,

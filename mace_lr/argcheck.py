@@ -13,6 +13,7 @@ The block is deepmd-lr's, pasteable between the two projects::
     induced_charge: {kappa_scale: 0.01, neutral: true, positive: true}
     induced_dipole: {alpha_scale: 0.01, anisotropic: true, alpha_irreps: 0e+1o+2e,
                      alpha_1o_weights_positive: false, positive: false}
+    quadrupole_net: {quadrupole_scale: 0.1, quadrupole_irreps: auto}  # optional: latent quadrupoles
 
 ``reciprocal`` is validated by building the term once (cross-method keys,
 spline order, slab/pbc pairing ... are refused there, in one place).
@@ -35,7 +36,11 @@ from mace_lr.fitting.charge import (
     DEFAULT_CHARGE_ENVELOPE,
     check_charge_filter,
 )
-from mace_lr.lr.term import build_long_range_energy, default_mesh_spacing
+from mace_lr.lr.term import (
+    MIN_QUADRUPOLE_SPLINE_ORDER,
+    build_long_range_energy,
+    default_mesh_spacing,
+)
 
 #: erfc(alpha * r_max) above this is a warning: the network is handed a tail.
 ALPHA_WARN_ERFC = 1e-3
@@ -59,7 +64,12 @@ _TOP_LEVEL_KEYS = (
     "dipole_net",
     "induced_charge",
     "induced_dipole",
+    "quadrupole_net",
 )
+#: The optional multipole blocks of ``long_range``, in config order.
+MULTIPOLE_BLOCKS = ("dipole_net", "induced_charge", "induced_dipole", "quadrupole_net")
+#: The parts a quadrupole is read from (docs/multipoles.md).
+QUADRUPOLE_PARTS = ("1o", "2e")
 
 
 def default_alpha(r_max: float) -> float:
@@ -233,6 +243,58 @@ class DipoleNetSettings(_DefaultsOnUnpickle):
 
 
 @dataclass
+class QuadrupoleNetSettings(_DefaultsOnUnpickle):
+    """Latent traceless quadrupoles ``Q_i`` (Cheng's ``use_quad``), docs/multipoles.md.
+
+    MACELES's readout (``extensions.py:181-197, 462-467`` at ``0e868db``):
+    per layer the weighted outer products of the ``1o`` channels (the linear
+    block, the user's choice of 2026-11-24) plus, when the features hold
+    ``2e``, a ``1x2e`` linear readout; summed, times ``quadrupole_scale``,
+    then made traceless.
+    """
+
+    #: Multiplies the summed parts (Cheng's ``output_scale``, shared with q and u).
+    quadrupole_scale: float = 0.1
+    #: ``auto``: every part the features allow (MACELES's rule); or a
+    #: '+'-joined subset of ``1o`` and ``2e``, refused when the features lack one.
+    quadrupole_irreps: str = "auto"
+
+    @property
+    def parts(self) -> list[str] | None:
+        """The fixed parts, or None for ``auto``."""
+        if self.quadrupole_irreps == "auto":
+            return None
+        return [p.strip() for p in self.quadrupole_irreps.split("+") if p.strip()]
+
+    @classmethod
+    def from_dict(cls, data: Any) -> QuadrupoleNetSettings | None:
+        settings = _from_block(cls, "quadrupole_net", data)
+        if settings is None:
+            return None
+        settings.quadrupole_scale = _finite_nonzero(
+            "quadrupole_net.quadrupole_scale", settings.quadrupole_scale
+        )
+        irreps = str(settings.quadrupole_irreps).strip()
+        if irreps != "auto":
+            parts = [p.strip() for p in irreps.split("+") if p.strip()]
+            bad = sorted(set(parts) - set(QUADRUPOLE_PARTS))
+            if bad or not parts or len(set(parts)) != len(parts):
+                raise ValueError(
+                    "quadrupole_net.quadrupole_irreps must be 'auto' or a '+'-joined "
+                    f"subset of 1o, 2e, got {settings.quadrupole_irreps!r}"
+                )
+            irreps = "+".join(p for p in QUADRUPOLE_PARTS if p in parts)
+        settings.quadrupole_irreps = irreps
+        return settings
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "quadrupole_scale": self.quadrupole_scale,
+            "quadrupole_irreps": self.quadrupole_irreps,
+        }
+
+
+@dataclass
 class InducedChargeSettings(_DefaultsOnUnpickle):
     """Induced charges ``Δq = −κ (Φ − μ_g)`` (docs/multipoles.md)."""
 
@@ -357,6 +419,8 @@ class LongRangeSettings(_DefaultsOnUnpickle):
     dipole_net: DipoleNetSettings | None = None
     induced_charge: InducedChargeSettings | None = None
     induced_dipole: InducedDipoleSettings | None = None
+    #: Latent quadrupoles; None (off, the default) or its settings.
+    quadrupole_net: QuadrupoleNetSettings | None = None
 
     @property
     def alpha(self) -> float:
@@ -364,17 +428,16 @@ class LongRangeSettings(_DefaultsOnUnpickle):
 
     @property
     def multipoles(self) -> bool:
-        """Whether any of dipoles, induced charges or induced dipoles is on."""
-        return any(
-            s is not None
-            for s in (self.dipole_net, self.induced_charge, self.induced_dipole)
-        )
+        """Whether any of dipoles, quadrupoles, induced charges or induced dipoles is on."""
+        return any(getattr(self, name) is not None for name in MULTIPOLE_BLOCKS)
 
     @property
     def needs_vector_features(self) -> bool:
         """Whether a readout reads l > 0 features, so the last layer must keep them."""
-        return self.dipole_net is not None or (
-            self.induced_dipole is not None and self.induced_dipole.needs_vectors
+        return (
+            self.dipole_net is not None
+            or self.quadrupole_net is not None
+            or (self.induced_dipole is not None and self.induced_dipole.needs_vectors)
         )
 
     @classmethod
@@ -411,17 +474,24 @@ class LongRangeSettings(_DefaultsOnUnpickle):
         dipole_net = DipoleNetSettings.from_dict(block.get("dipole_net"))
         induced_charge = InducedChargeSettings.from_dict(block.get("induced_charge"))
         induced_dipole = InducedDipoleSettings.from_dict(block.get("induced_dipole"))
+        quadrupole_net = QuadrupoleNetSettings.from_dict(block.get("quadrupole_net"))
         dims = reciprocal.get("mesh_dimensions")
         if (
-            any(s is not None for s in (dipole_net, induced_charge, induced_dipole))
+            any(
+                s is not None
+                for s in (dipole_net, induced_charge, induced_dipole, quadrupole_net)
+            )
             and reciprocal.get("method", "pme") == "pme"
             and reciprocal.get("mesh_spacing") is None
             and (dims is None or any(m is None for m in dims))
         ):
-            # Dipoles and induced terms need a finer mesh (term.MULTIPOLE_MESH_RULE);
-            # a model saved with its spacing keeps it.
+            # Dipoles and induced terms need a finer mesh (term.MULTIPOLE_MESH_RULE),
+            # quadrupoles a finer one still (term.QUADRUPOLE_MESH_RULE); a model
+            # saved with its spacing keeps it.
             reciprocal["mesh_spacing"] = default_mesh_spacing(
-                reciprocal["alpha"], multipoles=True
+                reciprocal["alpha"],
+                multipoles=True,
+                quadrupoles=quadrupole_net is not None,
             )
         # Build once: every cross-method / slab / spline refusal lives in the term.
         term = build_long_range_energy(reciprocal)
@@ -469,6 +539,7 @@ class LongRangeSettings(_DefaultsOnUnpickle):
             dipole_net=dipole_net,
             induced_charge=induced_charge,
             induced_dipole=induced_dipole,
+            quadrupole_net=quadrupole_net,
         )
         if settings.multipoles:
             settings.check_multipole_sum()
@@ -544,7 +615,7 @@ class LongRangeSettings(_DefaultsOnUnpickle):
             data["charge_filter"] = list(self.charge_filter)
         if self.charge_head_map:
             data["charge_head_map"] = dict(self.charge_head_map)
-        for name in ("dipole_net", "induced_charge", "induced_dipole"):
+        for name in MULTIPOLE_BLOCKS:
             block = getattr(self, name)
             if block is not None:
                 data[name] = block.to_dict()
@@ -564,6 +635,17 @@ class LongRangeSettings(_DefaultsOnUnpickle):
             raise ValueError(
                 "the chunked isolated kernel takes charges only; dipoles and induced "
                 "terms use the dense one (isolated_kernel: auto or dense)"
+            )
+        if (
+            self.quadrupole_net is not None
+            and method == "pme"
+            and int(self.reciprocal.get("spline_order", 6))
+            < MIN_QUADRUPOLE_SPLINE_ORDER
+        ):
+            raise ValueError(
+                f"quadrupoles need reciprocal.spline_order >= {MIN_QUADRUPOLE_SPLINE_ORDER} "
+                "(their forces use the third B-spline derivative), got "
+                f"{self.reciprocal.get('spline_order')}"
             )
 
     def charge_head_index(self, heads: list[str]) -> list[int]:

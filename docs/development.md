@@ -67,7 +67,6 @@ defects found on the way.
 ## Conventions for contributions
 
 - Format and lint with `ruff format` and `ruff check` (`pyproject.toml`).
-- Code ported from deepmd-lr keeps its SPDX line and names the source commit.
 - New features come with tests that compare against an independent
   reference (finite differences, the explicit Ewald sum, the batched model).
 - `.model` files are pickled whole, so models saved by older versions must

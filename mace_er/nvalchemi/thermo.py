@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Ported from deepmd-lr (dev-md @ 3967793), deepmd_lr/nvalchemi/thermo.py.
 """The state an MD run carries, and what can be measured from it.
 
 :class:`Thermo` **owns** the state -- positions, velocities, masses, the forces

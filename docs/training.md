@@ -79,7 +79,7 @@ The run writes MACE's usual outputs: `checkpoints/` (restartable with
 
 ## The `long_range` block
 
-deepmd-lr's block, so a file can be shared between the two packages:
+The block looks like this:
 
 ```yaml
 charge_net:
@@ -197,9 +197,8 @@ shared.
 - `heads_enabled: {name: false}` switches the long-range term off for a head
   (MACE's replay head `pt_head` is off by default).
 - `charge_head_map: {mace: dft}` makes head `mace` compute its charges with
-  head `dft`'s charge model: two label sources, one charge model (deepmd-lr's
-  `charge_same_as`). Reducing the model to one head (`mace_select_head`)
-  keeps the owner's charges.
+  head `dft`'s charge model: two label sources, one charge model. Reducing
+  the model to one head (`mace_select_head`) keeps the owner's charges.
 
 ## Fine-tuning
 
@@ -258,7 +257,7 @@ The projection onto the total charge adds one constant to every atom of a
 frame, `δ = (Q − Σ q_raw) / N`, so a constant in the raw charges is
 invisible to the energy and each material's raw offset is left free. Where
 two materials meet, different offsets turn into an interface dipole. The
-penalty pins them (deepmd-lr's `ener_lr`):
+penalty pins them:
 
 ```
 --charge_shift_weight 100           # weight × mean δ²

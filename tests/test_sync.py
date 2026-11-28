@@ -1,6 +1,6 @@
 """One evaluation, few downloads.
 
-Ported from deepmd-lr (dev-md @ 3967793, tests/test_sync.py). The step leaves
+The step leaves
 the host free: device results stay on the device, and the copies back are the
 small word at the end of ``DistributedEvaluator.__call__`` (energy, status
 flags, virial) plus what the edge layout costs. The counts are the contract:

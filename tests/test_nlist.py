@@ -1,9 +1,8 @@
 """The GPU-direct neighbour list must produce the exact edge graph.
 
-Ported from deepmd-lr (dev-md @ 3967793, tests/test_nlist.py). The oracle is
-ASE's ``primitive_neighbor_list`` (deepmd-lr used DeePMD-kit's dense
-``build_neighbor_graph``), with the same convention: ``edge_index = [src=j,
-dst=i]`` and ``edge_vec = x_j - x_i + S @ cell``. The list searches with
+The oracle is ASE's ``primitive_neighbor_list``, in the list's convention:
+``edge_index = [src=j, dst=i]`` and ``edge_vec = x_j - x_i + S @ cell``.
+The list searches with
 nvalchemiops' cell list and compacts the result with two Warp kernels of its
 own, so every convention it relies on -- the sign of the shift, which index
 is the centre, how images of a small box are counted, what happens past a

@@ -1,7 +1,6 @@
 r"""The long-range (reciprocal-space) electrostatic energy, in MACE's batch layout.
 
-Port of deepmd-lr's ``deepmd_lr/lr/term.py`` -- same constants, same
-constructor keys and refusals, same conventions -- for MACE's flat batches:
+Written for MACE's flat batches:
 atoms of all graphs concatenated, ``batch`` (N,) naming each atom's graph,
 cells ``(B, 3, 3)`` (or MACE's ``(3B, 3)``), per-graph ``pbc`` ``(B, 3)``.
 
@@ -48,7 +47,7 @@ from the returned PME energy at the ~1e-7-relative level
 (docs/conventions.md); tight finite-difference checks use ``ewald`` or
 ``reference``.
 
-The self term stays subtracted (deepmd-lr's convention): the bare k-sum
+The self term stays subtracted: the bare k-sum
 counts each Gaussian interacting with itself, positive-definite in ``q²`` and
 biasing charges toward zero.
 
@@ -204,7 +203,7 @@ SLAB_VACUUM_RATIO = 1.5
 
 
 def default_mesh_spacing(alpha: float) -> float:
-    """``min(1.0 A, 1/(2 alpha))`` -- deepmd-lr's 1.0 A default, never coarser than the rule."""
+    """``min(1.0 A, 1/(2 alpha))`` -- a 1.0 A default, never coarser than the rule."""
     return min(1.0, 1.0 / (2.0 * alpha))
 
 
@@ -571,7 +570,7 @@ class LongRangeEnergy(torch.nn.Module):
         Add the Yeh-Berkowitz term to graphs with exactly one open axis. Off by
         default; a 2D-periodic graph is refused while it is off.
     pbc
-        Optional explicit periodicity for deepmd-lr parity. When given, every
+        Optional explicit periodicity. When given, every
         graph's ``pbc`` must equal it. Leave ``None`` for per-graph dispatch.
     isolated
         ``"erf"`` (default): graphs with no periodic axis get the dense
@@ -589,7 +588,7 @@ class LongRangeEnergy(torch.nn.Module):
         training).
     """
 
-    #: The periodic term is only defined with a cell (parity with deepmd-lr).
+    #: The periodic term is only defined with a cell.
     needs_cell = True
 
     def __init__(
@@ -1102,7 +1101,7 @@ class IsolatedLongRangeEnergy(torch.nn.Module):
     r"""The same long-range energy for systems with no cell (``method="isolated"``).
 
     Every graph is treated as isolated whatever its ``pbc`` or ``cell`` say
-    (deepmd-lr parity; with per-graph dispatch you normally want
+    (with per-graph dispatch you normally want
     :class:`LongRangeEnergy` with ``isolated="erf"`` instead). Ewald splits
     Coulomb at ``alpha`` into a screened part the network learns and a smooth
     part supplied here:

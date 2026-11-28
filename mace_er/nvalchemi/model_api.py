@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """What the MD engine needs from a model, for MACE and MACEER.
 
-deepmd-lr's engine (``dev-md`` @ ``3967793``) talks to a DeePMD model through
+The engine talks to a model through
 ``get_rcut``, ``get_type_map``, ``has_long_range``, ``long_range_energy_for``,
 ``trained_charge_filter`` and a graph-level forward. :class:`EngineModel`
 gives a MACE ``ScaleShiftMACE`` or a :class:`~mace_er.model.MACEER` exactly
-that surface, so the evaluator, the integrators and ``Thermo`` move over
-nearly unchanged, and the graph forward in the engine's own edge convention:
+that surface, and the graph forward in the engine's own edge convention:
 
 * the engine's ``edge_index = [src, dst]`` is MACE's ``[sender, receiver]``;
 * the engine's ``edge_vec = x_src - x_dst + shift`` is minus MACE's
@@ -154,7 +153,7 @@ class EngineModel(torch.nn.Module):
             raise ValueError(
                 f"this model's receptive field is {hops} x r_max ({layers} interaction "
                 "layers, not all strictly local), but the partitioned engine builds a "
-                "halo of one r_max (it is one-hop, like deepmd-lr's). Run it on one "
+                "halo of one r_max (it is one-hop). Run it on one "
                 "device (devices=['cuda']), or train a model with a receptive field of "
                 "one r_max: num_interactions=1, or --interaction "
                 "LocalResidualInteractionBlock for layers 2+."

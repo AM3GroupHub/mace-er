@@ -1,7 +1,7 @@
 """Born effective charges of the batched model by explicit autograd, any depth.
 
-The engine's Born tensor (:mod:`mace_er.nvalchemi.born`, deepmd-lr's
-definition) is the local, translation-invariant
+The engine's Born tensor (:mod:`mace_er.nvalchemi.born`) is the local,
+translation-invariant
 
 .. math::
     Z_{i,ab} = q_i \\delta_{ab} + \\tfrac12 \\sum_j d_{ij,a}

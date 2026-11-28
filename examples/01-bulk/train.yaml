@@ -29,8 +29,8 @@ clip_grad: 10.0
 default_dtype: float64
 seed: 1
 
-# deepmd-lr's `long_range` block, nested here (`lr_arguments: long_range.yaml`
-# would read it from a file of its own, one deepmd-lr can share).
+# The `long_range` block, nested here (`lr_arguments: long_range.yaml`
+# would read it from a file of its own).
 lr_arguments:
   charge_net:
     type: copy_readouts        # one copy of every MACE energy readout (default); or `mlp`

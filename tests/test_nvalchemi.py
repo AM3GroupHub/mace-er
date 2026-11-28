@@ -1,10 +1,8 @@
 """The partitioned engine reproduces the serial model.
 
-Ported from deepmd-lr (dev-md @ 3967793, tests/test_nvalchemi.py). The
-partitioner, halo, skin and memory classes are deepmd-lr's with import edits;
-the long-range, evaluator, slab, mesh, shared-model and image classes compare
-with MACEER's batched forward (``tests.engine_fixture.serial``) instead of
-DeePMD's serial model; the depth and mode classes are new: a model with more
+The long-range, evaluator, slab, mesh, shared-model and image classes compare
+with MACEER's batched forward (``tests.engine_fixture.serial``); the depth
+and mode classes check that a model with more
 than one interaction layer is refused on two or more partitions and runs on
 one, and the compact/masked edge axes and the retain/recompute responses
 agree.

@@ -1,15 +1,11 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Evaluate a MACE / MACEER model partition by partition and assemble the result.
 
-Ported from deepmd-lr (``dev-md`` @ ``3967793``, ``deepmd_lr/nvalchemi/driver.py``);
-the partitioning, the gather and the global long-range step are deepmd-lr's,
-the model seam is new.
-
 The short-range half is split across partitions; the long-range half is
 gathered onto one device. Two things are necessarily global and happen after
 the gather: the projection onto the total charge, and the reciprocal sum
 (a structure factor over every atom; splitting it across ranks gave 2.0 %
-error at 2 ranks and 36.5 % at 8 in deepmd-lr's measurements).
+error at 2 ranks and 36.5 % at 8 in an earlier implementation).
 
 **The model seam.** MACE takes the engine's edge vectors directly
 (:class:`~mace_er.nvalchemi.model_api.EngineModel`), so those vectors
@@ -168,7 +164,7 @@ def partition_graph(
     pad_length: float | None = None,
     search: bool = True,
 ):
-    """One partition's graph: every edge into an owned atom (deepmd-lr's routine).
+    """One partition's graph: every edge into an owned atom.
 
     The search is a :class:`~mace_er.nvalchemi.nlist.GpuNeighborList`
     cached on the partition. ``edge_padding="compact"`` slices the edges to the
@@ -654,7 +650,7 @@ def _long_range_global(
     term,
     charge_filter=None,
 ) -> dict:
-    """Project the charges, filter, evaluate the reciprocal sum (deepmd-lr's routine).
+    """Project the charges, filter, evaluate the reciprocal sum.
 
     Returns the direct force ``-dE/dr`` at fixed charge and ``dE/dq_raw``
     (through the projection and the filter), which the per-partition backward

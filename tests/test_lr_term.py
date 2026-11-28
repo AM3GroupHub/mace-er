@@ -506,7 +506,7 @@ class TestStress:
         assert 1e-8 <= residual <= 1e-4, residual
 
     def test_detached_k_vectors_break_the_ewald_virial(self, device, monkeypatch):
-        """Reciprocal vectors must deform with the cell (deepmd-lr's lesson)."""
+        """Reciprocal vectors must deform with the cell."""
         original = term_module.generate_k_vectors_ewald_summation
         monkeypatch.setattr(
             term_module,
@@ -680,7 +680,7 @@ class TestInvariances:
 
 # ====================================================================
 class TestMeshChoice:
-    """A spacing-derived mesh is a step function of the cell (deepmd-lr's TestMeshChoice)."""
+    """A spacing-derived mesh is a step function of the cell."""
 
     @staticmethod
     def _scaling_derivative(term, pos, q, cell, eps):

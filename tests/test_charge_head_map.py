@@ -1,4 +1,4 @@
-"""``charge_head_map`` (deepmd-lr ``charge_same_as``).
+"""``charge_head_map``: one charge model for several heads.
 
 A head mapped to an owner computes its charges with the owner's charge head:
 two label sources (``dft``, ``mace``) share one charge model while keeping

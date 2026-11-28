@@ -1,6 +1,6 @@
-"""The trained charge filter (deepmd-lr ``long_range.charge_filter``).
+"""The trained charge filter (``long_range.charge_filter``).
 
-Pinned, as in deepmd-lr's ``test_charge_filter.py``: small charges exactly
+Pinned: small charges exactly
 zero, each graph's total kept (neutral and charged), a graph with nothing
 above the threshold handled as the plain projection would, the weight C³,
 bad settings refused; forces are minus the gradient of the filtered energy;

@@ -5,7 +5,7 @@ with ``g_e = d raw / d r_e`` from one VJP per partition (exact for a
 receptive field of one r_max: one MACE layer, or local blocks for layers 2+;
 every test runs for both). Pinned: the acoustic sum rule (``sum_i Z_i = Q I``), the dipole
 pair formula assembled by hand from a finite-difference jacobian of the raw
-charges (deepmd-lr's check; this Z is by design not the dipole derivative),
+charges (this Z is by design not the dipole derivative),
 translation invariance, partitioned = serial, rotation
 covariance, the field force, the CSR kernel against the scatter, and the
 refusal for deeper models.
@@ -53,12 +53,12 @@ def test_acoustic_sum_rule(model, total):
 
 
 def test_matches_a_pairwise_assembly_from_finite_differences(model):
-    """deepmd-lr's check: the one-VJP edge sums equal the pair formula by hand.
+    """The one-VJP edge sums equal the pair formula by hand.
 
     ``Z_i = q_i I + 1/2 sum_j (r_ji (x) d raw_i / d r_j - r_ij (x) d raw_j / d r_i)``,
     the jacobian of the raw charges by finite differences. This Z is by
-    design not the derivative of ``sum_j q_j r_j`` (deepmd-lr ``born.py``:
-    the centroid term is dropped, being undefined under periodic boundaries),
+    design not the derivative of ``sum_j q_j r_j`` (the
+    centroid term is dropped, being undefined under periodic boundaries),
     so the dipole is not the reference. A cluster in a big box keeps every
     pair on one image.
     """

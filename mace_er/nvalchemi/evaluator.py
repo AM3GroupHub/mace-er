@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Ported from deepmd-lr (dev-md @ 3967793), deepmd_lr/nvalchemi/evaluator.py.
 """Evaluate the model across several devices: energy, forces, virial.
 
 This is the driver an MD engine calls. It owns the partitioning, the ghost

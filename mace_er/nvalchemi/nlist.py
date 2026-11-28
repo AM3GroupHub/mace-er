@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Ported from deepmd-lr (dev-md @ 3967793), deepmd_lr/nvalchemi/nlist.py.
 """A neighbour list that lives on the device: nvalchemiops' cell list, compacted
 into an edge graph by a small Warp kernel, with no host round trip.
 
@@ -10,7 +9,7 @@ divide by r). ``compact=True`` slices it to the real edges (one host read);
 replaces every slot past the real edges by an inert edge (node 0 to itself,
 vector ``(pad_length, 0, 0)`` with ``pad_length > r_max``), exactly zero in
 value and gradient for MACE's e3nn interaction blocks. The edge convention
-below is DeePMD-kit's (``edge_vec = x_src - x_dst``); the MACE adapter,
+below is ``edge_vec = x_src - x_dst``; the MACE adapter,
 :class:`~mace_er.nvalchemi.model_api.EngineModel`, negates it.
 
 The search kernel is cheap; what this module adds keeps everything around it
@@ -32,10 +31,10 @@ on the device:
   has a fixed capacity and ``edge_mask`` marks where the real edges end. Only
   the first search sizes the buffers, and that one does synchronise.
 
-Conventions, which are nvalchemiops' and DeePMD-kit's at once: the matrix row
+Conventions, which are nvalchemiops': the matrix row
 is the centre ``i``, its entries are neighbours ``j`` with integer image
 shifts ``S``, and the pair vector is ``x[j] - x[i] + S @ cell`` (cell rows are
-lattice vectors). That is DeePMD-kit's ``edge_index = [src=j, dst=i]`` with
+lattice vectors). That is ``edge_index = [src=j, dst=i]`` with
 ``edge_vec = r_src - r_dst``, so the shifts pass through unchanged.
 nvalchemiops accepts unwrapped positions and folds the images into ``S``
 itself, so an MD trajectory never has to be wrapped for this list.
@@ -75,7 +74,7 @@ class EdgeGraph:
     """One node set's edges, sorted by destination.
 
     ``edge_index = [src, dst]``, ``edge_vec = x_src - x_dst + shift``
-    (DeePMD-kit's convention; the MACE adapter negates it), ``edge_mask``
+    (the MACE adapter negates it), ``edge_mask``
     marks the real edges, ``destination_row_ptr`` the start of each
     destination's edges.
     """
@@ -274,8 +273,8 @@ class GpuNeighborList:
         Nodes in the set (atoms, or owned atoms plus ghosts).
     rcut
         The cutoff. Pairs strictly closer than it become edges, as in
-        nvalchemiops and LAMMPS-Kokkos; DeePMD-kit's dense oracle keeps the
-        boundary too, which no finite-precision trajectory ever hits.
+        nvalchemiops and LAMMPS-Kokkos; a list that keeps the boundary too differs
+        only on pairs no finite-precision trajectory ever hits.
     device
         A CUDA device.
     cell

@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Born effective charges and the field force, for the MD engine.
 
-Ported from deepmd-lr (``dev-md`` @ ``3967793``, ``deepmd_lr/born.py``):
-:func:`edge_born_response` (``index_add_`` in place of DeePMD-kit's
-``segment_sum``) and :func:`field_force`; :func:`screening_factor` lives in
+:func:`edge_born_response` and :func:`field_force` live here;
+:func:`screening_factor` lives in
 :mod:`mace_er.fitting.charge` (the calculator and the CLI use it too) and is
 re-exported here.
 

@@ -8,7 +8,7 @@ Two flavours (``charge_net.type``):
   (hidden ``len(heads) x MLP_irreps``, per-head masked) for the last, summed
   over layers with MACE's own feature-index rule. One latent charge per atom
   *per head*; the physics kernel and ``alpha`` are shared.
-* ``mlp`` -- deepmd-lr's shape: a single non-linear readout on the last
+* ``mlp`` -- a single non-linear readout on the last
   layer's scalar features with hidden width ``len(heads) x neuron[-1]``. In
   multi-head mode ``neuron[-1]`` must equal the energy readout's MLP width,
   because MACE's ``remove_pt_head`` reshapes every ``readouts``-named weight
@@ -47,8 +47,8 @@ def project_to_total_charge(
     """Shift every graph's charges uniformly so they sum to ``total_charge`` exactly.
 
     ``q_i = q̃_i + (Q_g − Σ_j q̃_j) / N_g`` -- exact, differentiable,
-    permutation-equivariant; the same form as deepmd-lr's
-    ``project_to_total_charge`` and MACE's ``AtomicDielectricMACE``.
+    permutation-equivariant; the same form as MACE's
+    ``AtomicDielectricMACE``.
     """
     return q_raw + projection_shift(q_raw, batch, total_charge, num_graphs)[batch]
 
@@ -61,7 +61,7 @@ def projection_shift(
 ) -> torch.Tensor:
     """Per-graph uniform shift the projection applies, ``(Q_g − Σ_j q̃_j) / N_g``, shape ``(G,)``.
 
-    What deepmd-lr's ``ener_lr`` neutrality loss penalises: a head that already
+    What the neutrality loss penalises: a head that already
     predicts the right total needs no shift.
     """
     ones = torch.ones_like(q_raw)
@@ -73,7 +73,7 @@ def projection_shift(
 def check_charge_filter(charge_filter: Any) -> tuple[float, float] | None:
     """Validate ``charge_filter = (c_t, delta)``: finite, ``0 < delta <= c_t``.
 
-    ``None`` and ``False`` both return None (no filter). deepmd-lr's rule.
+    ``None`` and ``False`` both return None (no filter).
     """
     if charge_filter is None or charge_filter is False:
         return None
@@ -96,7 +96,7 @@ def charge_filter_weight(
     """0 for ``|q| <= c_t − delta``, 1 for ``|q| >= c_t + delta``, C³ between.
 
     ``y = 35u⁴ − 84u⁵ + 70u⁶ − 20u⁷`` with ``u = (|q| − c_t + delta) / (2 delta)``
-    clipped to [0, 1] (deepmd-lr ``a001798``).
+    clipped to [0, 1].
     """
     u = torch.clamp((charge.abs() - (c_t - delta)) / (2.0 * delta), 0.0, 1.0)
     u2 = u * u
@@ -112,7 +112,7 @@ def filter_charges(
 ) -> torch.Tensor:
     r"""Switch small charges off, smoothly, and restore each graph's total on the rest.
 
-    Flat-layout port of deepmd-lr's ``filter_charges``. With weights ``y_i``
+    With weights ``y_i``
     from :func:`charge_filter_weight`,
 
     .. math:: q'_i = y_i q_i + y_i (Q_g - \sum_j y_j q_j) / \sum_j y_j ,

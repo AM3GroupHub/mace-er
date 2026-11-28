@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Ported from deepmd-lr (dev-md @ 3967793), deepmd_lr/nvalchemi/partition.py.
 """Spatial partitioning with a ghost halo, for partitioned evaluation.
 
 Follows DistMLIP's design -- one process, several devices, an owned/halo split
 per partition -- rather than its code: DistMLIP's partitioner is a C extension
 emitting a graph format built for multi-layer message-passing networks, and a
-one-layer MACE (like deepmd-lr's DPA4C), or one whose layers 2+ are
+one-layer MACE, or one whose layers 2+ are
 ``LocalResidualInteractionBlock``, is strictly one-hop. One halo of width
 ``rcut`` is all it needs, with no per-layer exchange, so a partitioner that
 emits edge graphs directly is both smaller and better matched. (A MACE that

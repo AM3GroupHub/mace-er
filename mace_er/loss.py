@@ -1,8 +1,8 @@
-"""Charge-neutrality penalty: deepmd-lr's ``ener_lr`` for MACE's losses.
+"""Charge-neutrality penalty for MACE's losses.
 
 The projection onto the total charge adds one constant per graph to the raw
 charges, so a constant in the raw charges is invisible to the energy and a
-material's raw offset is left free. deepmd-lr met the consequence on a C/Si
+material's raw offset is left free. The consequence showed on a C/Si
 model (raw +0.8496 e in diamond, +0.8466 e in silicon): harmless in each bulk,
 but at an interface the projection subtracts the common mean and leaves a
 separation that grows with thickness. The penalty pins the free constant:

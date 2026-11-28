@@ -4,7 +4,7 @@
 # cannot change on trained weights); the charge head is transferred with the
 # readouts.
 name: water_ft
-model: MACELR
+model: MACEER
 lr_arguments: long_range.yaml
 foundation_model: water_lr.model
 multiheads_finetuning: false

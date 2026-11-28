@@ -17,12 +17,12 @@ import pytest
 import torch
 from ase.neighborlist import primitive_neighbor_list
 
-from mace_lr.nvalchemi.nlist import (
+from mace_er.nvalchemi.nlist import (
     STATUS_EDGE_OVERFLOW,
     STATUS_MATRIX_OVERFLOW,
     GpuNeighborList,
 )
-from mace_lr.nvalchemi.partition import partition_system
+from mace_er.nvalchemi.partition import partition_system
 from tests.engine_fixture import DEVICE, as_slab, atoms_of, frame, frame_np, tensors_of
 
 pytestmark = pytest.mark.skipif(
@@ -235,7 +235,7 @@ class TestBuffers:
         """An estimate that already holds the first count, but by less than
         the 1.2x margin, is widened to the margin; it used to be kept, and a
         run then overflowed as the per-row maximum crept up."""
-        from mace_lr.nvalchemi.nlist import _round_up
+        from mace_er.nvalchemi.nlist import _round_up
 
         for n_mol in (16, 32, 64, 96):
             coord, _, cell = frame(n_mol=n_mol, box=14.0)

@@ -22,16 +22,16 @@ import numpy as np
 import pytest
 import torch
 
-import mace_lr.lr.term as term_module
-from mace_lr.lr import (
+import mace_er.lr.term as term_module
+from mace_er.lr import (
     MAX_SPLINE_ORDER,
     IsolatedLongRangeEnergy,
     LongRangeEnergy,
     build_long_range_energy,
     classify_pbc,
 )
-from mace_lr.lr.reference import realspace_erfc_energy
-from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from mace_er.lr.reference import realspace_erfc_energy
+from mace_er.units import COULOMB_CONSTANT_EV_A as KE
 from tests.oracles.ewald_numpy import reciprocal_reference
 from tests.oracles.point_charges import MADELUNG_NACL, nacl, random_neutral
 

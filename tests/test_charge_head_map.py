@@ -14,9 +14,9 @@ import pytest
 import torch
 from mace.tools import scripts_utils
 
-from mace_lr import register
-from mace_lr.argcheck import LongRangeSettings
-from mace_lr.model import MACELR
+from mace_er import register
+from mace_er.argcheck import LongRangeSettings
+from mace_er.model import MACEER
 from tests.model_utils import REFERENCE_LR as LR
 from tests.model_utils import lr_args, make_model, rocksalt, to_batch, water_box
 
@@ -68,7 +68,7 @@ def test_remove_pt_head_keeps_the_owners_charges(charge_net):
     ref = _out(model, "mace")
     with pytest.warns(UserWarning, match="charge_head_map"):
         single = scripts_utils.remove_pt_head(model, "mace")
-    assert isinstance(single, MACELR) and single.heads == ["mace"]
+    assert isinstance(single, MACEER) and single.heads == ["mace"]
     assert single.lr_settings.charge_head_map == {}
     out = single(to_batch(_frames(), heads=("mace",)), compute_force=True)
     for key in ("charges", "energy", "forces"):
@@ -88,7 +88,7 @@ def test_round_trip_and_buffers():
     assert "lr_charge_head_index" not in model.state_dict()
     config = scripts_utils.extract_config_mace_model(model)
     assert config["lr_arguments"]["charge_head_map"] == {"mace": "dft"}
-    rebuilt = MACELR(**config)
+    rebuilt = MACEER(**config)
     rebuilt.load_state_dict(model.state_dict())
     torch.testing.assert_close(
         _out(rebuilt, "mace")["charges"],

@@ -19,7 +19,7 @@ from ase import units
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.md.verlet import VelocityVerlet
 
-from mace_lr.ase import LongRangeCalculator
+from mace_er.ase import LongRangeCalculator
 from tests.model_utils import make_model
 from tests.paths import WATER20
 

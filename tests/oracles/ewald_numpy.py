@@ -23,7 +23,7 @@ import math
 import numpy as np
 
 #: Independent Coulomb constant literal (eV*A/e^2), deliberately NOT imported
-#: from mace_lr.units so that a wrong constant there is caught.
+#: from mace_er.units so that a wrong constant there is caught.
 K_E_EV_A = 14.399645351950541
 
 

@@ -1,13 +1,13 @@
-"""One interaction layer: what a strictly local MACELR needs.
+"""One interaction layer: what a strictly local MACEER needs.
 
 mace-torch 0.3.15 stores ``MLP_irreps = 1`` (an int) in the config of every
 one-layer model, so ``remove_pt_head`` crashes on every one-layer multi-head
 model (``model_config["MLP_irreps"].count((0, 1))``). The vendored
 ``extract_config_mace_model`` stores a real Irreps instead, whose scalar count
-is the per-head width of the only MLP a one-layer MACELR can have: an ``mlp``
+is the per-head width of the only MLP a one-layer MACEER can have: an ``mlp``
 charge head (``remove_pt_head`` re-slices ``linear_1`` with that width).
 ``use_last_readout_only`` with one layer builds a model with no readouts at
-all; MACELR, ``energy_mlp_width`` and the CLI refuse it.
+all; MACEER, ``energy_mlp_width`` and the CLI refuse it.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from e3nn import o3
 from mace.tools import scripts_utils
 from mace.tools.scripts_utils import remove_pt_head
 
-from mace_lr.fitting.charge import energy_mlp_width
-from mace_lr.model import MACELR
+from mace_er.fitting.charge import energy_mlp_width
+from mace_er.model import MACEER
 from tests.model_utils import (
     REFERENCE_LR,
     base_config,
@@ -56,7 +56,7 @@ class TestExtractConfig:
         assert isinstance(config["MLP_irreps"], o3.Irreps)
         assert config["MLP_irreps"].count((0, 1)) == width
         assert config["gate"] is None and config["num_interactions"] == 1
-        rebuilt = MACELR(**config)
+        rebuilt = MACEER(**config)
         rebuilt.load_state_dict(model.state_dict())
         data = to_batch([water_box(4, 6.0, 0)], heads=HEADS, head_names=["Default"])
         a = model(data, compute_force=True)
@@ -92,7 +92,7 @@ class TestRemovePtHead:
         out = model(data_two, compute_force=True)
         with pytest.warns(UserWarning, match="does not have"):
             single = remove_pt_head(model, "Default").to(device)  # MACE rebuilds on CPU
-        assert isinstance(single, MACELR) and single.heads == ["Default"]
+        assert isinstance(single, MACEER) and single.heads == ["Default"]
         assert int(single.num_interactions.item()) == 1
         assert len(single.readouts) == 1 and len(single.charge_readouts) == 1
         data_one = to_batch(frames, heads=("Default",), device=device)
@@ -102,9 +102,9 @@ class TestRemovePtHead:
 
 
 class TestUseLastReadoutOnly:
-    def test_macelr_refuses_one_layer_with_no_readouts(self):
+    def test_maceer_refuses_one_layer_with_no_readouts(self):
         with pytest.raises(ValueError, match="use_last_readout_only"):
-            MACELR(
+            MACEER(
                 lr_arguments=REFERENCE_LR,
                 **base_config(num_interactions=1, use_last_readout_only=True),
             )
@@ -114,7 +114,7 @@ class TestUseLastReadoutOnly:
             energy_mlp_width(torch.nn.ModuleList(), 1)
 
     def test_cli_refuses_the_flag_for_every_model(self):
-        from mace_lr.cli.run_train import prepare_args
+        from mace_er.cli.run_train import prepare_args
 
         args = argparse.Namespace(
             use_last_readout_only=True,

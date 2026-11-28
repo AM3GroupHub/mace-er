@@ -1,7 +1,7 @@
 """The training CLI end to end (subprocess, real files, GPU).
 
 Each run trains the 20-frame water example for a few epochs. Asserted: the
-alias is exercised, the model is a MACELR, checkpoints and the pickled model
+alias is exercised, the model is a MACEER, checkpoints and the pickled model
 are written, the validation loss goes down from the initial evaluation, the
 long-range metrics are logged, --restart_latest resumes, a changed alpha on
 restart is refused, EMA/SWA pass the stage-two switch with a smooth mean|q|,
@@ -26,7 +26,7 @@ def test_example_configs_are_complete_runs(monkeypatch):
     """Every example YAML parses as a whole run of the training CLI (no training)."""
     from mace.tools.arg_parser import build_default_arg_parser
 
-    from mace_lr.register import extend_arg_parser, read_lr_arguments
+    from mace_er.register import extend_arg_parser, read_lr_arguments
 
     parser = extend_arg_parser(build_default_arg_parser())
     examples = {
@@ -38,7 +38,7 @@ def test_example_configs_are_complete_runs(monkeypatch):
         for name in names:
             args = parser.parse_args(["--config", name])
             block = read_lr_arguments(args.lr_arguments)
-            assert (block is not None) == (args.model == "MACELR"), name
+            assert (block is not None) == (args.model == "MACEER"), name
             if block is not None:
                 assert block["reciprocal"]["alpha"] == 0.4, name
 
@@ -49,7 +49,7 @@ def test_train_restart_and_alpha_refusal(tmp_path):
     result = run_train(work, "--max_num_epochs", "2")
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
     log = result.stdout + result.stderr
-    assert "model requested MACELR" in log and "Building MACELR" in log
+    assert "model requested MACEER" in log and "Building MACEER" in log
     assert glob.glob(str(work / "checkpoints" / "smoke_run-1_epoch-*.pt"))
     model_file = work / "smoke.model"
     assert model_file.exists()
@@ -58,14 +58,14 @@ def test_train_restart_and_alpha_refusal(tmp_path):
     final = max((r for r in rows if r["epoch"] is not None), key=lambda r: r["epoch"])
     assert final["loss"] < initial["loss"]
     assert {"lr_share_inter", "mean_abs_q", "max_abs_q"} <= set(final)
-    # the pickled model loads with mace_lr and is a MACELR that evaluates a frame
-    import mace_lr  # noqa: F401
-    from mace_lr.model import MACELR
+    # the pickled model loads with mace_er and is a MACEER that evaluates a frame
+    import mace_er  # noqa: F401
+    from mace_er.model import MACEER
 
     # map_location does not move e3nn's compiled Wigner constants; MACECalculator
     # also calls .to(device) after loading -- so do we.
     model = torch.load(model_file, weights_only=False, map_location="cpu").to("cpu")
-    assert isinstance(model, MACELR) and model.lr_settings.alpha == 0.4
+    assert isinstance(model, MACEER) and model.lr_settings.alpha == 0.4
     # a state-dict rebuild reproduces the pickled model's predictions
     from mace.tools.scripts_utils import extract_model
 
@@ -157,7 +157,7 @@ def test_two_heads_with_the_term_on_one(tmp_path):
         train_file=WATER20,
     )
     assert result.returncode == 0, result.stdout[-6000:] + result.stderr[-4000:]
-    import mace_lr  # noqa: F401
+    import mace_er  # noqa: F401
 
     model = torch.load(
         tmp_path / "work" / "heads.model", weights_only=False, map_location="cpu"
@@ -189,8 +189,8 @@ def test_train_on_cpu(tmp_path):
 
 
 @pytest.mark.gpu
-def test_one_layer_macelr_trains(tmp_path):
-    """Roadmap A.1: a strictly local MACELR (one layer, ZBL, Agnesi) trains and round-trips."""
+def test_one_layer_maceer_trains(tmp_path):
+    """Roadmap A.1: a strictly local MACEER (one layer, ZBL, Agnesi) trains and round-trips."""
     work = tmp_path / "work"
     result = run_train(
         work,
@@ -206,13 +206,13 @@ def test_one_layer_macelr_trains(tmp_path):
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
     from mace.tools.scripts_utils import extract_model
 
-    import mace_lr  # noqa: F401
-    from mace_lr.model import MACELR
+    import mace_er  # noqa: F401
+    from mace_er.model import MACEER
     from tests.model_utils import to_batch
 
     model = torch.load(work / "one_layer.model", weights_only=False, map_location="cpu")
     model = model.to("cpu")
-    assert isinstance(model, MACELR) and int(model.num_interactions.item()) == 1
+    assert isinstance(model, MACEER) and int(model.num_interactions.item()) == 1
     assert hasattr(model, "pair_repulsion_fn")
     assert (
         model.radial_embedding.distance_transform.__class__.__name__
@@ -233,7 +233,7 @@ def test_one_layer_macelr_trains(tmp_path):
 
 
 @pytest.mark.gpu
-def test_local_two_layer_macelr_trains_and_partitions(tmp_path):
+def test_local_two_layer_maceer_trains_and_partitions(tmp_path):
     """Two layers with the local block: trains, round-trips, partitions over two devices."""
     work = tmp_path / "work"
     result = run_train(
@@ -245,14 +245,14 @@ def test_local_two_layer_macelr_trains_and_partitions(tmp_path):
     from mace.tools import AtomicNumberTable
     from mace.tools.scripts_utils import extract_model
 
-    import mace_lr  # noqa: F401
-    from mace_lr.model import MACELR, LocalResidualInteractionBlock, receptive_hops
-    from mace_lr.nvalchemi import build_evaluator
+    import mace_er  # noqa: F401
+    from mace_er.model import MACEER, LocalResidualInteractionBlock, receptive_hops
+    from mace_er.nvalchemi import build_evaluator
     from tests.model_utils import to_batch
 
     model = torch.load(work / "local.model", weights_only=False, map_location="cpu")
     model = model.to("cpu")
-    assert isinstance(model, MACELR) and int(model.num_interactions.item()) == 2
+    assert isinstance(model, MACEER) and int(model.num_interactions.item()) == 2
     assert isinstance(model.interactions[1], LocalResidualInteractionBlock)
     assert receptive_hops(model) == 1
     frame = ase.io.read(WATER20, index=0)
@@ -276,7 +276,7 @@ def test_local_two_layer_macelr_trains_and_partitions(tmp_path):
 
 @pytest.mark.gpu
 def test_train_charge_head_only_keeps_the_short_range_weights(tmp_path):
-    """The curriculum stage: from a trained MACELR, only the charge head changes."""
+    """The curriculum stage: from a trained MACEER, only the charge head changes."""
     work = tmp_path / "work"
     first = run_train(
         work, "--max_num_epochs", "1", "--num_interactions", "1", name="base"
@@ -328,7 +328,7 @@ def test_two_head_curriculum_keeps_both_heads(tmp_path):
     )
     work = tmp_path / "work"
     sr = subprocess.run(
-        [PY, "-m", "mace_lr.cli.run_train", "--name", "sr2", "--model", "ScaleShiftMACE",
+        [PY, "-m", "mace_er.cli.run_train", "--name", "sr2", "--model", "ScaleShiftMACE",
          "--train_file", WATER20, "--heads", heads, "--default_dtype", "float64",
          "--device", "cuda", "--work_dir", str(work), "--max_num_epochs", "1",
          "--num_interactions", "1", *COMMON],
@@ -345,7 +345,7 @@ def test_two_head_curriculum_keeps_both_heads(tmp_path):
     log = stage.stdout + stage.stderr
     assert "foundation_head all: keeping the foundation's heads ['a', 'b']" in log
     assert "transferred the energy readouts, scale and shift of every head" in log
-    import mace_lr  # noqa: F401
+    import mace_er  # noqa: F401
 
     base = torch.load(work / "sr2.model", weights_only=False, map_location="cpu")
     head = torch.load(work / "lr2.model", weights_only=False, map_location="cpu")
@@ -391,7 +391,7 @@ def test_stock_model_delegates_to_mace_run_train(tmp_path):
     ]
     works = {}
     for tag, module in (
-        ("ours", "mace_lr.cli.run_train"),
+        ("ours", "mace_er.cli.run_train"),
         ("stock", "mace.cli.run_train"),
     ):
         work = tmp_path / tag
@@ -407,7 +407,7 @@ def test_stock_model_delegates_to_mace_run_train(tmp_path):
             result.stdout[-3000:] + result.stderr[-3000:],
         )
         works[tag] = work
-    import mace_lr  # noqa: F401
+    import mace_er  # noqa: F401
 
     ours = torch.load(
         works["ours"] / "delegate.model", weights_only=False, map_location="cpu"

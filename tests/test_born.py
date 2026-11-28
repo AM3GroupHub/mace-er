@@ -17,8 +17,8 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.nvalchemi import DistributedEvaluator, evaluate_partitioned, to_numpy
-from mace_lr.nvalchemi.born import field_force
+from mace_er.nvalchemi import DistributedEvaluator, evaluate_partitioned, to_numpy
+from mace_er.nvalchemi.born import field_force
 from tests.engine_fixture import DEVICE, build, engine_term, frame_np
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
@@ -179,7 +179,7 @@ def test_field_force_and_screening(model):
 
 def test_local_engine_born_matches_the_autograd_reference():
     """The one-VJP edge assembly against the explicit Jacobian, any depth."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
     from tests.engine_fixture import atoms_of
 
     local = build(layers=2, local=True)
@@ -270,7 +270,7 @@ def test_charge_sign_convention_fixes_the_field_force(model):
 def test_cluster_born_matches_the_explicit_jacobian(model):
     """No periodic axis: the engine's Born tensors on the isolated sum equal
     the autograd reference and keep the sum rule, as the docs promise."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
     from tests.engine_fixture import arrays_of, as_cluster, atoms_of, frame
 
     atoms = as_cluster(atoms_of(*frame(n_mol=12, box=12.0, seed=3)), centre=True)
@@ -288,7 +288,7 @@ def test_cluster_born_matches_the_explicit_jacobian(model):
 def test_auto_sign_is_read_off_an_accepted_step(model, monkeypatch):
     """A step whose neighbour list overflowed is redone; the charges of the
     truncated graph must not decide the "auto" sign for the rest of the run."""
-    from mace_lr.nvalchemi.nlist import STATUS_EDGE_OVERFLOW
+    from mace_er.nvalchemi.nlist import STATUS_EDGE_OVERFLOW
 
     coord, atype, cell = molecules_in_big_box()
     clean = DistributedEvaluator(
@@ -341,7 +341,7 @@ def _atoms_of(model, coord, atype, cell):
 
 def test_engine_born_matches_the_explicit_jacobian(model):
     """An independent reference: autograd Jacobian of the raw charges, any depth."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     coord, atype, cell = molecules_in_big_box()
     engine = born_of(model, coord, atype, cell, total_charge=1.0)["born_charge"]
@@ -353,7 +353,7 @@ def test_engine_born_matches_the_explicit_jacobian(model):
 
 def test_explicit_jacobian_born_for_two_layers():
     """The reference runs where the engine refuses, and keeps the sum rule."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     two = build(layers=2)
     coord, atype, cell = molecules_in_big_box()  # 30 A box: 2 x r_max = 12 A < 15 A
@@ -367,7 +367,7 @@ def test_explicit_jacobian_born_for_two_layers():
 
 
 def test_reference_born_chunked_subset_and_validation(model):
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)
@@ -382,7 +382,7 @@ def test_reference_born_chunked_subset_and_validation(model):
 
 
 def test_reference_born_does_not_retry_unrelated_errors(model, monkeypatch):
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)
@@ -400,7 +400,7 @@ def test_reference_born_does_not_retry_unrelated_errors(model, monkeypatch):
 
 def test_reference_born_retries_one_row_after_out_of_memory(model, monkeypatch):
     """A CUDA OOM in the batched backward falls back to one row per backward."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)

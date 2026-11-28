@@ -1,4 +1,4 @@
-"""Hessians of MACELR: short-range (MACE's vmap) + long-range (one backward per row)."""
+"""Hessians of MACEER: short-range (MACE's vmap) + long-range (one backward per row)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.model.hessian import hessian_matrix, hessian_rows, lr_hessians
+from mace_er.ase import LongRangeCalculator
+from mace_er.model.hessian import hessian_matrix, hessian_rows, lr_hessians
 from tests.model_utils import (
     lr_args,
     make_model,

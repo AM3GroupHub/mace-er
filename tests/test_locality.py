@@ -18,7 +18,7 @@ import torch
 from e3nn import o3
 from mace import modules
 
-from mace_lr.model import MACELR, LocalResidualInteractionBlock, receptive_hops
+from mace_er.model import MACEER, LocalResidualInteractionBlock, receptive_hops
 from tests.model_utils import (
     R_MAX,
     REFERENCE_LR,
@@ -121,7 +121,7 @@ def test_receptive_hops():
     assert receptive_hops(make_model(num_interactions=3, local=True)) == 1
     assert receptive_hops(make_short_range_model(num_interactions=2, local=True)) == 1
     with pytest.raises(ValueError, match="interaction_cls_first"):
-        MACELR(
+        MACEER(
             lr_arguments=REFERENCE_LR,
             **{**base_config(), "interaction_cls_first": LocalResidualInteractionBlock},
         )

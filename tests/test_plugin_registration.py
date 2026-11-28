@@ -21,10 +21,10 @@ from mace.tools.scripts_utils import (
     remove_pt_head,
 )
 
-import mace_lr.register as register
-from mace_lr.io import load_model
-from mace_lr.metrics import LongRangeMACELoss
-from mace_lr.model import MACELR, LocalResidualInteractionBlock
+import mace_er.register as register
+from mace_er.io import load_model
+from mace_er.metrics import LongRangeMACELoss
+from mace_er.model import MACEER, LocalResidualInteractionBlock
 from tests.model_utils import (
     PME_LR,
     base_config,
@@ -84,13 +84,13 @@ class TestInstallation:
         assert conv.extract_config_mace_model is register.extract_config_mace_model
 
     def test_install_core_is_light(self):
-        """import mace_lr must not drag in mace.cli.run_train (the convert CLIs,
+        """import mace_er must not drag in mace.cli.run_train (the convert CLIs,
         visualise_train, torch_ema ...). matplotlib is NOT checked: `import mace.tools`
         itself imports it (via finetuning_utils) before anything of ours runs."""
         code = (
-            "import mace_lr, sys\n"
+            "import mace_er, sys\n"
             "assert 'mace.cli.run_train' not in sys.modules, 'run_train imported'\n"
-            "import mace_lr.register as r; assert r._ORIGINALS['core_installed'] and not r._ORIGINALS.get('cli_installed')\n"
+            "import mace_er.register as r; assert r._ORIGINALS['core_installed'] and not r._ORIGINALS.get('cli_installed')\n"
             "print('ok')\n"
         )
         result = subprocess.run(
@@ -103,8 +103,8 @@ class TestInstallation:
         assert result.returncode == 0, result.stderr[-2000:]
 
     def test_no_patch_env_var_skips_registration(self):
-        code = "import mace_lr, mace.tools.scripts_utils as s, mace_lr.register as r; assert s.extract_config_mace_model is not r.extract_config_mace_model; print('ok')"
-        env = dict(os.environ, MACE_LR_NO_PATCH="1")
+        code = "import mace_er, mace.tools.scripts_utils as s, mace_er.register as r; assert s.extract_config_mace_model is not r.extract_config_mace_model; print('ok')"
+        env = dict(os.environ, MACE_ER_NO_PATCH="1")
         result = subprocess.run(
             [PY, "-c", code],
             capture_output=True,
@@ -125,14 +125,14 @@ class TestInstallation:
                 "--name",
                 "x",
                 "--model",
-                "MACELR",
+                "MACEER",
                 "--lr_arguments",
                 '{"reciprocal": {"alpha": 0.4}}',
                 "--train_file",
                 "x.xyz",
             ]
         )
-        assert args.model == "MACELR"
+        assert args.model == "MACEER"
         local = parser.parse_args(
             ["--name", "x", "--train_file", "x.xyz", "--interaction",
              "LocalResidualInteractionBlock"]
@@ -152,7 +152,7 @@ class TestInstallation:
         args = register.alias_model_args(args)
         assert (
             args.model == "MACELES"
-            and args.model_requested == "MACELR"
+            and args.model_requested == "MACEER"
             and args.les_arguments is None
         )
         with pytest.raises(FileNotFoundError):
@@ -167,7 +167,7 @@ class TestInstallation:
         config = tmp_path / "train.yaml"
         config.write_text(
             "name: x\n"
-            "model: MACELR\n"
+            "model: MACEER\n"
             "train_file: x.xyz\n"
             "r_max: 5.0\n"
             "train_charge_head_only: true\n"
@@ -188,7 +188,7 @@ class TestInstallation:
                 "slab_correction": False,
             },
         }
-        assert args.model == "MACELR" and args.train_charge_head_only
+        assert args.model == "MACEER" and args.train_charge_head_only
         assert args.r_max == 6.0
         with pytest.raises(ValueError, match="neither valid JSON"):
             register.read_lr_arguments("{'reciprocal': ")
@@ -284,7 +284,7 @@ class TestSerialisation:
         if local:
             assert config["interaction_cls"] is LocalResidualInteractionBlock
             assert config["interaction_cls_first"] is not LocalResidualInteractionBlock
-        rebuilt = MACELR(**config).to(device)
+        rebuilt = MACEER(**config).to(device)
         assert (
             isinstance(rebuilt.interactions[1], LocalResidualInteractionBlock) == local
         )
@@ -328,7 +328,7 @@ class TestSerialisation:
         # What the MD engine and a cuEquivariance rebuild read.
         term = old.long_range_energy_for(np.eye(3) * 6.0, (True, True, True))
         assert term.alpha == old.lr_settings.alpha
-        rebuilt = MACELR(**scripts_utils.extract_config_mace_model(old)).to(device)
+        rebuilt = MACEER(**scripts_utils.extract_config_mace_model(old)).to(device)
         rebuilt.load_state_dict(old.state_dict())
         energy = rebuilt(data, compute_force=False)["energy"]
         assert float((energy - out["energy"]).abs().max()) <= 1e-12
@@ -336,14 +336,14 @@ class TestSerialisation:
     def test_names_saved_models_reference_still_import(self):
         """``torch.save`` pickles these by module path; renaming one breaks saved models."""
         for ref in (
-            "mace_lr.argcheck.ChargeNetSettings",
-            "mace_lr.argcheck.LongRangeSettings",
-            "mace_lr.fitting.charge.ChargeReadouts",
-            "mace_lr.lr.term.IsolatedLongRangeEnergy",
-            "mace_lr.lr.term.LongRangeEnergy",
-            "mace_lr.model.local_block.LocalResidualInteractionBlock",
-            "mace_lr.model.lr_model.MACELR",
-            "mace_lr.model.lr_model._check_lr_buffers",
+            "mace_er.argcheck.ChargeNetSettings",
+            "mace_er.argcheck.LongRangeSettings",
+            "mace_er.fitting.charge.ChargeReadouts",
+            "mace_er.lr.term.IsolatedLongRangeEnergy",
+            "mace_er.lr.term.LongRangeEnergy",
+            "mace_er.model.local_block.LocalResidualInteractionBlock",
+            "mace_er.model.lr_model.MACEER",
+            "mace_er.model.lr_model._check_lr_buffers",
         ):
             module, name = ref.rsplit(".", 1)
             assert hasattr(importlib.import_module(module), name), ref
@@ -369,7 +369,7 @@ class TestSerialisation:
     )
     @pytest.mark.parametrize("local", [False, True], ids=["stock", "local"])
     def test_remove_pt_head_round_trip(self, device, charge_net, local):
-        """A two-head MACELR reduces to a single-head MACELR with identical outputs."""
+        """A two-head MACEER reduces to a single-head MACEER with identical outputs."""
         heads = ("pt_head", "Default")
         lr = {
             "charge_net": charge_net,
@@ -384,7 +384,7 @@ class TestSerialisation:
         out = model(data_two, compute_force=True)
         with pytest.warns(UserWarning, match="does not have"):
             single = remove_pt_head(model, "Default").to(device)  # MACE rebuilds on CPU
-        assert isinstance(single, MACELR) and single.heads == ["Default"]
+        assert isinstance(single, MACEER) and single.heads == ["Default"]
         assert single.lr_head_enabled.tolist() == [True]
         data_one = to_batch(frames, heads=("Default",), device=device)
         out1 = single(data_one, compute_force=True)
@@ -392,7 +392,7 @@ class TestSerialisation:
         assert float((out1["forces"] - out["forces"]).abs().max()) <= 1e-10
         assert float((out1["charges"] - out["charges"]).abs().max()) <= 1e-10
 
-    def test_build_model_returns_macelr_only_with_lr_arguments(self, device):
+    def test_build_model_returns_maceer_only_with_lr_arguments(self, device):
         """The alias route through configure_model's MACELES branch, and delegation without it."""
         cfg = base_config()
         model_config = {
@@ -438,7 +438,7 @@ class TestSerialisation:
             r_max=4.0,
         )
         model = model_script_utils._build_model(args, model_config, None, ["Default"])
-        assert isinstance(model, MACELR)
+        assert isinstance(model, MACEER)
         assert float(model.scale_shift.shift) == pytest.approx(
             1.5
         )  # sr_shift: mean (ScaleShiftMACE semantics)
@@ -461,7 +461,7 @@ class TestSerialisation:
         )
 
     def test_build_model_foundation_path_merges_lr_arguments(self, device):
-        """A MACELR used as --foundation_model: its lr_arguments are popped, alpha must agree."""
+        """A MACEER used as --foundation_model: its lr_arguments are popped, alpha must agree."""
         foundation = make_model(device="cpu")
         config = scripts_utils.extract_config_mace_model(foundation)
         assert "lr_arguments" in config
@@ -480,7 +480,7 @@ class TestSerialisation:
             args, None, copy.deepcopy(config), ["Default"]
         )
         assert (
-            isinstance(model, MACELR)
+            isinstance(model, MACEER)
             and model.lr_settings.reciprocal["method"] == "pme"
         )
         assert float(model.scale_shift.shift) == pytest.approx(0.7)

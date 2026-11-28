@@ -1,7 +1,7 @@
 # CPU-only CI. GPU tests are marked `gpu` and skipped here; the warp CPU
 # backend evaluates the nvalchemiops kernels. Not yet exercised on GitHub
 # (the project is developed on an aarch64 GB10 box); versions are pinned to
-# the ones mace-lr supports (pyproject.toml, docs/installation.md).
+# the ones mace-er supports (pyproject.toml, docs/installation.md).
 name: ci
 
 on:

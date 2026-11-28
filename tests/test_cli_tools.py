@@ -1,4 +1,4 @@
-"""The CLI tools: ``mace_lr_eval_configs`` (and MACE's ``mace_eval_configs``) and ``mace_lr_diagnose``."""
+"""The CLI tools: ``mace_er_eval_configs`` (and MACE's ``mace_eval_configs``) and ``mace_er_diagnose``."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.cli import diagnose, eval_configs
-from mace_lr.io import data_loader, load_model
+from mace_er.cli import diagnose, eval_configs
+from mace_er.io import data_loader, load_model
 from tests.model_utils import (
     PME_LR,
     make_model,
@@ -141,7 +141,7 @@ def test_eval_configs_eps_inf_scales_the_charges(
         )
     short_range = tmp_path / "short_range.model"
     torch.save(make_short_range_model(), short_range)
-    with pytest.raises(ValueError, match="--eps_inf only applies to a MACELR model"):
+    with pytest.raises(ValueError, match="--eps_inf only applies to a MACEER model"):
         eval_configs.run(
             _eval_args(
                 str(short_range),
@@ -256,14 +256,14 @@ def test_diagnose_reports_and_checks_the_mesh(device, tmp_path, tiny_model_file)
 
 def test_console_scripts_exist():
     for name in (
-        "mace_lr_run_train",
-        "mace_lr_eval_configs",
-        "mace_lr_diagnose",
+        "mace_er_run_train",
+        "mace_er_eval_configs",
+        "mace_er_diagnose",
     ):
         exe = os.path.join(os.path.dirname(sys.executable), name)
         assert os.path.exists(exe), name
     result = subprocess.run(
-        [sys.executable, "-m", "mace_lr.cli.diagnose", "--help"],
+        [sys.executable, "-m", "mace_er.cli.diagnose", "--help"],
         capture_output=True,
         text=True,
         timeout=600,

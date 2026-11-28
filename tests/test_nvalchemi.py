@@ -3,7 +3,7 @@
 Ported from deepmd-lr (dev-md @ 3967793, tests/test_nvalchemi.py). The
 partitioner, halo, skin and memory classes are deepmd-lr's with import edits;
 the long-range, evaluator, slab, mesh, shared-model and image classes compare
-with MACELR's batched forward (``tests.engine_fixture.serial``) instead of
+with MACEER's batched forward (``tests.engine_fixture.serial``) instead of
 DeePMD's serial model; the depth and mode classes are new: a model with more
 than one interaction layer is refused on two or more partitions and runs on
 one, and the compact/masked edge axes and the retain/recompute responses
@@ -21,15 +21,15 @@ import pytest
 import torch
 from ase import units as ase_units
 
-from mace_lr.nvalchemi import (
+from mace_er.nvalchemi import (
     DistributedEvaluator,
     EngineModel,
     evaluate_partitioned,
     partition_system,
     to_numpy,
 )
-from mace_lr.nvalchemi.driver import partition_graph
-from mace_lr.nvalchemi.partition import default_skin, whole_system
+from mace_er.nvalchemi.driver import partition_graph
+from mace_er.nvalchemi.partition import default_skin, whole_system
 from tests.engine_fixture import (
     DEVICE,
     arrays_of,
@@ -131,7 +131,7 @@ class TestPartitioner:
     def test_a_bare_cuda_device_works_in_the_driver(self, system):
         """The driver normalises devices as the evaluator does: a bare
         ``"cuda"`` is the current device, for the search and the replicas."""
-        from mace_lr.nvalchemi.driver import device_replicas
+        from mace_er.nvalchemi.driver import device_replicas
 
         coord, atype, cell, *_ = system
         model = build()
@@ -329,7 +329,7 @@ class TestSkinDefault:
         assert default_skin(np.diag([99.43] * 3), 6.0, 1) == pytest.approx(4.3, abs=0.4)
 
     def test_halo_inflation_stays_within_the_tolerance(self):
-        from mace_lr.nvalchemi.partition import decomposition_grid
+        from mace_er.nvalchemi.partition import decomposition_grid
 
         cell = np.diag([99.43] * 3)
         for parts in (1, 2, 4, 8):
@@ -401,7 +401,7 @@ class TestSkinIsFittedToMemory:
         monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d=None: (free, free))
 
     def test_the_probe_runs_at_the_floor_then_the_rule_decides(self, system, sr_model):
-        from mace_lr.nvalchemi.evaluator import MIN_AUTO_SKIN
+        from mace_er.nvalchemi.evaluator import MIN_AUTO_SKIN
 
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(sr_model, atype, cell, devices=[DEVICE] * 2)
@@ -415,7 +415,7 @@ class TestSkinIsFittedToMemory:
         assert ev.rebuild_count == rebuilds + 1, "the probe halo must be replaced"
 
     def test_a_budget_that_does_not_fit_caps_the_halo(self, system, sr_model):
-        from mace_lr.nvalchemi.evaluator import MIN_AUTO_SKIN
+        from mace_er.nvalchemi.evaluator import MIN_AUTO_SKIN
 
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
@@ -430,8 +430,8 @@ class TestSkinIsFittedToMemory:
         self, system, sr_model, monkeypatch
     ):
         """A budget of twice the probe's footprint buys twice the nodes."""
-        from mace_lr.nvalchemi.evaluator import MIN_AUTO_SKIN
-        from mace_lr.nvalchemi.partition import (
+        from mace_er.nvalchemi.evaluator import MIN_AUTO_SKIN
+        from mace_er.nvalchemi.partition import (
             halo_node_ratio,
             skin_for_node_ratio,
         )
@@ -525,7 +525,7 @@ class TestSkinBacksOffWhenMemoryRunsOut:
     @staticmethod
     def _fail_n_times(monkeypatch, failures, error=None):
         """Make the first ``failures`` evaluations report an out-of-memory."""
-        from mace_lr.nvalchemi import evaluator as ev_mod
+        from mace_er.nvalchemi import evaluator as ev_mod
 
         real = ev_mod.evaluate_partitioned
         left = {"n": failures}
@@ -604,7 +604,7 @@ class TestSkinBacksOffWhenMemoryRunsOut:
         self, system, sr_model, monkeypatch
     ):
         """Below the floor the halo is not what is filling the device."""
-        from mace_lr.nvalchemi.evaluator import MIN_AUTO_SKIN
+        from mace_er.nvalchemi.evaluator import MIN_AUTO_SKIN
 
         coord, atype, cell, *_ = system
         ev = DistributedEvaluator(
@@ -1443,7 +1443,7 @@ class TestBarostatWalk:
 
 class TestSetup:
     def test_conflicting_charge_keys_are_refused(self):
-        from mace_lr.nvalchemi import build_evaluator
+        from mace_er.nvalchemi import build_evaluator
         from tests.model_utils import water_box
 
         atoms = water_box()
@@ -1457,7 +1457,7 @@ class TestSetup:
     def test_build_evaluator_from_a_file_and_read_structure(self, system, tmp_path):
         import ase.io
 
-        from mace_lr.nvalchemi import build_evaluator, read_structure
+        from mace_er.nvalchemi import build_evaluator, read_structure
 
         coord, atype, cell, *_ = system
         model = build()
@@ -1560,7 +1560,7 @@ class TestCluster:
     def test_read_structure_and_build_evaluator_leave_a_cluster_alone(self, tmp_path):
         import ase.io
 
-        from mace_lr.nvalchemi import build_evaluator, read_structure
+        from mace_er.nvalchemi import build_evaluator, read_structure
 
         atoms, atype = cluster()
         xyz = tmp_path / "cluster.extxyz"

@@ -13,7 +13,7 @@ import pytest
 import torch
 from mace.tools import AtomicNumberTable, model_script_utils
 
-from mace_lr import register
+from mace_er import register
 from tests.model_utils import (
     Z_TABLE,
     lr_args,
@@ -96,7 +96,7 @@ def _per_head(model, frames, head):
     [({"type": "copy_readouts"}, 0.1), ({"type": "mlp", "neuron": [16]}, 0.01)],
 )
 def test_same_heads_foundation_keeps_every_head(charge_net, new_scale):
-    """``foundation_head: all``: a two-head MACELR foundation into a model with
+    """``foundation_head: all``: a two-head MACEER foundation into a model with
     the same heads reproduces every head's charges and energies."""
     foundation = make_model(lr_arguments=_lr(charge_net), heads=TWO, seed=1)
     model = make_model(
@@ -120,7 +120,7 @@ def test_same_heads_foundation_keeps_every_head(charge_net, new_scale):
 
 def test_same_heads_short_range_foundation_keeps_both_readouts():
     """The curriculum's second stage: a two-head ScaleShiftMACE foundation gives
-    the two-head MACELR its readouts, scale and shift per head; the charge
+    the two-head MACEER its readouts, scale and shift per head; the charge
     head starts fresh."""
     foundation = make_short_range_model(heads=TWO, seed=1)
     model = _two_head(seed=2)

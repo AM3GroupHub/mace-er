@@ -1,4 +1,4 @@
-"""cuEquivariance for MACELR.
+"""cuEquivariance for MACEER.
 
 Pinned: e3nn -> cuEquivariance -> e3nn is exact to round-off for one and two
 layers, short-range and long-range models, two heads with a charge-head map
@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr import cueq
+from mace_er import cueq
 from tests.engine_fixture import DEVICE, atoms_of, build, engine_batch, frame, frame_np
 
 pytestmark = [
@@ -115,7 +115,7 @@ def test_the_product_path_runs_no_nonzero():
     term classifies graphs with nonzero by design, the engine does not."""
     from torch.profiler import ProfilerActivity, profile
 
-    from mace_lr.nvalchemi import EngineModel
+    from mace_er.nvalchemi import EngineModel
 
     engine = EngineModel(cueq.to_cueq(build()))
     data = _data()
@@ -131,9 +131,9 @@ def test_the_product_path_runs_no_nonzero():
 
 
 def test_a_pickled_cueq_model_is_rebuilt_on_load(tmp_path):
-    """cuequivariance-torch 0.12 models break when pickled; mace-lr repairs them."""
-    from mace_lr.ase import LongRangeCalculator
-    from mace_lr.nvalchemi import load_model
+    """cuequivariance-torch 0.12 models break when pickled; mace-er repairs them."""
+    from mace_er.ase import LongRangeCalculator
+    from mace_er.nvalchemi import load_model
 
     model = build()
     path = tmp_path / "fast.model"
@@ -157,7 +157,7 @@ def test_a_pickled_cueq_model_is_rebuilt_on_load(tmp_path):
 
 
 def test_the_calculator(tmp_path):
-    from mace_lr.ase import LongRangeCalculator
+    from mace_er.ase import LongRangeCalculator
 
     model = build()
     path = tmp_path / "m.model"
@@ -188,7 +188,7 @@ def test_the_calculator(tmp_path):
 @pytest.mark.parametrize("n", [1, 2])
 @pytest.mark.parametrize("padding", ["compact", "masked"])
 def test_the_md_engine(n, padding, local):
-    from mace_lr.nvalchemi import DistributedEvaluator
+    from mace_er.nvalchemi import DistributedEvaluator
 
     model = build(layers=2, local=True) if local else build()
     c, a, h = frame_np(n_mol=16, box=14.0)
@@ -207,7 +207,7 @@ def test_the_md_engine(n, padding, local):
 
 @pytest.mark.parametrize("padding,budget", [("compact", 2), ("masked", 1)])
 def test_the_md_engine_download_budget(padding, budget):
-    from mace_lr.nvalchemi import DistributedEvaluator
+    from mace_er.nvalchemi import DistributedEvaluator
     from tests.engine_fixture import assert_downloads, count_syncs, sync_system
 
     x, a, h = sync_system()
@@ -223,7 +223,7 @@ def test_training_with_enable_cueq(tmp_path):
     """Trains with the kernels, saves e3nn; build_evaluator(enable_cueq=True) runs it fast."""
     import ase.io
 
-    from mace_lr.nvalchemi import build_evaluator
+    from mace_er.nvalchemi import build_evaluator
     from tests.paths import WATER20
     from tests.training_cli import eval_rows, run_train
 
@@ -234,7 +234,7 @@ def test_training_with_enable_cueq(tmp_path):
     )  # fmt: skip
     log = result.stdout + result.stderr
     assert result.returncode == 0, log[-4000:]
-    assert "Converting MACELR to cuEquivariance for training" in log
+    assert "Converting MACEER to cuEquivariance for training" in log
     assert "saved as e3nn" in log
     model = torch.load(work / "cq.model", weights_only=False, map_location="cpu").to(
         DEVICE
@@ -260,15 +260,15 @@ def test_training_with_enable_cueq(tmp_path):
     assert again.returncode == 0, (again.stdout + again.stderr)[-4000:]
 
 
-def test_only_cueq_is_refused_for_macelr():
+def test_only_cueq_is_refused_for_maceer():
     import argparse
 
-    from mace_lr.register import alias_model_args
+    from mace_er.register import alias_model_args
 
     with pytest.raises(ValueError, match="only_cueq") as refused:
         alias_model_args(
             argparse.Namespace(
-                model="MACELR", only_cueq=True, enable_cueq=True, lr_arguments=None
+                model="MACEER", only_cueq=True, enable_cueq=True, lr_arguments=None
             )
         )
     # only an e3nn model is written; it is rebuilt with cuEquivariance on load
@@ -277,7 +277,7 @@ def test_only_cueq_is_refused_for_macelr():
     )
     args = alias_model_args(
         argparse.Namespace(
-            model="MACELR", only_cueq=False, enable_cueq=True, lr_arguments=None
+            model="MACEER", only_cueq=False, enable_cueq=True, lr_arguments=None
         )
     )
-    assert args.enable_cueq is False and args.mace_lr_cueq is True
+    assert args.enable_cueq is False and args.mace_er_cueq is True

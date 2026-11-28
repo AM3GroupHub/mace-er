@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Environment smoke test: imports, PME against a pure-torch oracle, double backward, first-call time.
 
-Deliberately self-contained: it imports nothing from ``mace_lr``, so a failure
+Deliberately self-contained: it imports nothing from ``mace_er``, so a failure
 points at the environment, not at the package. Run it in the target env::
 
     python scripts/env_smoke.py --device cuda

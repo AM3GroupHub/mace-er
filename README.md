@@ -1,16 +1,19 @@
-# mace-er
+# MACE-ER
 
-Long-range electrostatics for **MACE**. Each atom carries a latent charge
+**MACE** with **E**lectrical **R**esponse and **E**xtended **R**ange: the
+"ER" stands for both. The model carries charges that respond to their
+environment (electrical response), and their electrostatics reach beyond the
+cutoff of the short-range network (extended range).
+
+Long-range electrostatics for MACE. Each atom carries a latent charge
 predicted from MACE's own node features; the charges are projected exactly
 onto the system's total charge and enter a reciprocal-space Ewald/PME term
 computed with NVIDIA's `nvalchemi-toolkit-ops` (import name `nvalchemiops`).
 The short-range network and the charges are trained jointly, on energies,
 forces and stress only — no charge labels.
 
-It is the MACE counterpart of [deepmd-lr](https://github.com/AM3GroupHub/deepmd-lr):
-the same energy split, the same `long_range` configuration block, the same
-conventions. It is a **plugin, not a fork**: it runs on a stock
-`mace-torch==0.3.15` and patches nothing on disk.
+It is a **plugin, not a fork**: it runs on a stock `mace-torch==0.3.15` and
+patches nothing on disk.
 
 What you get:
 
@@ -48,7 +51,7 @@ each pin: [docs/installation.md](docs/installation.md).
 
 ## Quick start
 
-**1. Describe the long-range term** in a YAML file (deepmd-lr's block, unchanged):
+**1. Describe the long-range term** in a YAML file:
 
 ```yaml
 # long_range.yaml
@@ -107,4 +110,4 @@ curriculum that trains the charge head from energies and forces alone is
 
 ## Licence
 
-LGPL-3.0-or-later (`LICENSE`), the same as deepmd-lr. MACE itself is MIT.
+LGPL-3.0-or-later (`LICENSE`). MACE itself is MIT.

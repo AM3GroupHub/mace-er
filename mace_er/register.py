@@ -729,7 +729,7 @@ def extend_arg_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParse
             type=float,
             default=0.0,
             help="MACEER: weight of the charge-neutrality penalty on the projection "
-            "shift (Q - sum q_raw)/N per graph (deepmd-lr ener_lr); 0 = off",
+            "shift (Q - sum q_raw)/N per graph; 0 = off",
         )
         parser.add_argument(
             "--swa_charge_shift_weight",

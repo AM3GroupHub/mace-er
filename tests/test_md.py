@@ -23,8 +23,7 @@ The float64 fixture model runs on the GPU. What is pinned:
   atom, as ASE does; and NVE matches ASE's own VelocityVerlet with the same
   constraint.
 
-Ported from deepmd-lr (dev-md @ 3967793, tests/test_md.py); the model is
-the engine fixture's one-layer MACEER wrapped in an EngineModel.
+The model is the engine fixture's one-layer MACEER wrapped in an EngineModel.
 """
 
 import json
@@ -1162,8 +1161,8 @@ class TestRelaxations:
         cell = atoms.cell.array.copy()
         ev = make_ev(model, atoms)
         _, f0 = ev(atoms.get_positions())
-        # Relative to the start: the fixture's untrained MACE starts gentler
-        # than deepmd-lr's model, below a fixed 0.5 eV/A.
+        # Relative to the start: the fixture's untrained MACE starts below a
+        # fixed 0.5 eV/A.
         fmax = 0.7 * float(f0.norm(dim=1).max())
         opt = relax(ev, atoms, logfile=None, check=False)
         assert opt.run(fmax=fmax, steps=500)
@@ -1237,7 +1236,7 @@ class TestRelaxations:
             )
         # Under a field the forces are not a gradient, so the rise must not be
         # refused. (Whether this untrained model converges in a field is not
-        # the point; deepmd-lr's did, the fixture's need not.)
+        # the point.)
         field = rising(make_ev(model, atoms, efield=[0.01, 0.0, 0.0]))
         try:
             relax(field, atoms.copy(), logfile=None).run(fmax=fmax, steps=100)

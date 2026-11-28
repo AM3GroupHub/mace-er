@@ -1,6 +1,6 @@
 # Molecular dynamics on the GPU (`mace_er.nvalchemi`)
 
-A GPU MD engine for MACE and MACEER models, ported from deepmd-lr: a GPU
+A GPU MD engine for MACE and MACEER models: a GPU
 neighbour list, ASE-style integrators, FIRE, FIRE2 and L-BFGS relaxation,
 Born charges and fields, and spatial partitioning across GPUs, for bulk
 cells, slabs and clusters. Positions, velocities and forces stay on the
@@ -88,8 +88,7 @@ All take `(evaluator, atoms, timestep, ...)` and the common options
 travels with the checkpoints). They provide `run(steps)`, `irun(steps)`,
 `attach(callback, interval)` for observers, and `stop()` (end the run at the
 end of the current step, writing the checkpoint: an observer that watches
-the wall clock is how a cluster job segments a long run, see deepmd-lr's
-`ir_1ns.py`).
+the wall clock is how a cluster job segments a long run).
 
 - `atoms` is kept in sync with the device at log, trajectory and observer
   intervals and at the end of a run. Positions are **unwrapped** (never
@@ -185,7 +184,7 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 
 - `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`, from
   one extra backward pass. This is the local, translation-invariant Born
-  tensor (the definition deepmd-lr uses), not the derivative of `Σ q r`, which
+  tensor, not the derivative of `Σ q r`, which
   is undefined in a periodic cell.
 - `efield` (V/Å) adds the force `F_i = Z_iᵀ E`; it implies `compute_born`.
   The field force is not the gradient of an energy, so `E_tot` is not

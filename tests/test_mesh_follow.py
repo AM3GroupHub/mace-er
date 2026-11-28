@@ -1,4 +1,4 @@
-"""Mesh-follows-cell (deepmd-lr's ``max(trained, ceil(2 alpha L))``).
+"""Mesh-follows-cell (``max(trained, ceil(2 alpha L))``).
 
 A model trained on a 12.4 Å cell with a fixed 10³ mesh meshes a 2x2x2
 supercell at 2.5 Å unless the mesh grows with it. The term's

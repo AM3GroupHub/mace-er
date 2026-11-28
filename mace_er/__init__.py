@@ -3,7 +3,7 @@
 A plugin for mace-torch, not a fork: a per-atom latent-charge head on the
 MACE backbone plus a reciprocal-space Ewald term (``recip - self - background``,
 PME for training, explicit Ewald as the oracle) evaluated by
-NVIDIA's ``nvalchemiops``. Conventions follow deepmd-lr; see
+NVIDIA's ``nvalchemiops``. For the conventions see
 docs/conventions.md.
 
 Import order matters: ``import mace`` must be the first statement of this

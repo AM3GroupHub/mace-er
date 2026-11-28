@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Ported verbatim from deepmd-lr (dev-md @ 3967793), deepmd_lr/cell.py.
 """Small cell algebra on the device, written out.
 
 ``torch.linalg.inv`` and ``det`` check their ``info`` result, which is a read

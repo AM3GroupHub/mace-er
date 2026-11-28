@@ -1,4 +1,4 @@
-"""The charge-neutrality penalty (deepmd-lr ``ener_lr``).
+"""The charge-neutrality penalty.
 
 Pinned: the shift the model reports is what the projection added
 (``charges = raw + shift``, totals included); weight 0 is the base loss

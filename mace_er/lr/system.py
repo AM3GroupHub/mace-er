@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """The long-range term the MD engine evaluates: one system, no host reads.
 
-Ported from deepmd-lr (``dev-md`` @ ``3967793``, ``deepmd_lr/lr/term.py``:
-``LongRangeEnergy``, ``system_mesh``, ``system_reciprocal``). The training
-term, :class:`mace_er.lr.term.LongRangeEnergy`, dispatches per graph on
+The training term, :class:`mace_er.lr.term.LongRangeEnergy`, dispatches per
+graph on
 ``pbc`` and validates every batch on the host -- right for training, a dozen
 device reads per call in MD. This class evaluates one fully periodic cell or
 one slab (one open axis, Yeh-Berkowitz on the real, padded cell), with
@@ -13,7 +12,7 @@ nothing back. Same physics and units as the training term: the reciprocal
 sum minus the self term (and the background for a charged cell), times
 ``k_e``, per atom, in eV.
 
-Interface (deepmd-lr's): ``forward(coord (nf, nloc, 3), charge (nf, nloc),
+Interface: ``forward(coord (nf, nloc, 3), charge (nf, nloc),
 box (nf, 3, 3), mask=None) -> (nf, nloc, 1)``.
 
 :func:`system_reciprocal` maps a MACEER model's resolved ``reciprocal``

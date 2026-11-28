@@ -1,4 +1,4 @@
-"""The `long_range` block: deepmd-lr's schema, validated and resolved."""
+"""The `long_range` block: its schema, validated and resolved."""
 
 import math
 
@@ -49,7 +49,7 @@ def test_alpha_safety_warns_and_refuses():
     assert s.alpha == 0.2 and s.to_dict()["allow_unsafe_alpha"] is True
 
 
-def test_deepmd_lr_block_is_accepted_verbatim():
+def test_long_range_block_is_accepted_verbatim():
     block = {
         "charge_net": {
             "type": "mlp",

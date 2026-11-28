@@ -8,8 +8,7 @@ version = "0.0.1"
 description = "Long-range electrostatics for MACE via nvalchemiops PME, as a plugin (not a fork)"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
-# Same licence as deepmd-lr, so code moves between the two packages without
-# relicensing; MACE itself is MIT.
+# MACE itself is MIT.
 license = "LGPL-3.0-or-later"
 license-files = ["LICENSE"]
 dependencies = [

@@ -1,8 +1,8 @@
 """``mace_er_diagnose``: the "what to watch" numbers of a trained MACEER.
 
 For a model and an xyz file it reports the two long-range shares
-(``lr_share_total = |mean E_lr| / |mean E_total|``, deepmd-lr's
-``compare_models.py`` normalisation, and ``lr_share_inter = |Σ E_lr| /
+(``lr_share_total = |mean E_lr| / |mean E_total|``, the share of the
+total energy, and ``lr_share_inter = |Σ E_lr| /
 |Σ inter_e|``), the latent charges per element (mean, std of |q|) and which
 sign branch the head landed on, the alpha safety margin ``erfc(alpha r_max)``,
 the time per frame, and -- with ``--check-mesh`` -- the PME error against the

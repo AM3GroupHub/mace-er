@@ -1,6 +1,6 @@
 """Validated settings for the ``long_range`` block.
 
-The block is deepmd-lr's, pasteable between the two projects::
+The block::
 
     charge_net:  {type: copy_readouts, charge_scale: 0.1}
     reciprocal:  {alpha: 0.4, method: pme, mesh_dimensions: [10, 10, 10], spline_order: 6}
@@ -114,7 +114,7 @@ class ChargeNetSettings(_DefaultsOnUnpickle):
     #: Multiplies the raw head output. 0.1 from scratch, 0.01 when grafting onto
     #: pretrained weights; never 0 (at q = 0, dE/dq = 0 and the head is frozen).
     charge_scale: float = 0.1
-    #: ``type: mlp`` only -- hidden widths of the charge MLP (deepmd-lr: [64, 64]).
+    #: ``type: mlp`` only -- hidden widths of the charge MLP.
     neuron: list[int] = field(default_factory=lambda: [64, 64])
     #: ``type: mlp`` only.
     activation_function: str = "silu"
@@ -189,12 +189,12 @@ class LongRangeSettings(_DefaultsOnUnpickle):
     heads_enabled: dict[str, bool] = field(default_factory=dict)
     sr_shift: str = "mean"
     allow_unsafe_alpha: bool = False
-    #: ``(c_t, delta)`` of the trained charge filter (deepmd-lr
-    #: ``long_range.charge_filter``), or None. Part of the model: applied in
+    #: ``(c_t, delta)`` of the trained charge filter
+    #: (``long_range.charge_filter``), or None. Part of the model: applied in
     #: training and in every simulation unless overridden at runtime.
     charge_filter: tuple[float, float] | None = None
     #: ``{head: owner}``: ``head`` computes its charges with ``owner``'s charge
-    #: head (deepmd-lr ``charge_same_as``): one charge model shared by two
+    #: head: one charge model shared by two
     #: label sources. Entries naming heads the model lacks are dropped.
     charge_head_map: dict[str, str] = field(default_factory=dict)
 

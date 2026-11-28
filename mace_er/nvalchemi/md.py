@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Ported from deepmd-lr (dev-md @ 3967793), deepmd_lr/nvalchemi/md.py.
 """ASE-style molecular dynamics on the GPU, driven by a shared evaluator.
 
 .. code-block:: python

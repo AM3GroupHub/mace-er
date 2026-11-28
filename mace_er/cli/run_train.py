@@ -2,7 +2,7 @@
 
 Every MACE flag works unchanged. New: ``--model MACEER`` and
 ``--lr_arguments`` (a YAML/JSON file, inline JSON, or the block nested in the
-``--config`` YAML) holding the deepmd-lr ``long_range`` block. Under the hood
+``--config`` YAML) holding the ``long_range`` block. Under the hood
 the model name is aliased to ``MACELES`` -- the only name that passes
 ``configure_model``'s literal gates -- and the patched ``_build_model`` builds
 a :class:`mace_er.model.MACEER` because ``args.lr_arguments`` is set. The

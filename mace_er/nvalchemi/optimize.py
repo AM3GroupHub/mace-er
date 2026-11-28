@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Ported from deepmd-lr (main @ d8357b1), deepmd_lr/nvalchemi/optimize.py.
 """Relaxation on the GPU (FIRE, FIRE2, L-BFGS), on the evaluator the MD shares.
 
 .. code-block:: python

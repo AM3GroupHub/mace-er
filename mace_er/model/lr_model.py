@@ -161,7 +161,7 @@ class MACEER(ScaleShiftMACE):
     Parameters
     ----------
     lr_arguments
-        The deepmd-lr ``long_range`` block (``charge_net``, ``reciprocal``,
+        The ``long_range`` block (``charge_net``, ``reciprocal``,
         ``heads_enabled``, ``sr_shift``, ``allow_unsafe_alpha``); see
         :class:`mace_er.argcheck.LongRangeSettings`. ``alpha: auto`` resolves
         against this model's ``r_max``.

@@ -1,7 +1,6 @@
 """Shared fixtures for the MD-engine tests (``mace_er.nvalchemi``).
 
-Mirrors deepmd-lr's ``tests/test_joint_model.py`` ``build()`` / ``frame()``
-so the ported engine tests change little besides their imports. The model is
+``build()`` and ``frame()`` are what the engine tests share. The model is
 a tiny MACEER: one interaction layer (the engine's partitioned path needs a
 receptive field of one r_max; ``build(layers=2, local=True)`` gives the
 two-layer local stack that also has one), r_max 6 Å, ZBL pair repulsion and

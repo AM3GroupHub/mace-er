@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""GPU molecular dynamics for MACE / MACEER: ported from deepmd-lr's engine.
+"""GPU molecular dynamics for MACE / MACEER.
 
-Source: deepmd-lr ``dev-md`` @ ``3967793``, ``deepmd_lr/nvalchemi``. A
-GPU-direct neighbour list (:mod:`.nlist`), domain partitioning with one halo
+A GPU-direct neighbour list (:mod:`.nlist`), domain partitioning with one halo
 (:mod:`.partition`; two or more partitions need a receptive field of one
 ``r_max``: one layer, or local blocks for layers 2+), the evaluator and driver
 (one backward per partition), ASE-style integrators (:mod:`.md`), FIRE and

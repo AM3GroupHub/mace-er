@@ -23,9 +23,8 @@ k_e = 14.399645351950541 eV·Å/e²    (= ase.units.Hartree * ase.units.Bohr, CO
 * `E_lr` is the **reciprocal-space sum minus the Gaussian self term minus the
   neutralising background**, exactly what `nvalchemiops` returns, times `k_e`.
   No real-space part: the short-range network learns
-  `Σ_{i<j} q_i q_j erfc(α r_ij)/r_ij` inside its cutoff. Same convention as
-  deepmd-lr after its 2026-09-07 change (`deepmd_lr/lr/term.py`, module
-  docstring): the bare k-sum counts each Gaussian interacting with itself, a
+  `Σ_{i<j} q_i q_j erfc(α r_ij)/r_ij` inside its cutoff. The self term stays
+  subtracted: the bare k-sum counts each Gaussian interacting with itself, a
   smearing artefact that is positive-definite in `q²` and biases charges toward
   zero if left in.
 * `E_lr` is added **after** `ScaleShiftBlock` and outside `E0`, in eV, so the
@@ -35,7 +34,7 @@ k_e = 14.399645351950541 eV·Å/e²    (= ase.units.Hartree * ase.units.Bohr, CO
   so `Q_g ≠ 0` is handled consistently and the conditionally convergent k-sum
   is well defined. No neutrality penalty **by default**; `--charge_shift_weight`
   adds `w · mean_g δ_g²` (or `|δ_g|`) on the projection shift
-  `δ_g = (Q_g − Σ_i q̃_i)/N_g` (deepmd-lr's `ener_lr`), which pins each
+  `δ_g = (Q_g − Σ_i q̃_i)/N_g`, which pins each
   material's otherwise free raw offset (the C/Si interface lesson).
 * An optional **trained charge filter** `long_range.charge_filter: [c_t, δ]`
   is applied after the projection, inside the force graph: weight
@@ -60,10 +59,9 @@ k_e = 14.399645351950541 eV·Å/e²    (= ase.units.Hartree * ase.units.Bohr, CO
 | source | value (eV·Å/e²) | rel. difference to ours |
 |---|---|---|
 | ours = `ase.units` default (CODATA 2014) | 14.399645351950541 | 0 |
-| deepmd `ELECTROSTATIC_CONVERSION` | 14.39964535475697 | 2.0e-10 |
 | torch-pme `eV_A` = ASE CODATA 2018 | 14.399645478425667 | 8.8e-9 |
 
-Physically immaterial; fixed for comparability with deepmd-lr. The literal in
+Physically immaterial. The literal in
 `mace_er/units.py` is tested against `ase.units` at 1e-12 relative; the NumPy
 and Madelung oracles keep an independent literal; torch-pme cross-checks pass
 our `prefactor`.
@@ -83,8 +81,9 @@ our `prefactor`.
   the default is `mesh_spacing = min(1.0 Å, 1/(2α))`. When all training cells
   are identical, fix **`mesh_dimensions`** to `ceil(L / h)` instead, e.g. 10³
   for a 12.43 Å water box at α = 0.4. A spacing-derived
-  mesh is a step function of the cell (deepmd-lr measured a 2 % virial jump);
-  prefer fixed dimensions, always for NPT/stress. In simulation the
+  mesh is a step function of the cell (a 2 % virial jump was measured in an
+  earlier implementation); prefer fixed dimensions, always for NPT/stress. In
+  simulation the
   calculator and the MD engine enlarge a fixed mesh for bigger cells
   automatically (never coarser than `1/(2α)`).
 * Expected PME accuracy at the default spacing (order 6): PME − Ewald ≈
@@ -148,8 +147,8 @@ part with `smearing = 1/(√2 α)` matches our `erfc(αr)/r` lattice sum to 3e-1
 Two different normalisations are used and must not be confused:
 
 * `lr_share_inter = |Σ E_lr| / |Σ inter_e|` — the training metric; a sanity check at initialisation and after adding charges to a trained model;
-* `lr_share_total = |mean E_lr| / |mean E_total|` — deepmd-lr parity
-  (deepmd-lr's `experiments/compare_models.py`; 10.4 % for its water model), reported by `mace_er_diagnose`.
+* `lr_share_total = |mean E_lr| / |mean E_total|` — the share of the
+  total energy, reported by `mace_er_diagnose`.
 
 ## Stress and virial sign
 

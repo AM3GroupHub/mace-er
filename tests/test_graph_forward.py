@@ -154,7 +154,7 @@ def test_an_edge_beyond_r_max_is_exactly_inert(local):
 
 
 def test_a_zero_length_edge_is_not_finite():
-    """Why the engine must never pass DeePMD's zero guard edges to MACE."""
+    """Why the engine must never pass zero-length guard edges to MACE."""
     model = make_model(num_interactions=1, **EXTRA)
     data = to_batch([water_box(4, 6.0, 0)])
     vec = torch.cat([_edges(data), torch.zeros(1, 3, dtype=DT)])

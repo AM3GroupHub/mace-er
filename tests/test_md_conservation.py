@@ -6,7 +6,7 @@ the gradient of its energy leaves a floor that does not. nvalchemiops' PME
 culls B-spline weights in the energy but not in the gradient
 (docs/conventions.md), so a small floor is expected; the gate allows it:
 |drift(0.25 fs)| <= 0.3 |drift(0.5 fs)|  OR  |drift(0.25 fs)| < 0.02 meV/atom/ps,
-and |drift(0.5 fs)| <= 1 meV/atom/ps. deepmd-lr measured +10.7 / -0.40 /
+and |drift(0.5 fs)| <= 1 meV/atom/ps. An earlier implementation measured +10.7 / -0.40 /
 -0.005 meV/atom/ps at 1.0 / 0.5 / 0.25 fs with the same library.
 """
 

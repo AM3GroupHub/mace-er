@@ -98,7 +98,7 @@ Reports:
 
 The comparison of the engine's Born tensors with a DFT `BEC` column is not
 part of the repository: it is a local, git-ignored experiment script,
-`experiments/test_eval/eval_bec.py` (deepmd-lr's `test_eval` protocol:
+`experiments/test_eval/eval_bec.py` (the `test_eval` protocol:
 `--fit_configs` fits `√ε∞` on the validation set by least squares, the test
 set is evaluated at that value, `--eps_inf` values are reported too, and
 `--arrays` writes the tensors for parity plots). It uses the engine's

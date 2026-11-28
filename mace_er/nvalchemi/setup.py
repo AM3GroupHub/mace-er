@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Ported from deepmd-lr (dev-md @ 3967793), deepmd_lr/nvalchemi/setup.py.
 """Getting from a structure file and a checkpoint to something runnable."""
 
 from __future__ import annotations

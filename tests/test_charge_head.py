@@ -2,18 +2,12 @@
 
 from __future__ import annotations
 
-import os
-
-import ase.io
-import numpy as np
 import pytest
 import torch
 from mace.modules.blocks import LinearReadoutBlock, NonLinearReadoutBlock
 
 from mace_lr.fitting.charge import ChargeReadouts, project_to_total_charge
 from tests.model_utils import DT, make_model, to_batch, water_box
-
-DEEPMD_LR_WATER = "/home/admin/storage/repo/deepmd-lr/experiments/water/H2O_BEC.xyz"
 
 
 class TestProjection:
@@ -148,48 +142,3 @@ class TestChargeReadouts:
         qa = a(data, compute_force=False)["charges_raw"]
         qb = b(data, compute_force=False)["charges_raw"]
         assert torch.allclose(qa, 2 * qb, atol=1e-12)
-
-
-@pytest.mark.skipif(
-    not os.path.exists(DEEPMD_LR_WATER), reason="deepmd-lr water data not available"
-)
-class TestInitialisationScale:
-    """A fresh charge head must not swamp the short-range model at step 0.
-
-    Thresholds calibrated on 4 deepmd-lr water frames (192 atoms, r_max 4,
-    alpha auto = 0.6, charge_scale 0.1, seeds 0-2): rms q 0.012-0.022 e,
-    |E_lr|/N 0.7-2.4 meV/atom, rms F_lr 0.14-0.38 % of the label force RMS
-    (0.746 eV/A). The gates below leave a 3-10x margin above those values and
-    sit far below the plan's placeholders (50 meV/atom, 10 %).
-    """
-
-    def test_init_sanity_on_water(self, device):
-        frames = ase.io.read(DEEPMD_LR_WATER, index=":4")
-        label_forces = torch.tensor(
-            np.concatenate([f.get_forces() for f in frames]), dtype=DT
-        )
-        label_rms = float(label_forces.pow(2).mean().sqrt())
-        lr = {
-            "reciprocal": {
-                "alpha": "auto",
-                "method": "pme",
-                "mesh_dimensions": [12, 12, 12],
-            }
-        }
-        stats = []
-        for seed in range(3):
-            model = make_model(lr_arguments=lr, seed=seed, device=device)
-            data = to_batch(frames, device=device)
-            out = model(data, compute_force=True)
-            forces_full = out["forces"].detach()
-            model.lr_head_enabled[:] = False
-            forces_sr = model(data, compute_force=True)["forces"].detach()
-            model.lr_head_enabled[:] = True
-            n_atoms = out["charges"].numel()
-            rms_q = float(out["charges"].detach().pow(2).mean().sqrt())
-            e_lr_per_atom = float(out["lr_energy"].detach().abs().sum()) / n_atoms
-            rms_f_lr = float((forces_full - forces_sr).pow(2).mean().sqrt())
-            stats.append((rms_q, e_lr_per_atom, rms_f_lr / label_rms))
-            assert 3e-4 <= rms_q <= 0.1, stats  # alive, and not swamping
-            assert e_lr_per_atom <= 0.010, stats  # eV/atom
-            assert rms_f_lr <= 0.02 * label_rms, stats

@@ -1,6 +1,11 @@
 # MACE-ER
 
-Long-range electrostatics for **MACE**. Each atom carries a latent charge
+**MACE** with **E**lectrical **R**esponse and **E**xtended **R**ange: the
+"ER" stands for both. The model carries charges that respond to their
+environment (electrical response), and their electrostatics reach beyond the
+cutoff of the short-range network (extended range).
+
+Long-range electrostatics for MACE. Each atom carries a latent charge
 predicted from MACE's own node features; the charges are projected exactly
 onto the system's total charge and enter a reciprocal-space Ewald/PME term
 computed with NVIDIA's `nvalchemi-toolkit-ops` (import name `nvalchemiops`).

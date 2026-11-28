@@ -3,7 +3,7 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mace-lr"
+name = "mace-er"
 version = "0.0.1"
 description = "Long-range electrostatics for MACE via nvalchemiops PME, as a plugin (not a fork)"
 readme = "README.md"
@@ -13,9 +13,9 @@ requires-python = ">=3.11,<3.14"
 license = "LGPL-3.0-or-later"
 license-files = ["LICENSE"]
 dependencies = [
-    # Pinned: mace_lr/register.py patches functions by name and line-verified
+    # Pinned: mace_er/register.py patches functions by name and line-verified
     # behaviour of exactly this release (see docs/upstream.md). The import-time
-    # version guard in mace_lr/__init__.py enforces it.
+    # version guard in mace_er/__init__.py enforces it.
     "mace-torch==0.3.15",
     # 0.4.1 is the first release with the electrostatics package (ewald, pme,
     # k_vectors, slab) and a registered double backward; 0.3.x silently drops
@@ -42,13 +42,13 @@ cueq = [
 dev = ["ruff"]
 
 [project.scripts]
-mace_lr_run_train = "mace_lr.cli.run_train:main"
-mace_lr_eval_configs = "mace_lr.cli.eval_configs:main"
-mace_lr_diagnose = "mace_lr.cli.diagnose:main"
+mace_er_run_train = "mace_er.cli.run_train:main"
+mace_er_eval_configs = "mace_er.cli.eval_configs:main"
+mace_er_diagnose = "mace_er.cli.diagnose:main"
 
 
 [tool.setuptools.packages.find]
-include = ["mace_lr*"]
+include = ["mace_er*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

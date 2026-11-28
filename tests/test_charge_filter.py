@@ -18,14 +18,14 @@ import torch
 from mace.tools import scripts_utils
 from mace.tools.scripts_utils import remove_pt_head
 
-from mace_lr.argcheck import LongRangeSettings
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.fitting.charge import (
+from mace_er.argcheck import LongRangeSettings
+from mace_er.ase import LongRangeCalculator
+from mace_er.fitting.charge import (
     charge_filter_weight,
     check_charge_filter,
     filter_charges,
 )
-from mace_lr.model import MACELR
+from mace_er.model import MACEER
 from tests.model_utils import DT, make_model, to_batch, water_box
 from tests.model_utils import REFERENCE_LR as LR
 
@@ -192,7 +192,7 @@ class TestPartOfTheModel:
         model = _filtered(filt)
         assert model.lr_arguments["charge_filter"] == list(filt)
         config = scripts_utils.extract_config_mace_model(model)
-        rebuilt = MACELR(**config)
+        rebuilt = MACEER(**config)
         rebuilt.load_state_dict(model.state_dict())
         assert rebuilt.effective_charge_filter == pytest.approx(filt)
         torch.save(model, tmp_path / "m.model")
@@ -247,7 +247,7 @@ class TestSimulationPaths:
         off.get_potential_energy()
         assert not (off.calc.results["charges"] == 0).any()
 
-        from mace_lr.cli import eval_configs
+        from mace_er.cli import eval_configs
 
         xyz = tmp_path / "in.xyz"
         ase.io.write(xyz, [frame])
@@ -266,11 +266,11 @@ class TestSimulationPaths:
 
         path = tmp_path / "sr.model"
         torch.save(make_short_range_model(), path)
-        with pytest.raises(ValueError, match="MACELR"):
+        with pytest.raises(ValueError, match="MACEER"):
             LongRangeCalculator(model_paths=str(path), charge_filter=(1e-3, 5e-4))
 
     def test_parse_charge_filter(self):
-        from mace_lr.cli.eval_configs import parse_charge_filter
+        from mace_er.cli.eval_configs import parse_charge_filter
 
         assert parse_charge_filter("off") is False
         assert parse_charge_filter("0.0035,0.0015") == (0.0035, 0.0015)

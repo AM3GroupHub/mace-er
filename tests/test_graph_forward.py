@@ -2,7 +2,7 @@
 
 The engine supplies node attributes, an edge list and edge vectors built from
 its own neighbour list; ``forward_graph`` returns per-node short-range
-energies (and, for MACELR, raw charges). Pinned: it equals the batched
+energies (and, for MACEER, raw charges). Pinned: it equals the batched
 forward for 1 and 2 layers, two heads and a ``charge_head_map``; its
 gradient through the vectors gives the short-range forces of the
 ScaleShiftMACE twin; an edge longer than ``r_max`` is exactly inert (also for
@@ -17,8 +17,8 @@ import torch
 from mace import modules
 from mace.modules import interaction_classes
 
-from mace_lr.model.graph import forward_graph, padding_is_inert
-from mace_lr.nvalchemi.model_api import EngineModel
+from mace_er.model.graph import forward_graph, padding_is_inert
+from mace_er.nvalchemi.model_api import EngineModel
 from tests.model_utils import (
     DT,
     base_config,

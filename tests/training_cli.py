@@ -43,15 +43,15 @@ def run_train(
     lr_yaml=LR_YAML,
     timeout=1800,
 ):
-    """``mace_lr.cli.run_train`` with a MACELR on ``train_file``; ``extra`` CLI arguments go last."""
+    """``mace_er.cli.run_train`` with a MACEER on ``train_file``; ``extra`` CLI arguments go last."""
     cmd = [
         PY,
         "-m",
-        "mace_lr.cli.run_train",
+        "mace_er.cli.run_train",
         "--name",
         name,
         "--model",
-        "MACELR",
+        "MACEER",
         "--lr_arguments",
         lr_yaml,
         "--train_file",

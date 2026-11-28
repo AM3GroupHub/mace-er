@@ -4,13 +4,13 @@ import math
 
 import pytest
 
-from mace_lr.argcheck import (
+from mace_er.argcheck import (
     ChargeNetSettings,
     LongRangeSettings,
     alpha_safety,
     default_alpha,
 )
-from mace_lr.lr import IsolatedLongRangeEnergy, LongRangeEnergy
+from mace_er.lr import IsolatedLongRangeEnergy, LongRangeEnergy
 
 
 def test_defaults_resolve_to_pme_with_auto_alpha():

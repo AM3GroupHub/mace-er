@@ -14,7 +14,7 @@ import argparse
 import pytest
 import torch
 
-from mace_lr.loss import ChargeShiftLoss, wrap
+from mace_er.loss import ChargeShiftLoss, wrap
 from tests.model_utils import DT, make_model, to_batch, water_box
 from tests.model_utils import REFERENCE_LR as LR
 
@@ -67,11 +67,11 @@ def test_refusals():
         ChargeShiftLoss(_Base(), -1.0)
     with pytest.raises(ValueError):
         ChargeShiftLoss(_Base(), 1.0, "huber")
-    with pytest.raises(ValueError, match="MACELR"):
+    with pytest.raises(ValueError, match="MACEER"):
         ChargeShiftLoss(_Base(), 1.0)(pred={"energy": torch.zeros(1)}, ref=None)
-    from mace_lr.cli.run_train import prepare_args
+    from mace_er.cli.run_train import prepare_args
 
-    for model, weight, swa in (("ScaleShiftMACE", 1.0, None), ("MACELR", -1.0, None),
+    for model, weight, swa in (("ScaleShiftMACE", 1.0, None), ("MACEER", -1.0, None),
                                ("ScaleShiftMACE", 0.0, 2.0)):  # fmt: skip
         args = argparse.Namespace(
             model=model, lr_arguments=None, charge_shift_weight=weight,

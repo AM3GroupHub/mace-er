@@ -19,7 +19,7 @@ barostat step.
 import pytest
 import torch
 
-from mace_lr.nvalchemi import DistributedEvaluator
+from mace_er.nvalchemi import DistributedEvaluator
 from tests.engine_fixture import (
     DEVICE,
     assert_downloads,
@@ -62,7 +62,7 @@ def test_recompute_costs_no_extra_download(padding):
 def test_a_barostat_step(padding):
     from ase import Atoms, units
 
-    from mace_lr.nvalchemi import MTKNPT
+    from mace_er.nvalchemi import MTKNPT
 
     c, a, h = frame_np(n_mol=16, box=14.0)
     atoms = Atoms(

@@ -1,6 +1,6 @@
-# Upstream map: how mace-lr hooks into mace-torch
+# Upstream map: how mace-er hooks into mace-torch
 
-`mace_lr/register.py` patches mace-torch **0.3.15** by name and
+`mace_er/register.py` patches mace-torch **0.3.15** by name and
 relies on line-verified behaviour. This file maps each patch to the upstream
 lines an ACEsuit/mace pull request would change instead, and records the
 upstream defects found along the way. Paths are relative to the installed
@@ -8,21 +8,21 @@ upstream defects found along the way. Paths are relative to the installed
 
 ## Patches → upstream lines
 
-| mace_lr patch | upstream location (mace-torch 0.3.15) | what a PR would change |
+| mace_er patch | upstream location (mace-torch 0.3.15) | what a PR would change |
 |---|---|---|
-| `--model` choices extended with `MACELR` (argparse, wrapper CLI) | `tools/arg_parser.py:134-146` | add `"MACELR"` to the `choices` list |
+| `--model` choices extended with `MACEER` (argparse, wrapper CLI) | `tools/arg_parser.py:134-146` | add `"MACEER"` to the `choices` list |
 | `--lr_arguments` (YAML/JSON file, inline JSON or a block nested in the `--config` YAML) | `tools/arg_parser.py:423` (`--les_arguments`) | sibling argument |
 | `--interaction` choices extended with `LocalResidualInteractionBlock` (argparse, wrapper CLI) | `tools/arg_parser.py:201-213` | add the name to the `choices` list |
 | `mace.modules.interaction_classes` gains `LocalResidualInteractionBlock` (`register.install_core`) | `modules/__init__.py:58-65` | add the entry (the block itself would be `modules/blocks.py`) |
-| `_build_model` returns `MACELR` for `MACELES`/`FoundationMACELES` when `args.lr_arguments` is set | `tools/model_script_utils.py:269-273, 333-354` | a `MACELR` / `FoundationMACELR` branch |
-| foundation-fine-tuning gate accepts the alias | `tools/model_script_utils.py:79-83` (literal list), `116-118` (rename) | add `"MACELR"` to the list; rename to `FoundationMACELR` |
-| vendored `extract_config_mace_model` (+ `lr_arguments` in the config) | `tools/scripts_utils.py:227-229` (class-name early return), body `227-325` | add `"MACELR"` and serialise `lr_arguments` |
+| `_build_model` returns `MACEER` for `MACELES`/`FoundationMACELES` when `args.lr_arguments` is set | `tools/model_script_utils.py:269-273, 333-354` | a `MACEER` / `FoundationMACEER` branch |
+| foundation-fine-tuning gate accepts the alias | `tools/model_script_utils.py:79-83` (literal list), `116-118` (rename) | add `"MACEER"` to the list; rename to `FoundationMACEER` |
+| vendored `extract_config_mace_model` (+ `lr_arguments` in the config) | `tools/scripts_utils.py:227-229` (class-name early return), body `227-325` | add `"MACEER"` and serialise `lr_arguments` |
 | `get_params_options` gains a `charge_readouts` group | `tools/scripts_utils.py:786-878` | one more parameter group (no catch-all exists today) |
-| `remove_pt_head`'s slicing rules — kept: MACELR's state-dict keys obey its substring rules (`tests/test_state_dict_keys.py`); the wrapper below only adds the `charge_head_map` step | `tools/scripts_utils.py:388-461` (`397`, `405`, `415-458`) | nothing, provided the naming rule holds |
+| `remove_pt_head`'s slicing rules — kept: MACEER's state-dict keys obey its substring rules (`tests/test_state_dict_keys.py`); the wrapper below only adds the `charge_head_map` step | `tools/scripts_utils.py:388-461` (`397`, `405`, `415-458`) | nothing, provided the naming rule holds |
 | vendored `extract_config_mace_model` stores a real `MLP_irreps` for one-layer models (0.3.15 stores the int `1`, which crashes `remove_pt_head`) | `tools/scripts_utils.py:274-278` | `o3.Irreps("1x0e")` for `num_interactions == 1` (0.3.16 does this) |
-| `remove_pt_head` wrapper (also rebound in `cli/run_train.py`, `cli/select_head.py`): a head mapped by `charge_head_map` takes its owner's sliced charge head | `tools/scripts_utils.py:356-461` | nothing upstream; MACELR-specific |
+| `remove_pt_head` wrapper (also rebound in `cli/run_train.py`, `cli/select_head.py`): a head mapped by `charge_head_map` takes its owner's sliced charge head | `tools/scripts_utils.py:356-461` | nothing upstream; MACEER-specific |
 | `get_loss_fn` / `get_swa` wrapped (bound in `cli/run_train.py`) to add the neutrality penalty | `tools/scripts_utils.py:629-778` | a loss-wrapper hook |
-| `--enable_cueq True` for MACELR: the wrapper clears the flag and a `configure_model` wrapper (bound in `cli/run_train.py`) converts after the model is built; saved models rewritten as e3nn | `cli/run_train.py:775-778` (class-name `assert`), `1041-1043` | add the class to the allow-list |
+| `--enable_cueq True` for MACEER: the wrapper clears the flag and a `configure_model` wrapper (bound in `cli/run_train.py`) converts after the model is built; saved models rewritten as e3nn | `cli/run_train.py:775-778` (class-name `assert`), `1041-1043` | add the class to the allow-list |
 | `EquivariantProductBasisBlock.forward`: cuEquivariance path uses `argmax` instead of `torch.nonzero` (no host sync) | `modules/blocks.py:444` | `node_attrs.argmax(dim=1)` |
 | `eval_configs` reads `total_charge`/`charges` keys | `cli/eval_configs.py:141` (BEC gate), `160` (default empty `KeySpecification()`) | use `KeySpecification.from_defaults()` and expose the key flags |
 | `MACECalculator` copies `charges`, `energy_short_range`, `energy_long_range` | `calculators/mace.py:357-368` (`tensor_shapes` property list) | add the keys |
@@ -35,8 +35,8 @@ cuEquivariance (mace-torch 0.3.15, cuequivariance-torch 0.12.0):
 `device` says; and a cuEquivariance MACE does not survive
 `torch.save`/`torch.load` (its fused convolution then fails with "the number
 of inputs must match the number of inputs of the polynomial"), which also
-breaks the `.model` files `--only_cueq` writes. mace-lr moves the model,
-saves e3nn files and rebuilds on load (`mace_lr.cueq.rebuild`).
+breaks the `.model` files `--only_cueq` writes. mace-er moves the model,
+saves e3nn files and rebuilds on load (`mace_er.cueq.rebuild`).
 
 Minor, ACEsuit/mace: with `--loss stress` on a dataset without stress labels the
 end-of-training plot fails with `KeyError: 'rmse_stress'` ("Plotting failed"),
@@ -53,7 +53,7 @@ hides it).
 (`tools/scripts_utils.py:399`) with `AttributeError: 'int' object has no
 attribute 'count'` for every one-layer model with more than one head —
 i.e. every one-layer multi-head fine-tune. 0.3.16 stores `o3.Irreps("1x0e")`.
-The vendored copy in `mace_lr/register.py` does the same for `MACELR` (with
+The vendored copy in `mace_er/register.py` does the same for `MACEER` (with
 the per-head width of an `mlp` charge head as the scalar count, which is what
 the slicing needs); stock one-layer models still go through the original and
 stay broken on 0.3.15 (pinned by `tests/test_one_layer.py`).
@@ -61,7 +61,7 @@ stay broken on 0.3.15 (pinned by `tests/test_one_layer.py`).
 Related, same release: `--use_last_readout_only True` with
 `--num_interactions 1` builds a model with **no readouts** (the only readout
 is the first layer's, which the flag drops; `modules/models.py:209-218`), and
-training fails later with an empty `torch.stack`. `mace_lr_run_train` refuses
+training fails later with an empty `torch.stack`. `mace_er_run_train` refuses
 the combination for every model.
 
 ### ACEsuit/mace — `MACELES` has an identically zero long-range virial
@@ -102,12 +102,12 @@ relative off finite differences, while the reverse order used in training
 `spline_order ≥ 7` silently returns `−E_self`;
 `ewald_reciprocal_space` double backward was wrong for a non-uniform per-atom
 cotangent (40 % error) while per-system cotangents were exact (fixed in
-0.5.0, which mace-lr now requires); a shuffled
+0.5.0, which mace-er now requires); a shuffled
 (non-contiguous) `batch_idx` is silently wrong for Ewald; a zero cell returns
 NaN silently; no `torch.vmap` batching rules are registered for any
 `nvalchemiops::*` op, and on CUDA `torch.vmap` over Hessian rows of the
 long-range energy fails inside TorchScript once the scripted e3nn blocks have
 been profiled ("Cannot access data pointer of Tensor that doesn't have
-storage"), so `mace_lr.model.hessian` takes the long-range Hessian one row
+storage"), so `mace_er.model.hessian` takes the long-range Hessian one row
 at a time (every op on that path has a registered double backward; third
 derivatives do not exist).

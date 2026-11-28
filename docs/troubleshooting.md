@@ -9,11 +9,11 @@ wrong. The message names the fix; this page says why.
 |---|---|---|
 | `alpha=… leaves erfc(alpha * r_max) = … (> 1e-02)` | the part of the Coulomb tail left to the network extends past its cutoff | raise `alpha` (`auto` = `round(2.4 / r_max, 2)`), or `allow_unsafe_alpha: true` |
 | `the loaded state dict carries lr_alpha=…` / `lr_q_prefactor` / `lr_charge_filter` on `--restart_latest` | `alpha`, `charge_scale` and a trained charge filter define what the network learned | restore the YAML the run started with, or start a new run |
-| `--lr_arguments is only meaningful with --model MACELR` | | add `--model MACELR` |
-| `--charge_shift_weight needs --model MACELR` | only MACELR has charges | |
+| `--lr_arguments is only meaningful with --model MACEER` | | add `--model MACEER` |
+| `--charge_shift_weight needs --model MACEER` | only MACEER has charges | |
 | `--use_last_readout_only True with --num_interactions 1` | one layer and that flag leave no readout at all | drop the flag |
 | `charge_net.neuron[-1]=… must equal the energy readout MLP width` | multi-head `mlp` charge heads are sliced with the energy readouts' width | match `neuron[-1]` to `--MLP_irreps` |
-| `MACELR does not support --enable_oeq` / `--only_cueq is not supported` | not supported for MACELR ([training.md](training.md#cuequivariance)) | `--enable_cueq True`, or train without |
+| `MACEER does not support --enable_oeq` / `--only_cueq is not supported` | not supported for MACEER ([training.md](training.md#cuequivariance)) | `--enable_cueq True`, or train without |
 | `a simulation-time charge filter override is set` | training with an override would train one model and save another | put the filter in `long_range.charge_filter` |
 | `slab graph … fills …% of its open axis` | the slab correction needs vacuum | increase `slab_open_axis_length` |
 | `2D-periodic … needs slab_correction: true` | a slab summed as a 3D crystal interacts with its images through the vacuum | set `slab_correction: true` |
@@ -21,15 +21,15 @@ wrong. The message names the fix; this page says why.
 
 ## Loading and evaluation
 
-- **`torch.load` of a `.model` fails or gives a plain module**: `import mace_lr`
+- **`torch.load` of a `.model` fails or gives a plain module**: `import mace_er`
   first (the calculator, the CLIs and the MD engine do it).
 - **Device mismatch after `torch.load(map_location=...)`**: e3nn keeps some
   constants on the saving device; call `.to(device)` on the loaded model.
 - **`MACE_charges` all near zero from `mace_eval_configs`**: MACE's own tool
   evaluates every frame at total charge 0 and has no long-range extras; use
-  `mace_lr_eval_configs`.
+  `mace_er_eval_configs`.
 - **Energies differ slightly between PME and Ewald**: PME discretises the sum
-  (1e-5–1e-4 relative at the recommended mesh). `mace_lr_diagnose --check-mesh`
+  (1e-5–1e-4 relative at the recommended mesh). `mace_er_diagnose --check-mesh`
   measures it on your model's mesh.
 - **A finite-difference force check is off by ~1e-7 relative with PME**:
   nvalchemiops' PME energy drops stencil weights below 1e-8 while its
@@ -37,9 +37,9 @@ wrong. The message names the fix; this page says why.
   ewald` for tight checks.
 - **`the number of inputs must match the number of inputs of the polynomial`**:
   a cuEquivariance model was pickled and reloaded; cuequivariance-torch 0.12
-  does not survive that. mace-lr saves e3nn files and rebuilds such models on
+  does not survive that. mace-er saves e3nn files and rebuilds such models on
   load (`load_model`, `LongRangeCalculator`); elsewhere, use
-  `mace_lr.cueq.rebuild(model)`.
+  `mace_er.cueq.rebuild(model)`.
 - **NaN energies**: a zero or degenerate cell (nvalchemiops returns NaN
   without an error), or two atoms at the same position.
 

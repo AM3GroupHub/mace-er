@@ -1,6 +1,6 @@
 # Conventions
 
-The physics and numerical conventions mace-lr fixes, and the test suite assumes.
+The physics and numerical conventions mace-er fixes, and the test suite assumes.
 Units: eV, Å, e. Cell rows are lattice vectors. Per graph g with N atoms,
 head h.
 
@@ -64,7 +64,7 @@ k_e = 14.399645351950541 eV·Å/e²    (= ase.units.Hartree * ase.units.Bohr, CO
 | torch-pme `eV_A` = ASE CODATA 2018 | 14.399645478425667 | 8.8e-9 |
 
 Physically immaterial; fixed for comparability with deepmd-lr. The literal in
-`mace_lr/units.py` is tested against `ase.units` at 1e-12 relative; the NumPy
+`mace_er/units.py` is tested against `ase.units` at 1e-12 relative; the NumPy
 and Madelung oracles keep an independent literal; torch-pme cross-checks pass
 our `prefactor`.
 
@@ -74,7 +74,7 @@ our `prefactor`.
   `r_max`**, not `num_interactions × r_max`: every interaction layer shares one
   edge set, and a pair tail between atoms 1–2 cutoffs apart is representable
   only through intermediate atoms, which need not exist (a model with local
-  blocks at layers 2+ sees exactly `r_max`; `mace_lr.model.receptive_hops`).
+  blocks at layers 2+ sees exactly `r_max`; `mace_er.model.receptive_hops`).
   Default
   `alpha: auto = round(2.4 / r_max, 2)` → r_max 6 → 0.40, 5 → 0.48, 4 → 0.60.
   Above 1e-3 a warning is issued, above 1e-2 the setting is refused (override
@@ -90,7 +90,7 @@ our `prefactor`.
 * Expected PME accuracy at the default spacing (order 6): PME − Ewald ≈
   1e-5..1e-4 relative, **non-monotonic in mesh size**. A mesh is validated only
   by the explicit k-sum on that very mesh (`|E_pme − E_ewald|/|E_ewald| ≤ 1e-4`):
-  `mace_lr_diagnose --check-mesh` ([evaluation.md](evaluation.md)).
+  `mace_er_diagnose --check-mesh` ([evaluation.md](evaluation.md)).
 * Spline order 6 default, hard range 3..6: `nvalchemiops` silently returns
   `−E_self` alone for order ≥ 7 (and for orders 5–6 in the 0.3.x releases).
 
@@ -111,7 +111,7 @@ the same mesh — but:
   `"ewald"`; PME gets looser, documented gates;
 * `tests/test_pme_physics.py::test_pme_energy_gradient_consistency_pinned` pins the
   residual in `[1e-6, 1e-3]` eV/Å as a *negative expectation*, so an upstream
-  fix is noticed and nobody chases it as a mace_lr bug;
+  fix is noticed and nobody chases it as a mace_er bug;
 * NVE drift has a small floor; the conservation gate allows
   `|drift(0.25 fs)| < 0.02 meV/atom/ps` as an alternative to the 0.3× scaling.
 
@@ -149,7 +149,7 @@ Two different normalisations are used and must not be confused:
 
 * `lr_share_inter = |Σ E_lr| / |Σ inter_e|` — the training metric; a sanity check at initialisation and after adding charges to a trained model;
 * `lr_share_total = |mean E_lr| / |mean E_total|` — deepmd-lr parity
-  (deepmd-lr's `experiments/compare_models.py`; 10.4 % for its water model), reported by `mace_lr_diagnose`.
+  (deepmd-lr's `experiments/compare_models.py`; 10.4 % for its water model), reported by `mace_er_diagnose`.
 
 ## Stress and virial sign
 

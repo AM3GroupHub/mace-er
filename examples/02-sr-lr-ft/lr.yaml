@@ -3,7 +3,7 @@
 # long-range term has to explain. Architecture, E0s, scale and shift come from
 # water_sr.model; the long_range block is the file the FT stage shares.
 name: water_lr
-model: MACELR
+model: MACEER
 lr_arguments: long_range.yaml
 foundation_model: water_sr.model
 multiheads_finetuning: false

@@ -1,4 +1,4 @@
-"""The environment mace-lr is pinned to.
+"""The environment mace-er is pinned to.
 
 Covers versions, CUDA/warp agreement, the electrostatics import, the
 mace-before-e3nn import order, and runs scripts/env_smoke.py on
@@ -50,12 +50,12 @@ def test_dependency_versions():
     assert metadata.version("e3nn") == "0.4.4"
 
 
-def test_mace_lr_importable_and_guarded():
-    import mace_lr
+def test_mace_er_importable_and_guarded():
+    import mace_er
 
-    assert mace_lr.__version__
-    assert "0.3.15" in mace_lr.SUPPORTED_MACE_VERSIONS
-    mace_lr.check_environment()  # must not raise in the target env
+    assert mace_er.__version__
+    assert "0.3.15" in mace_er.SUPPORTED_MACE_VERSIONS
+    mace_er.check_environment()  # must not raise in the target env
 
 
 @pytest.mark.parametrize(
@@ -66,7 +66,7 @@ def test_the_guard_wants_nvalchemiops_0_5(monkeypatch, version, ok):
     """pyproject pins nvalchemi-toolkit-ops >= 0.5.0, < 0.6; the import guard agrees."""
     import importlib.metadata
 
-    import mace_lr
+    import mace_er
 
     real = importlib.metadata.version
     monkeypatch.setattr(
@@ -74,12 +74,12 @@ def test_the_guard_wants_nvalchemiops_0_5(monkeypatch, version, ok):
         "version",
         lambda name: version if name == "nvalchemi-toolkit-ops" else real(name),
     )
-    monkeypatch.delenv("MACE_LR_ALLOW_VERSION", raising=False)
+    monkeypatch.delenv("MACE_ER_ALLOW_VERSION", raising=False)
     if ok:
-        mace_lr.check_environment()
+        mace_er.check_environment()
     else:
         with pytest.raises(ImportError, match="nvalchemi-toolkit-ops"):
-            mace_lr.check_environment()
+            mace_er.check_environment()
 
 
 # --- the electrostatics package ------------------------------------------------
@@ -105,17 +105,17 @@ def test_mace_sets_weights_only_env_var():
 
 
 def test_mace_then_e3nn_import_order_in_fresh_interpreter():
-    result = _run("import mace, e3nn, nvalchemiops, mace_lr; print('ok')")
+    result = _run("import mace, e3nn, nvalchemiops, mace_er; print('ok')")
     assert result.returncode == 0, result.stderr[-3000:]
     assert result.stdout.strip().endswith("ok")
 
 
-def test_mace_lr_imports_mace_before_e3nn():
-    # `import mace_lr` must have imported mace before anything imports e3nn.o3;
-    # e3nn.o3 is imported here afterwards (mace_lr does not need it yet), which
+def test_mace_er_imports_mace_before_e3nn():
+    # `import mace_er` must have imported mace before anything imports e3nn.o3;
+    # e3nn.o3 is imported here afterwards (mace_er does not need it yet), which
     # must succeed because mace already set TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD.
     code = (
-        "import mace_lr, sys\n"
+        "import mace_er, sys\n"
         "from e3nn import o3\n"
         "mods = list(sys.modules)\n"
         "assert mods.index('mace') < mods.index('e3nn.o3'), 'e3nn.o3 before mace'\n"

@@ -1,4 +1,4 @@
-"""pytest configuration for mace-lr.
+"""pytest configuration for mace-er.
 
 The first statement is ``import mace``: ``mace/__init__.py`` sets
 ``TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1``, without which ``e3nn.o3`` (its
@@ -19,7 +19,7 @@ Markers: ``gpu`` (skipped without CUDA), ``slow`` (needs ``--runslow``).
 # isort: off
 import mace  # noqa: F401  -- must stay first, see the module docstring
 
-import mace_lr  # noqa: F401  -- registers the MACELR patches before any test module binds MACE names
+import mace_er  # noqa: F401  -- registers the MACEER patches before any test module binds MACE names
 
 # isort: on
 import pytest

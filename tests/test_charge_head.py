@@ -6,7 +6,7 @@ import pytest
 import torch
 from mace.modules.blocks import LinearReadoutBlock, NonLinearReadoutBlock
 
-from mace_lr.fitting.charge import ChargeReadouts, project_to_total_charge
+from mace_er.fitting.charge import ChargeReadouts, project_to_total_charge
 from tests.model_utils import DT, make_model, to_batch, water_box
 
 

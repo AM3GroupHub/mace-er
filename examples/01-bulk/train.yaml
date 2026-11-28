@@ -1,11 +1,11 @@
 # Joint short-range + long-range MACE on 20 frames of RPBE-D3 water (192 atoms,
 # 12.429 A cube): a smoke run, not a benchmark. This file is the whole run:
-# the keys are mace_lr_run_train's flags without the leading dashes (MACE's
+# the keys are mace_er_run_train's flags without the leading dashes (MACE's
 # parser reads it through --config), and a flag on the command line overrides
 # the file. Every key is stock mace_run_train except model, lr_arguments and
 # interaction. The device is the launcher's choice (train.sh, --device).
 name: water_lr
-model: MACELR
+model: MACEER
 train_file: water_20frames.xyz
 valid_fraction: 0.2
 E0s: average

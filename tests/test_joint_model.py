@@ -1,4 +1,4 @@
-"""MACELR: the joint short-range + long-range model.
+"""MACEER: the joint short-range + long-range model.
 
 Tight gates use ``method: reference`` (pure torch, exactly consistent
 energy/gradient); PME gates are looser (nvalchemiops culls B-spline weights in
@@ -16,7 +16,7 @@ import torch
 from e3nn.util import jit
 from mace.tools.scatter import scatter_sum
 
-from mace_lr.model import MACELR
+from mace_er.model import MACEER
 from tests.model_utils import (
     DT,
     PME_LR,
@@ -64,7 +64,7 @@ class TestDecomposition:
     def test_disabled_lr_reproduces_scale_shift_mace_bitwise(
         self, device, use_last_readout_only
     ):
-        """With the term off for every head, MACELR == ScaleShiftMACE with the same weights."""
+        """With the term off for every head, MACEER == ScaleShiftMACE with the same weights."""
         lr = {
             "reciprocal": {"alpha": 0.5, "method": "reference"},
             "heads_enabled": {"Default": False},
@@ -386,7 +386,7 @@ class TestConfigurationAndSerialisation:
             jit.compile(model)
 
     def test_pickle_loads_in_a_fresh_interpreter(self, device, tmp_path):
-        """The pickle alone triggers `import mace_lr` (and install_core)."""
+        """The pickle alone triggers `import mace_er` (and install_core)."""
         model = make_model(device=device)
         data = to_batch([water_box(3, 6.0, 0)], device=device)
         energy = float(model(data, compute_force=False)["energy"].sum())
@@ -395,8 +395,8 @@ class TestConfigurationAndSerialisation:
         code = (
             "import mace, torch, sys\n"
             f"m = torch.load({str(path)!r}, weights_only=False, map_location='cpu')\n"
-            "assert 'mace_lr' in sys.modules and type(m).__name__ == 'MACELR'\n"
-            "import mace_lr.register as r; assert r._ORIGINALS.get('core_installed')\n"
+            "assert 'mace_er' in sys.modules and type(m).__name__ == 'MACEER'\n"
+            "import mace_er.register as r; assert r._ORIGINALS.get('core_installed')\n"
             "from tests.model_utils import to_batch, water_box\n"
             "torch.set_default_dtype(torch.float64)\n"
             "out = m(to_batch([water_box(3, 6.0, 0)]), compute_force=False)\n"
@@ -488,7 +488,7 @@ class TestConfigurationAndSerialisation:
         model = make_model()
         from mace.modules import ScaleShiftMACE
 
-        assert isinstance(model, ScaleShiftMACE) and isinstance(model, MACELR)
+        assert isinstance(model, ScaleShiftMACE) and isinstance(model, MACEER)
         assert (
             list(model.long_range_energy.parameters()) == []
             and list(model.long_range_energy.buffers()) == []

@@ -1,8 +1,8 @@
-"""Shared fixtures for the MD-engine tests (``mace_lr.nvalchemi``).
+"""Shared fixtures for the MD-engine tests (``mace_er.nvalchemi``).
 
 Mirrors deepmd-lr's ``tests/test_joint_model.py`` ``build()`` / ``frame()``
 so the ported engine tests change little besides their imports. The model is
-a tiny MACELR: one interaction layer (the engine's partitioned path needs a
+a tiny MACEER: one interaction layer (the engine's partitioned path needs a
 receptive field of one r_max; ``build(layers=2, local=True)`` gives the
 two-layer local stack that also has one), r_max 6 Å, ZBL pair repulsion and
 the Agnesi transform, alpha 0.4,
@@ -55,7 +55,7 @@ def build(
     device=DEVICE,
     **overrides,
 ):
-    """A tiny MACELR (or, with ``long_range=False``, its ScaleShiftMACE twin)."""
+    """A tiny MACEER (or, with ``long_range=False``, its ScaleShiftMACE twin)."""
     config = dict(
         seed=seed,
         device=device,
@@ -163,7 +163,7 @@ def engine_batch(
 
 def engine_term(model, cell, pbc=(True, True, True), settings=None):
     """The long-range term the engine evaluates for this system (None without one)."""
-    from mace_lr.nvalchemi.model_api import as_engine_model
+    from mace_er.nvalchemi.model_api import as_engine_model
 
     engine = as_engine_model(model)
     if not engine.has_long_range:

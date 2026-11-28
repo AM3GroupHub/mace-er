@@ -17,7 +17,7 @@ from ase.constraints import FixAtoms, FixCom
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.units import kB
 
-from mace_lr.nvalchemi import DistributedEvaluator, Thermo
+from mace_er.nvalchemi import DistributedEvaluator, Thermo
 from tests.engine_fixture import DEVICE, build, frame_np
 
 pytestmark = pytest.mark.skipif(

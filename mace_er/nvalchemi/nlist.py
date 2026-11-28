@@ -1,0 +1,670 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+# Ported from deepmd-lr (dev-md @ 3967793), deepmd_lr/nvalchemi/nlist.py.
+"""A neighbour list that lives on the device: nvalchemiops' cell list, compacted
+into an edge graph by a small Warp kernel, with no host round trip.
+
+The graph is the local :class:`EdgeGraph`, a plain edge list as MACE
+consumes it, with no zero-length guard edges (MACE's radial basis and ZBL
+divide by r). ``compact=True`` slices it to the real edges (one host read);
+``compact=False`` keeps the fixed capacity and, given ``pad_length``,
+replaces every slot past the real edges by an inert edge (node 0 to itself,
+vector ``(pad_length, 0, 0)`` with ``pad_length > r_max``), exactly zero in
+value and gradient for MACE's e3nn interaction blocks. The edge convention
+below is DeePMD-kit's (``edge_vec = x_src - x_dst``); the MACE adapter,
+:class:`~mace_er.nvalchemi.model_api.EngineModel`, negates it.
+
+The search kernel is cheap; what this module adds keeps everything around it
+on the device:
+
+- **Preallocated buffers, updated in place.** The cell-list cache, the
+  ``(rows, M)`` neighbour matrix and the edge buffers are allocated once and
+  resized only when a device-side flag says they overflowed.
+- **The search runs every step, at ``rcut``.** No skin, no reference
+  positions, no Verlet bound, no fold: ``build_cell_list`` and
+  ``query_cell_list`` are cheap enough (0.96 ms at 10k atoms, 56 ms at 1.96M
+  on a GB10) that the stateless search costs less than the bookkeeping a
+  reusable list needs.
+- **The graph comes straight from the matrix.** Row ``i`` of the neighbour
+  matrix already holds centre ``i``'s neighbours, so the destination row
+  pointers are a prefix sum of the row counts, and one Warp kernel compacts
+  the rows into ``edge_index`` and float64 pair vectors. No sort.
+- **Nothing reads the host.** Edge counts stay device scalars; the edge axis
+  has a fixed capacity and ``edge_mask`` marks where the real edges end. Only
+  the first search sizes the buffers, and that one does synchronise.
+
+Conventions, which are nvalchemiops' and DeePMD-kit's at once: the matrix row
+is the centre ``i``, its entries are neighbours ``j`` with integer image
+shifts ``S``, and the pair vector is ``x[j] - x[i] + S @ cell`` (cell rows are
+lattice vectors). That is DeePMD-kit's ``edge_index = [src=j, dst=i]`` with
+``edge_vec = r_src - r_dst``, so the shifts pass through unchanged.
+nvalchemiops accepts unwrapped positions and folds the images into ``S``
+itself, so an MD trajectory never has to be wrapped for this list.
+
+The graph is a full directed list (both directions of every pair), as the
+model expects. Row order within a destination row follows the query kernel,
+which uses atomics and is therefore not bit-stable from one call to the next;
+that moves results by summation-order rounding only.
+"""
+
+from __future__ import annotations
+
+import math
+from contextlib import nullcontext
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+import warp as wp
+from nvalchemiops.torch.neighbors.cell_list import (
+    build_cell_list,
+    estimate_cell_list_sizes,
+    query_cell_list,
+)
+from nvalchemiops.torch.neighbors.neighbor_utils import allocate_cell_list
+
+__all__ = [
+    "EdgeGraph",
+    "GpuNeighborList",
+    "STATUS_MATRIX_OVERFLOW",
+    "STATUS_EDGE_OVERFLOW",
+]
+
+
+@dataclass
+class EdgeGraph:
+    """One node set's edges, sorted by destination.
+
+    ``edge_index = [src, dst]``, ``edge_vec = x_src - x_dst + shift``
+    (DeePMD-kit's convention; the MACE adapter negates it), ``edge_mask``
+    marks the real edges, ``destination_row_ptr`` the start of each
+    destination's edges.
+    """
+
+    edge_index: torch.Tensor
+    edge_vec: torch.Tensor
+    edge_mask: torch.Tensor
+    destination_row_ptr: torch.Tensor | None = None
+
+
+#: Index into :attr:`GpuNeighborList.status`: a row had more neighbours than
+#: the matrix holds. The stored slots are complete up to ``M``; the rest were
+#: dropped by the kernel, so the step that raised this must be redone with a
+#: wider matrix.
+STATUS_MATRIX_OVERFLOW = 0
+#: Index into :attr:`GpuNeighborList.status`: the edges within ``rcut`` did
+#: not fit the edge buffers. The prefix that fits is intact; the step must be
+#: redone with a larger capacity.
+STATUS_EDGE_OVERFLOW = 1
+#: Length of the status word. The two spare slots are for the evaluator's own
+#: device-side checks (a slab atom past an open face, for one).
+STATUS_LEN = 4
+
+#: Margin added on every side of a non-periodic node set's bounding box before
+#: it becomes the cell list's box. Atoms outside the box are clamped into its
+#: edge cells by the kernel, which stays correct but piles atoms into those
+#: cells; a margin keeps the binning even as ghosts move between rebuilds.
+_BOX_MARGIN_FACTOR = 0.5
+
+
+def _torch_stream_scope(device: torch.device):
+    """Make Warp launch on PyTorch's current stream for the block.
+
+    Warp has its own default stream per device, a blocking one that
+    PyTorch's legacy default stream happens to order against. With no host
+    sync between the search and the kernels that consume it, the ordering has
+    to be explicit, or a caller on a side stream could race the model against
+    the list. nvalchemiops' own wrappers do not scope their launches, so this
+    wraps them too.
+    """
+    if device.type != "cuda":
+        return nullcontext()
+    torch_stream = torch.cuda.current_stream(device)
+    wp_stream = wp.get_stream(str(device))
+    if wp_stream.cuda_stream == torch_stream.cuda_stream:
+        return nullcontext()
+    return wp.ScopedStream(wp.stream_from_torch(torch_stream))
+
+
+# ----------------------------------------------------------------------------
+# Graph assembly and cell updates
+# ----------------------------------------------------------------------------
+
+
+@wp.kernel(enable_backward=False)
+def _update_search_radius(
+    cell: wp.array(dtype=wp.mat33d),
+    pbc: wp.array(dtype=wp.bool),
+    bins: wp.array(dtype=wp.int32),
+    radius: wp.array(dtype=wp.int32),
+    cutoff: wp.float64,
+):
+    """Use the build's actual bin counts and nvalchemiops' radius formula."""
+    axis = wp.tid()
+    inverse_t = wp.transpose(wp.inverse(cell[0]))
+    face = wp.float64(1.0) / wp.length(inverse_t[axis])
+    r = int(wp.ceil(cutoff * wp.float64(bins[axis]) / face))
+    if bins[axis] == 1 and not pbc[axis]:
+        r = 0
+    radius[axis] = r
+
+
+@wp.kernel(enable_backward=False)
+def _fill_edges(
+    pos: wp.array(dtype=wp.vec3d),
+    cell: wp.array(dtype=wp.mat33d),
+    nbr: wp.array2d(dtype=wp.int32),
+    shifts: wp.array2d(dtype=wp.vec3i),
+    counts: wp.array(dtype=wp.int32),
+    centre: wp.array(dtype=wp.int32),
+    row_ptr: wp.array(dtype=wp.int64),
+    cap: wp.int32,
+    src: wp.array(dtype=wp.int64),
+    dst: wp.array(dtype=wp.int64),
+    edge_shift: wp.array(dtype=wp.vec3i),
+    edge_vec64: wp.array(dtype=wp.vec3d),
+    status: wp.array(dtype=wp.int64),
+):
+    """One thread per matrix slot: copy the slot into its edge.
+
+    Row ``r`` is centre ``centre[r]`` and its first ``counts[r]`` slots are
+    valid, so slot ``k`` is edge ``row_ptr[i] + k`` -- the query's order
+    within the row is kept and no scan is needed. Each edge records its
+    source, destination, image shift and the float64 pair vector. Writes past
+    the capacity are skipped and reported; the prefix that fits is intact.
+    """
+    r, k = wp.tid()
+    if k >= counts[r]:
+        return
+    i = centre[r]
+    e64 = row_ptr[i] + wp.int64(k)
+    if e64 >= wp.int64(cap):
+        wp.atomic_max(status, 1, wp.int64(1))
+        return
+    e = int(e64)
+    j = nbr[r, k]
+    s = shifts[r, k]
+    sh = wp.vec3d(wp.float64(s[0]), wp.float64(s[1]), wp.float64(s[2]))
+    v = pos[j] - pos[i] + wp.transpose(cell[0]) * sh
+    src[e] = wp.int64(j)
+    dst[e] = wp.int64(i)
+    edge_shift[e] = s
+    edge_vec64[e] = v
+
+
+def _round_up(value: float, multiple: int = 16, floor: int = 16) -> int:
+    return max(int(math.ceil(value / multiple)) * multiple, floor)
+
+
+def _times_3x3(v: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+    """``v @ m`` for ``(E, 3)`` by ``(3, 3)``, in ``v``'s dtype.
+
+    In float32 the GEMM is fine. In float64 a tall-skinny GEMM with K = 3
+    lands on a bad kernel (51 ms for 19M rows on a GB10, 20 ms for the
+    broadcast product below, whose backward is as cheap), and the long-range
+    path runs this once for the shifts and once for the strain every step.
+    """
+    m = m.to(v.dtype)
+    if v.dtype == torch.float32:
+        return v @ m
+    return (v[:, :, None] * m[None]).sum(1)
+
+
+class _Strained(torch.autograd.Function):
+    """``vec @ strain^T`` with a backward written out.
+
+    Autograd's own backward for this product includes the strain gradient
+    ``vec^T @ g``, a ``(3, E) x (E, 3)`` reduction GEMM that cuBLAS handles
+    badly at tens of millions of edges (600 ms at 19M on a GB10). Three row
+    reductions do the same in a few passes, and the vector gradient is one
+    more product like the forward.
+    """
+
+    @staticmethod
+    def forward(ctx, vec: torch.Tensor, strain: torch.Tensor) -> torch.Tensor:
+        ctx.save_for_backward(vec, strain)
+        return _times_3x3(vec, strain.transpose(-1, -2))
+
+    @staticmethod
+    def backward(ctx, g: torch.Tensor):
+        vec, strain = ctx.saved_tensors
+        grad_vec = _times_3x3(g, strain)
+        # d/d strain[a, b] of sum_e g[e, a] vec_s[e, a] is sum_e g[e, a] vec[e, b].
+        w = torch.stack([(g[:, a : a + 1] * vec).sum(0) for a in range(3)])
+        return grad_vec, w.to(strain.dtype)
+
+
+class _EdgeVectors(torch.autograd.Function):
+    """The kernel's float64 pair vectors as a function of the node coordinates.
+
+    The fill kernel already computed ``x[j] - x[i] + S @ H`` in float64 for
+    every edge; the forward hands that buffer out, and the backward is the
+    exact adjoint of the two gathers, a scatter-add of the cotangent onto the
+    source and its negative onto the destination. This replaces two float64
+    gathers, a cast and a matmul over the whole edge axis (37 ms at 1.96M
+    atoms on an H200) with nothing in the forward and two ``index_add_`` in
+    the backward.
+    """
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, nlist) -> torch.Tensor:
+        ctx.save_for_backward(nlist.edge_index[0], nlist.edge_index[1])
+        ctx.n_node = x.shape[0]
+        return nlist.edge_vec64
+
+    @staticmethod
+    def backward(ctx, grad: torch.Tensor):
+        src, dst = ctx.saved_tensors
+        gx = torch.zeros((ctx.n_node, 3), dtype=grad.dtype, device=grad.device)
+        gx.index_add_(0, src, grad)
+        gx.index_add_(0, dst, grad, alpha=-1.0)
+        return gx, None
+
+
+# ----------------------------------------------------------------------------
+# The list
+# ----------------------------------------------------------------------------
+
+
+class GpuNeighborList:
+    """The neighbour graph of one node set on one device, rebuilt every step.
+
+    Parameters
+    ----------
+    n_node
+        Nodes in the set (atoms, or owned atoms plus ghosts).
+    rcut
+        The cutoff. Pairs strictly closer than it become edges, as in
+        nvalchemiops and LAMMPS-Kokkos; DeePMD-kit's dense oracle keeps the
+        boundary too, which no finite-precision trajectory ever hits.
+    device
+        A CUDA device.
+    cell
+        For a periodic node set, a ``(1, 3, 3)`` float64 device tensor whose
+        rows are the lattice vectors. The list keeps a reference and reads it
+        at every search, so a barostat updates it in place and never through
+        this object. ``None`` for a non-periodic node set (a partition's halo
+        carries its images explicitly): the box is fixed at the first search's
+        bounding box plus a margin.
+    pbc
+        Per-axis periodicity; ignored without a cell.
+    targets
+        Node ids to use as search centres, an int32 device tensor, or ``None``
+        for every node. A partition passes its owned atoms: ghosts are found
+        as neighbours but never searched from, which is what keeps every edge
+        in exactly one partition without an ownership mask.
+    density
+        Atoms per cubic angstrom, used to size the neighbour matrix before the
+        first search; the first search then re-sizes it from what it counted.
+        ``None`` estimates it from the node set itself at the first search.
+
+    Notes
+    -----
+    :meth:`search` is the per-step entry: it runs the cell-list build, the
+    query and the fill kernel and touches the host only the first time, to
+    size the buffers. :meth:`graph` then assembles an :class:`EdgeGraph` over
+    the persistent buffers. Both are meant to be called once per evaluation; the
+    buffers are overwritten by the next :meth:`search`.
+    """
+
+    def __init__(
+        self,
+        n_node: int,
+        rcut: float,
+        device: Any,
+        *,
+        cell: torch.Tensor | None,
+        pbc=(True, True, True),
+        targets: torch.Tensor | None = None,
+        density: float | None = None,
+    ) -> None:
+        wp.init()
+        self.device = torch.device(device)
+        if self.device.type != "cuda":
+            raise ValueError("GpuNeighborList needs a CUDA device")
+        self.n_node = int(n_node)
+        self.rcut = float(rcut)
+        self.periodic = cell is not None
+        self._cell = cell
+        if cell is not None and (
+            cell.shape != (1, 3, 3)
+            or cell.dtype != torch.float64
+            or cell.device != self.device
+        ):
+            raise ValueError(
+                "cell must be a (1, 3, 3) float64 tensor on the list's device"
+            )
+        flags = (
+            tuple(bool(p) for p in pbc) if cell is not None else (False, False, False)
+        )
+        self._pbc = torch.tensor(flags, dtype=torch.bool, device=self.device)
+        if targets is not None:
+            if targets.dtype != torch.int32 or targets.device != self.device:
+                raise ValueError("targets must be an int32 tensor on the list's device")
+            self._targets = targets.contiguous()
+            self._identity = False
+        else:
+            self._targets = torch.arange(
+                self.n_node, dtype=torch.int32, device=self.device
+            )
+            self._identity = True
+        self.rows = int(self._targets.shape[0])
+        self._targets_long = self._targets.to(torch.int64)
+        self._density = density
+        #: Device status word, see the ``STATUS_*`` constants. Zeroed by every
+        #: :meth:`search`; read it on the host at the end of a step, together
+        #: with whatever else the step must download.
+        self.status = torch.zeros(STATUS_LEN, dtype=torch.int64, device=self.device)
+        #: The edge count of the last search on the host, once a compact
+        #: graph has read it; ``None`` until then.
+        self._n_real_host: int | None = None
+        self._sized = False
+        self.max_neighbors = 0
+        self.capacity = 0
+        #: How often :meth:`search` had to synchronise to resize a buffer.
+        self.resizes = 0
+        # Cell-list cache and matrix: allocated by the first search, which
+        # needs the positions to size them.
+        self._cache = None
+        self._cell_changed = False
+        #: The fixed search box of a non-periodic node set, and its origin.
+        self._box: torch.Tensor | None = None
+        self._lo: torch.Tensor | None = None
+
+    # ------------------------------------------------------------------ setup
+
+    def _box_for(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """The cell list's positions and box.
+
+        Periodic: the real positions and the real cell. Otherwise a box fixed
+        at the first search -- the node set's bounding box plus a margin --
+        and the positions shifted into it. Fixed on purpose: the number of
+        cells per axis is recomputed from the box at every build, while the
+        search radius is sized once with the cache, so the two agree only if
+        every build sees the box the estimate saw. (A box that followed the
+        nodes drifted across a cell-count boundary on an open axis, where one
+        cell means a radius of zero, and silently lost every neighbour in the
+        next cell.) Nodes that wander past the fixed box are clamped into its
+        edge cells by the kernel, which only ever shortens cell distances, so
+        the search stays complete; the margin keeps that rare.
+        """
+        if self.periodic:
+            return x, self._cell
+        if self._box is None:
+            margin = _BOX_MARGIN_FACTOR * self.rcut
+            lo = x.min(dim=0).values - margin
+            extent = x.max(dim=0).values - lo + margin
+            self._lo = lo
+            self._box = torch.diag_embed(extent).unsqueeze(0)
+        return x - self._lo, self._box
+
+    def _estimate(self, box: torch.Tensor) -> None:
+        """Size the cell-list cache for ``box`` (synchronises)."""
+        n_cells, radius = estimate_cell_list_sizes(box, self._pbc, self.rcut)
+        self._cache = allocate_cell_list(self.n_node, n_cells, radius, self.device)
+        if self.periodic:
+            self._radius_inputs = [
+                wp.from_torch(box, dtype=wp.mat33d),
+                wp.from_torch(self._pbc, dtype=wp.bool),
+                wp.from_torch(self._cache[0], dtype=wp.int32),
+                wp.from_torch(radius, dtype=wp.int32),
+                self.rcut,
+            ]
+
+    def _allocate_matrix(self, max_neighbors: int) -> None:
+        self.max_neighbors = int(max_neighbors)
+        m = self.max_neighbors
+        dev = self.device
+        self.neighbor_matrix = torch.zeros(
+            (self.rows, m), dtype=torch.int32, device=dev
+        )
+        self.neighbor_matrix_shifts = torch.zeros(
+            (self.rows, m, 3), dtype=torch.int32, device=dev
+        )
+        self.num_neighbors = torch.zeros(self.rows, dtype=torch.int32, device=dev)
+        self._counts = torch.zeros(self.rows, dtype=torch.int32, device=dev)
+        self._wp_nbr = wp.from_torch(self.neighbor_matrix, dtype=wp.int32)
+        self._wp_shifts = wp.from_torch(self.neighbor_matrix_shifts, dtype=wp.vec3i)
+        self._wp_counts = wp.from_torch(self._counts, dtype=wp.int32)
+
+    def _allocate_edges(self, capacity: int) -> None:
+        self.capacity = max(int(capacity), 2)
+        cap, dev = self.capacity, self.device
+        self.edge_index = torch.zeros((2, cap), dtype=torch.int64, device=dev)
+        self.edge_shift = torch.zeros((cap, 3), dtype=torch.int32, device=dev)
+        self.edge_vec64 = torch.zeros((cap, 3), dtype=torch.float64, device=dev)
+        self.edge_mask = torch.zeros(cap, dtype=torch.bool, device=dev)
+        #: Slot numbers, compared with the edge count to build the mask.
+        self._slots = torch.arange(cap, dtype=torch.int64, device=dev)
+        self._wp_src = wp.from_torch(self.edge_index[0], dtype=wp.int64)
+        self._wp_dst = wp.from_torch(self.edge_index[1], dtype=wp.int64)
+        self._wp_eshift = wp.from_torch(self.edge_shift, dtype=wp.vec3i)
+        self._wp_evec64 = wp.from_torch(self.edge_vec64, dtype=wp.vec3d)
+
+    def _allocate_nodes(self) -> None:
+        n, dev = self.n_node, self.device
+        self.destination_row_ptr = torch.zeros(n + 1, dtype=torch.int64, device=dev)
+        self._node_counts = torch.zeros(n, dtype=torch.int32, device=dev)
+        self._wp_row_ptr = wp.from_torch(self.destination_row_ptr, dtype=wp.int64)
+        self._wp_centre = wp.from_torch(self._targets, dtype=wp.int32)
+        self._wp_status = wp.from_torch(self.status, dtype=wp.int64)
+
+    def _initial_max_neighbors(self, box: torch.Tensor) -> int:
+        density = self._density
+        if density is None:
+            volume = float(torch.linalg.det(box[0]).abs())
+            density = self.n_node / max(volume, 1e-12)
+        sphere = 4.0 / 3.0 * math.pi * self.rcut**3
+        return _round_up(1.3 * density * sphere)
+
+    # ----------------------------------------------------------------- search
+
+    def _query(self, pos: torch.Tensor, box: torch.Tensor) -> None:
+        with _torch_stream_scope(self.device):
+            build_cell_list(pos, self.rcut, box, self._pbc, *self._cache)
+            if self._cell_changed:
+                wp.launch(
+                    _update_search_radius,
+                    dim=3,
+                    inputs=self._radius_inputs,
+                    device=str(self.device),
+                )
+                self._cell_changed = False
+            self.num_neighbors.zero_()
+            query_cell_list(
+                pos,
+                self.rcut,
+                box,
+                self._pbc,
+                *self._cache,
+                self.neighbor_matrix,
+                self.neighbor_matrix_shifts,
+                self.num_neighbors,
+                strategy="atom_centric",
+                target_indices=None if self._identity else self._targets,
+            )
+
+    def _size_from_first_search(self, pos: torch.Tensor, box: torch.Tensor) -> None:
+        """The one synchronising path: query until the matrix holds every
+        row, then size the edge buffers from the count."""
+        self._estimate(box)
+        self._allocate_nodes()
+        self._allocate_matrix(self._initial_max_neighbors(box))
+        while True:
+            self._query(pos, box)
+            found = int(self.num_neighbors.max())
+            if found <= self.max_neighbors:
+                break
+            self._allocate_matrix(_round_up(1.2 * found))
+            self.resizes += 1
+        # 1.2x what was counted, whichever side of it the estimate landed:
+        # the estimate only has to hold the first search, the margin is what
+        # carries the run.
+        tight = _round_up(1.2 * max(found, 1))
+        if tight != self.max_neighbors:
+            self._allocate_matrix(tight)
+            self._query(pos, box)
+        n_edges = int(self.num_neighbors.sum())
+        self._allocate_edges(_round_up(1.15 * n_edges, 64, 64) + 2)
+        self._sized = True
+
+    def grow(self) -> None:
+        """Widen whichever buffer the last :meth:`search` reported as too
+        small (synchronises). The caller then repeats the search."""
+        flags = self.status.tolist()
+        if flags[STATUS_MATRIX_OVERFLOW]:
+            self._allocate_matrix(_round_up(1.25 * self.max_neighbors))
+        if flags[STATUS_EDGE_OVERFLOW]:
+            self._allocate_edges(_round_up(1.25 * self.capacity, 64, 64))
+        self.resizes += 1
+
+    def search(self, x: torch.Tensor) -> None:
+        """Build this step's graph from node coordinates ``x`` ``(n_node, 3)``.
+
+        No host synchronisation after the first call. Afterwards the edge
+        buffers hold the graph and :attr:`status` says whether a buffer was
+        too small, in which case the step has to be redone after :meth:`grow`.
+        """
+        self._n_real_host = None
+        x = x.detach()
+        if x.dtype != torch.float64:
+            x = x.to(torch.float64)
+        x = x.reshape(self.n_node, 3)
+        if not x.is_contiguous():
+            x = x.contiguous()
+        pos, box = self._box_for(x)
+        if not self._sized:
+            self._size_from_first_search(pos, box)
+        self.status.zero_()
+        self._query(pos, box)
+        m = self.max_neighbors
+        torch.clamp(self.num_neighbors, max=m, out=self._counts)
+        self.status[STATUS_MATRIX_OVERFLOW : STATUS_MATRIX_OVERFLOW + 1] |= (
+            (self.num_neighbors > m).any().to(torch.int64).reshape(1)
+        )
+        if self._identity:
+            counts = self._counts
+        else:
+            self._node_counts.zero_()
+            self._node_counts.index_copy_(0, self._targets_long, self._counts)
+            counts = self._node_counts
+        torch.cumsum(counts, 0, dtype=torch.int64, out=self.destination_row_ptr[1:])
+        with _torch_stream_scope(self.device):
+            wp.launch(
+                _fill_edges,
+                dim=(self.rows, self.max_neighbors),
+                inputs=[
+                    wp.from_torch(x, dtype=wp.vec3d, return_ctype=True),
+                    wp.from_torch(box, dtype=wp.mat33d, return_ctype=True),
+                    self._wp_nbr,
+                    self._wp_shifts,
+                    self._wp_counts,
+                    self._wp_centre,
+                    self._wp_row_ptr,
+                    self.capacity,
+                    self._wp_src,
+                    self._wp_dst,
+                    self._wp_eshift,
+                    self._wp_evec64,
+                    self._wp_status,
+                ],
+                device=str(self.device),
+            )
+        torch.lt(self._slots, self.destination_row_ptr[-1], out=self.edge_mask)
+
+    # ------------------------------------------------------------------ graph
+
+    @property
+    def n_real(self) -> torch.Tensor:
+        """Edges within ``rcut`` this step, as a 0-d device tensor."""
+        return self.destination_row_ptr[-1]
+
+    def edge_vec(
+        self,
+        node_coord: torch.Tensor,
+        strain: torch.Tensor | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> torch.Tensor:
+        """The pair vectors as a differentiable function of ``node_coord``.
+
+        ``node_coord`` is ``(n_node, 3)`` or ``(1, n_node, 3)``, typically a
+        leaf, and must hold the coordinates of the last :meth:`search` (the
+        vectors were computed from them); ``strain`` a ``(3, 3)`` matrix
+        ``I + sym(eps)`` applied to the finished vectors, which is how the
+        virial reaches them (an edge vector is ``x_j + S H - x_i``, every
+        term of which deforms alike). The result spans the whole capacity,
+        like :attr:`edge_mask`. The vectors are the fill kernel's own float64
+        values, handed out through an autograd function whose backward
+        scatters the cotangent onto the two ends.
+        """
+        vec = _EdgeVectors.apply(node_coord.reshape(-1, 3), self)
+        if dtype is not None and vec.dtype != dtype:
+            vec = vec.to(dtype)
+        if strain is not None:
+            vec = _Strained.apply(vec, strain)
+        return vec
+
+    def graph(
+        self,
+        node_coord: torch.Tensor | None = None,
+        strain: torch.Tensor | None = None,
+        *,
+        dtype: torch.dtype | None = None,
+        compact: bool = False,
+        pad_length: float | None = None,
+    ) -> EdgeGraph:
+        """This step's graph.
+
+        With ``node_coord`` the vectors are differentiable (:meth:`edge_vec`);
+        without it they are the kernel's float64 values, detached.
+
+        ``compact`` narrows every edge axis to the real edges, which costs one
+        host synchronisation per search: a second compact graph over the same
+        search (the recompute pass) reuses the count. Otherwise the edge axis
+        keeps its fixed capacity, and ``pad_length`` (required then) turns
+        every slot past the real edges into an inert edge: node 0 to itself
+        with vector ``(pad_length, 0, 0)``. The slots hold the previous step's
+        edges otherwise, which are anything but inert. No host read.
+        """
+        if node_coord is not None:
+            vec = self.edge_vec(node_coord, strain, dtype)
+        else:
+            vec = (
+                self.edge_vec64
+                if dtype in (None, torch.float64)
+                else self.edge_vec64.to(dtype)
+            )
+        edge_index, mask = self.edge_index, self.edge_mask
+        if compact:
+            if self._n_real_host is None:
+                self._n_real_host = int(self.n_real)
+            n = self._n_real_host
+            edge_index, vec, mask = edge_index[:, :n], vec[:n], mask[:n]
+        else:
+            if pad_length is None:
+                raise ValueError(
+                    "a padded graph needs pad_length (> the model's r_max): the "
+                    "slots past the real edges hold stale edges"
+                )
+            inert = torch.zeros_like(vec[:1])
+            inert.select(1, 0).fill_(float(pad_length))  # a device fill, no upload
+            vec = torch.where(mask[:, None], vec, inert)
+            edge_index = torch.where(mask[None, :], edge_index, 0)
+        return EdgeGraph(
+            edge_index=edge_index,
+            edge_vec=vec,
+            edge_mask=mask,
+            destination_row_ptr=self.destination_row_ptr,
+        )
+
+    # ------------------------------------------------------------- cell change
+
+    def cell_changed_device(self) -> None:
+        """Refresh the radius at the next search, without resizing or syncing.
+
+        The build recomputes bin counts within the existing allocation; the
+        query must use a radius derived from those counts and the new cell.
+        An initially large box can contract into the small-box regime too.
+        A cell change never needs a resize (the buffers are sized by the atom
+        count), so there is nothing to report.
+        """
+        self._cell_changed = self.periodic and self._cache is not None

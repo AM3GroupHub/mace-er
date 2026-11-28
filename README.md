@@ -1,4 +1,4 @@
-# mace-lr
+# mace-er
 
 Long-range electrostatics for **MACE**. Each atom carries a latent charge
 predicted from MACE's own node features; the charges are projected exactly
@@ -14,20 +14,20 @@ conventions. It is a **plugin, not a fork**: it runs on a stock
 
 What you get:
 
-- **`MACELR`**, a `ScaleShiftMACE` with a charge head and the long-range term
+- **`MACEER`**, a `ScaleShiftMACE` with a charge head and the long-range term
   — forces, virials and stress include the electrostatics;
 - **`LocalResidualInteractionBlock`** (`--interaction`), an interaction block
   for layers 2+ that keeps the receptive field at one `r_max` at any depth
   (Allegro / Vivace style locality in MACE's own blocks);
-- **`mace_lr_run_train`**, MACE's training CLI that also knows
-  `--model MACELR` (every MACE flag still works: multi-head, fine-tuning,
+- **`mace_er_run_train`**, MACE's training CLI that also knows
+  `--model MACEER` (every MACE flag still works: multi-head, fine-tuning,
   EMA/SWA, restarts);
 - bulk cells, **slabs** (Yeh–Berkowitz) and **molecules** in one batch,
   charged systems, several heads (levels of theory);
 - an ASE calculator, evaluation and diagnostic tools;
 - optional NVIDIA cuEquivariance kernels (`--enable_cueq True`,
   `enable_cueq=True`), about 2× faster MD from a thousand atoms;
-- **`mace_lr.nvalchemi`**, a GPU molecular-dynamics engine for bulk cells,
+- **`mace_er.nvalchemi`**, a GPU molecular-dynamics engine for bulk cells,
   slabs and clusters (NVE, Langevin, Nosé–Hoover, NPT, FIRE and L-BFGS
   relaxation of atoms and cell, Born charges and fields, multi-GPU
   partitioning for models with a receptive field of one `r_max`: one layer,
@@ -56,10 +56,10 @@ charge_net: {type: copy_readouts, charge_scale: 0.1}
 reciprocal: {alpha: 0.4, method: pme, mesh_dimensions: [10, 10, 10], spline_order: 6}
 ```
 
-**2. Train** with MACE's usual flags plus `--model MACELR --lr_arguments`:
+**2. Train** with MACE's usual flags plus `--model MACEER --lr_arguments`:
 
 ```bash
-mace_lr_run_train --name water --model MACELR --lr_arguments long_range.yaml \
+mace_er_run_train --name water --model MACEER --lr_arguments long_range.yaml \
   --train_file train.xyz --valid_file valid.xyz --E0s average \
   --r_max 6.0 --num_interactions 1 --num_channels 64 --max_L 1 \
   --pair_repulsion --distance_transform Agnesi \
@@ -68,15 +68,15 @@ mace_lr_run_train --name water --model MACELR --lr_arguments long_range.yaml \
 ```
 
 Or keep the whole run in one YAML file, the block nested under
-`lr_arguments`, and run `mace_lr_run_train --config water.yaml`
+`lr_arguments`, and run `mace_er_run_train --config water.yaml`
 ([docs/training.md](docs/training.md#one-file-per-run)).
 
 **3. Use the model** — in ASE, or in the GPU MD engine:
 
 ```python
 from ase import units
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.nvalchemi import Langevin, build_evaluator, read_structure
+from mace_er.ase import LongRangeCalculator
+from mace_er.nvalchemi import Langevin, build_evaluator, read_structure
 
 atoms = read_structure("water.xyz")
 atoms.calc = LongRangeCalculator(model_paths="water.model", device="cuda")
@@ -98,7 +98,7 @@ curriculum that trains the charge head from energies and forces alone is
 | [Installation](docs/installation.md) | environment, pins, smoke test |
 | [Training](docs/training.md) | the `long_range` block, CLI flags, charge heads, multi-head, fine-tuning, charge filter, neutrality penalty, what to watch |
 | [Systems](docs/systems.md) | bulk cells, slabs, molecules and charged systems |
-| [Evaluation and diagnostics](docs/evaluation.md) | the ASE calculator, `mace_lr_eval_configs`, `mace_lr_diagnose` |
+| [Evaluation and diagnostics](docs/evaluation.md) | the ASE calculator, `mace_er_eval_configs`, `mace_er_diagnose` |
 | [Molecular dynamics](docs/md.md) | the GPU engine: integrators, relaxation, multi-GPU, Born charges and fields, checkpoints |
 | [Conventions](docs/conventions.md) | the energy split, units, the Coulomb constant, choosing α and the mesh, stress sign, numerical caveats |
 | [Troubleshooting](docs/troubleshooting.md) | errors and refusals you may meet, and why |

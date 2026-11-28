@@ -13,7 +13,9 @@ from mace.modules.blocks import LinearReadoutBlock, NonLinearReadoutBlock
 from mace_lr.fitting.charge import ChargeReadouts, project_to_total_charge
 from tests.model_utils import DT, make_model, to_batch, water_box
 
-DEEPMD_LR_WATER = "/home/admin/storage/repo/deepmd-lr/experiments/water/H2O_BEC.xyz"
+# deepmd-lr's water frames (experiments/water/H2O_BEC.xyz in that repository); the test
+# that needs them is skipped unless this variable points to the file.
+DEEPMD_LR_WATER = os.environ.get("MACE_LR_DEEPMD_WATER", "")
 
 
 class TestProjection:
@@ -151,7 +153,8 @@ class TestChargeReadouts:
 
 
 @pytest.mark.skipif(
-    not os.path.exists(DEEPMD_LR_WATER), reason="deepmd-lr water data not available"
+    not os.path.exists(DEEPMD_LR_WATER),
+    reason="set MACE_LR_DEEPMD_WATER to deepmd-lr's H2O_BEC.xyz",
 )
 class TestInitialisationScale:
     """A fresh charge head must not swamp the short-range model at step 0.

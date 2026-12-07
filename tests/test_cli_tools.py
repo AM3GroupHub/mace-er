@@ -259,6 +259,7 @@ def test_console_scripts_exist():
         "mace_er_run_train",
         "mace_er_eval_configs",
         "mace_er_diagnose",
+        "mace_er_env_smoke",
     ):
         exe = os.path.join(os.path.dirname(sys.executable), name)
         assert os.path.exists(exe), name

@@ -1,12 +1,17 @@
-#!/usr/bin/env python
 """Environment smoke test: imports, PME against a pure-torch oracle, double backward, first-call time.
 
-Deliberately self-contained: it imports nothing from ``mace_er``, so a failure
-points at the environment, not at the package. Run it in the target env::
+The checks use nothing from ``mace_er``, so a failure points at the
+environment, not at the package. Being a module of the package, it still runs
+``import mace_er`` first, whose version guard refuses a mace-torch or
+nvalchemi-toolkit-ops release it does not support before any check starts
+(that import loads warp but does not initialise it, so ``--cold-cache`` still
+takes effect). Run it in the target env::
 
-    python scripts/env_smoke.py --device cuda
-    python scripts/env_smoke.py --device cpu --json smoke_cpu.json
-    python scripts/env_smoke.py --device cuda --cold-cache   # true first-compile time
+    mace_er_env_smoke --device cuda
+    mace_er_env_smoke --device cpu --json smoke_cpu.json
+    mace_er_env_smoke --device cuda --cold-cache   # true first-compile time
+
+``python -m mace_er.cli.env_smoke`` is the same command.
 
 Checks
 ------

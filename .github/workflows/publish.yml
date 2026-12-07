@@ -1,0 +1,55 @@
+# Upload a release to PyPI with Trusted Publishing: PyPI accepts the upload
+# because it comes from this workflow file in AM3GroupHub/mace-er through the
+# `pypi` environment, so no token is stored anywhere. Publishing a GitHub
+# release tagged v<version> starts it, and the upload waits for a reviewer's
+# approval on the `pypi` environment. See docs/development.md (Releasing).
+name: publish
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  build:
+    name: build the sdist and the wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and check
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - name: The tag must match the package version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ ! -f "dist/mace_er-${version}-py3-none-any.whl" ] || [ ! -f "dist/mace_er-${version}.tar.gz" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match the version that was built:"
+            ls dist
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  pypi:
+    name: upload to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/mace-er
+    permissions:
+      id-token: write # Trusted Publishing: the OIDC token PyPI checks
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

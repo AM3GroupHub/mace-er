@@ -1,8 +1,8 @@
 """The environment mace-er is pinned to.
 
 Covers versions, CUDA/warp agreement, the electrostatics import, the
-mace-before-e3nn import order, and runs scripts/env_smoke.py on
-every device the `device` fixture provides.
+mace-before-e3nn import order, and runs the environment smoke test
+(``mace_er.cli.env_smoke``) on every device the `device` fixture provides.
 """
 
 import importlib.metadata as metadata
@@ -183,7 +183,7 @@ def test_cuda_visible_to_torch_and_warp():
 
 
 def test_env_smoke_script(device):
-    result = _run(["scripts/env_smoke.py", "--device", device], timeout=1800)
+    result = _run(["-m", "mace_er.cli.env_smoke", "--device", device], timeout=1800)
     assert result.returncode == 0, (
         "env_smoke failed\n--- stdout ---\n"
         + result.stdout[-4000:]

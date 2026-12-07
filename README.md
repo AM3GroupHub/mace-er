@@ -38,16 +38,19 @@ What you get:
 
 ## Install
 
-In an environment that already has `mace-torch==0.3.15` and a CUDA `torch`:
-
 ```bash
-pip install "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0"
-pip install -e . --no-deps
-python scripts/env_smoke.py --device cuda
+pip install mace-er
+mace_er_env_smoke --device cuda   # optional: checks the environment
 ```
 
-The test packages, the optional cuEquivariance kernels and the reasons for
-each pin: [docs/installation.md](docs/installation.md).
+pip brings `mace-torch==0.3.15`, `nvalchemi-toolkit-ops` and `warp-lang`, and
+a `torch` wheel from PyPI if the environment has none. An installed
+`torch` ≥ 2.8 is kept, so install a particular CUDA build of `torch` first if
+you need one. `pip install "mace-er[cueq]"` adds NVIDIA's cuEquivariance
+kernels (CUDA 13; `mace-er[cueq-cu12]` for CUDA 12).
+
+A development install, the test packages and the reasons for each pin:
+[docs/installation.md](https://github.com/AM3GroupHub/mace-er/blob/main/docs/installation.md).
 
 ## Quick start
 
@@ -72,7 +75,7 @@ mace_er_run_train --name water --model MACEER --lr_arguments long_range.yaml \
 
 Or keep the whole run in one YAML file, the block nested under
 `lr_arguments`, and run `mace_er_run_train --config water.yaml`
-([docs/training.md](docs/training.md#one-file-per-run)).
+([docs/training.md](https://github.com/AM3GroupHub/mace-er/blob/main/docs/training.md#one-file-per-run)).
 
 **3. Use the model** — in ASE, or in the GPU MD engine:
 
@@ -90,24 +93,25 @@ Langevin(ev, atoms, 0.5 * units.fs, temperature_K=300, friction=0.01 / units.fs)
 ```
 
 A complete small example (20 water frames, about a minute on one GPU) is in
-[examples/01-bulk](examples/01-bulk/README.md); the three-stage SR → LR → FT
+[examples/01-bulk](https://github.com/AM3GroupHub/mace-er/blob/main/examples/01-bulk/README.md); the three-stage SR → LR → FT
 curriculum that trains the charge head from energies and forces alone is
-[examples/02-sr-lr-ft](examples/02-sr-lr-ft/README.md).
+[examples/02-sr-lr-ft](https://github.com/AM3GroupHub/mace-er/blob/main/examples/02-sr-lr-ft/README.md).
 
 ## Documentation
 
 | | |
 |---|---|
-| [Installation](docs/installation.md) | environment, pins, smoke test |
-| [Training](docs/training.md) | the `long_range` block, CLI flags, charge heads, multi-head, fine-tuning, charge filter, neutrality penalty, what to watch |
-| [Systems](docs/systems.md) | bulk cells, slabs, molecules and charged systems |
-| [Evaluation and diagnostics](docs/evaluation.md) | the ASE calculator, `mace_er_eval_configs`, `mace_er_diagnose` |
-| [Molecular dynamics](docs/md.md) | the GPU engine: integrators, relaxation, multi-GPU, Born charges and fields, checkpoints |
-| [Conventions](docs/conventions.md) | the energy split, units, the Coulomb constant, choosing α and the mesh, stress sign, numerical caveats |
-| [Troubleshooting](docs/troubleshooting.md) | errors and refusals you may meet, and why |
-| [Development](docs/development.md) | tests, package layout, how the plugin hooks into MACE |
-| [Upstream map](docs/upstream.md) | every hook into mace-torch 0.3.15 and the upstream defects found on the way |
+| [Installation](https://github.com/AM3GroupHub/mace-er/blob/main/docs/installation.md) | environment, pins, smoke test |
+| [Training](https://github.com/AM3GroupHub/mace-er/blob/main/docs/training.md) | the `long_range` block, CLI flags, charge heads, multi-head, fine-tuning, charge filter, neutrality penalty, what to watch |
+| [Systems](https://github.com/AM3GroupHub/mace-er/blob/main/docs/systems.md) | bulk cells, slabs, molecules and charged systems |
+| [Evaluation and diagnostics](https://github.com/AM3GroupHub/mace-er/blob/main/docs/evaluation.md) | the ASE calculator, `mace_er_eval_configs`, `mace_er_diagnose` |
+| [Molecular dynamics](https://github.com/AM3GroupHub/mace-er/blob/main/docs/md.md) | the GPU engine: integrators, relaxation, multi-GPU, Born charges and fields, checkpoints |
+| [Conventions](https://github.com/AM3GroupHub/mace-er/blob/main/docs/conventions.md) | the energy split, units, the Coulomb constant, choosing α and the mesh, stress sign, numerical caveats |
+| [Troubleshooting](https://github.com/AM3GroupHub/mace-er/blob/main/docs/troubleshooting.md) | errors and refusals you may meet, and why |
+| [Development](https://github.com/AM3GroupHub/mace-er/blob/main/docs/development.md) | tests, package layout, how the plugin hooks into MACE |
+| [Upstream map](https://github.com/AM3GroupHub/mace-er/blob/main/docs/upstream.md) | every hook into mace-torch 0.3.15 and the upstream defects found on the way |
 
 ## Licence
 
-LGPL-3.0-or-later (`LICENSE`). MACE itself is MIT.
+LGPL-3.0-or-later (`COPYING.LESSER`, with the GPL-3.0 text it builds on in
+`COPYING`). MACE itself is MIT.

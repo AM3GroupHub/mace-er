@@ -125,7 +125,10 @@ def test_the_product_path_runs_no_nonzero():
     ).detach()
     node_type = data["node_attrs"].argmax(1)
     engine.forward_graph(node_type, data["edge_index"], edge_vec)
-    with profile(activities=[ProfilerActivity.CPU]) as prof:
+    # CUDA too: under torch 2.15 a CPU-only profile leaves the profiler unable to
+    # record CUDA events for the rest of the process, which empties the download
+    # counts of later tests (engine_fixture.count_syncs).
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
         engine.forward_graph(node_type, data["edge_index"], edge_vec)
     assert "aten::nonzero" not in {e.name for e in prof.events()}
 

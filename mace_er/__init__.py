@@ -23,7 +23,7 @@ import importlib.metadata as _metadata
 import os as _os
 import warnings as _warnings
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 #: MACE releases whose internals this package was written and tested against.
 #: mace_er/register.py patches functions by name and relies on line-verified

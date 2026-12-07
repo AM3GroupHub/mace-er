@@ -1,16 +1,42 @@
 [build-system]
-requires = ["setuptools>=64"]
+# 77 is the first setuptools that reads an SPDX `license` string and `license-files`.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mace-er"
-version = "0.0.1"
+# Written once, as __version__ in mace_er/__init__.py (see [tool.setuptools.dynamic]).
+dynamic = ["version"]
 description = "Long-range electrostatics for MACE via nvalchemiops PME, as a plugin (not a fork)"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
-# MACE itself is MIT.
+authors = [{ name = "Yicheng Chen" }]
+# LGPL-3.0 is a set of extra permissions on top of GPL-3.0, so both texts ship
+# (COPYING.LESSER and COPYING). MACE itself is MIT.
 license = "LGPL-3.0-or-later"
-license-files = ["LICENSE"]
+license-files = ["COPYING", "COPYING.LESSER"]
+keywords = [
+    "MACE",
+    "machine-learning interatomic potential",
+    "long-range electrostatics",
+    "latent charges",
+    "Ewald",
+    "particle mesh Ewald",
+    "molecular dynamics",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: GPU :: NVIDIA CUDA",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Physics",
+]
 dependencies = [
     # Pinned: mace_er/register.py patches functions by name and line-verified
     # behaviour of exactly this release (see docs/upstream.md). The import-time
@@ -26,17 +52,28 @@ dependencies = [
     "ase",
 ]
 
+[project.urls]
+Homepage = "https://github.com/AM3GroupHub/mace-er"
+Documentation = "https://github.com/AM3GroupHub/mace-er/tree/main/docs"
+Repository = "https://github.com/AM3GroupHub/mace-er"
+Issues = "https://github.com/AM3GroupHub/mace-er/issues"
+
 [project.optional-dependencies]
 test = [
     "pytest",
     # An independent Ewald/PME implementation for cross-checks (tests/oracles).
     "torch-pme==0.5.0",
 ]
-# NVIDIA cuEquivariance kernels (optional; CUDA 13 wheels shown, -cu12 for CUDA 12).
+# NVIDIA cuEquivariance kernels (optional): `cueq` for CUDA 13, `cueq-cu12` for CUDA 12.
 cueq = [
     "cuequivariance==0.12.0",
     "cuequivariance-torch==0.12.0",
     "cuequivariance-ops-torch-cu13==0.12.0",
+]
+cueq-cu12 = [
+    "cuequivariance==0.12.0",
+    "cuequivariance-torch==0.12.0",
+    "cuequivariance-ops-torch-cu12==0.12.0",
 ]
 dev = ["ruff"]
 
@@ -44,7 +81,10 @@ dev = ["ruff"]
 mace_er_run_train = "mace_er.cli.run_train:main"
 mace_er_eval_configs = "mace_er.cli.eval_configs:main"
 mace_er_diagnose = "mace_er.cli.diagnose:main"
+mace_er_env_smoke = "mace_er.cli.env_smoke:main"
 
+[tool.setuptools.dynamic]
+version = { attr = "mace_er.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["mace_er*"]

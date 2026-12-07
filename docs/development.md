@@ -36,7 +36,7 @@ mace_er/
   lr/         the long-range term: term.py (training, per-graph dispatch),
               system.py (MD, one system, no host reads), isolated.py (the
               chunked isolated sum), reference/ (pure torch)
-  cli/        mace_er_run_train, _eval_configs, _diagnose
+  cli/        mace_er_run_train, _eval_configs, _diagnose, _env_smoke
   nvalchemi/  the GPU MD engine (neighbour list, partitioning, evaluator, integrators)
   ase.py      LongRangeCalculator
   io.py       load_model, data_loader (shared by the tools and the engine)
@@ -63,6 +63,23 @@ MACE's metrics. Nothing is changed on disk, and stock models go through the
 original code. [`upstream.md`](upstream.md) maps every hook
 to the upstream lines a pull request would change, and lists the upstream
 defects found on the way.
+
+## Releasing
+
+Releases go to PyPI through `.github/workflows/publish.yml` with PyPI's
+Trusted Publishing: PyPI accepts uploads from that workflow in
+`AM3GroupHub/mace-er` through the `pypi` environment, and no token is stored
+anywhere.
+
+1. Set `__version__` in `mace_er/__init__.py` (the only place the version is
+   written; `pyproject.toml` reads it) and merge the change into `main`.
+2. On GitHub, publish a release with a new tag `v<version>` on `main`.
+3. The workflow builds the sdist and the wheel, checks that the tag matches
+   the version, and waits for a reviewer's approval on the `pypi`
+   environment before uploading.
+
+A version number can be uploaded once only: PyPI refuses it again even after
+the release is deleted.
 
 ## Conventions for contributions
 

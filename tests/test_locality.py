@@ -140,8 +140,12 @@ def test_block_irreps_requirements():
     cfg["hidden_irreps"] = cfg["hidden_irreps"] + o3.Irreps("8x2e")  # mixed mul
     with pytest.raises(ValueError, match="one multiplicity"):
         modules.ScaleShiftMACE(**cfg)
+    # max_ell below the hidden l_max. Not max_ell = 0: with scalar edge
+    # attributes only, MACE's own product basis fails first (an IndexError in
+    # SymmetricContraction) unless cuequivariance provides the CG coefficients.
     cfg = base_config(local=True)
-    cfg["max_ell"] = 0  # below the hidden l_max
+    cfg["hidden_irreps"] = o3.Irreps("16x0e+16x1o+16x2e")
+    cfg["max_ell"] = 1
     with pytest.raises(ValueError, match="max_ell"):
         modules.ScaleShiftMACE(**cfg)
 

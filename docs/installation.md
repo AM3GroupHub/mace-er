@@ -1,19 +1,26 @@
 # Installation
 
-mace-er installs into an environment that already has `mace-torch==0.3.15`
-and a CUDA build of `torch` (developed with torch 2.11 + CUDA 13 on an NVIDIA
-GB10, aarch64). The install only adds packages; torch and MACE are left as
-they are.
+```bash
+pip install mace-er
+```
+
+pip brings `mace-torch==0.3.15`, `nvalchemi-toolkit-ops`, `warp-lang` and
+`e3nn`, and a `torch` wheel from PyPI if the environment has none. A `torch`
+≥ 2.8 that is already installed is kept, so to use a particular CUDA build,
+install it first and mace-er second. mace-er is developed with torch 2.11 +
+CUDA 13 on an NVIDIA GB10 (aarch64); release 0.1.0 was also tested there with
+the newest versions pip installed on 2026-12-07 (torch 2.15.0, warp-lang
+1.20.0, numpy 2.5.5).
+
+For development, from a clone, with the test packages:
 
 ```bash
-conda activate mace
-pip install "nvalchemi-toolkit-ops==0.5.0" "warp-lang==1.17.0" "torch-pme==0.5.0" pytest
-pip install -e . --no-deps
+pip install -e ".[test]"
 pip check
 ```
 
-`--no-deps` is deliberate: the versions are recorded in `pyproject.toml`, but
-pip should not try to re-resolve a CUDA `torch` wheel it did not install.
+To leave an existing environment exactly as it is, install the dependencies
+yourself and add mace-er alone with `pip install -e . --no-deps`.
 
 ## Why these versions
 
@@ -21,7 +28,7 @@ pip should not try to re-resolve a CUDA `torch` wheel it did not install.
 |---|---|---|
 | `mace-torch` | 0.3.15 exactly | mace-er hooks into named functions of this release; `import mace_er` refuses other versions |
 | `nvalchemi-toolkit-ops` | ≥ 0.5.0, < 0.6 | 0.5.0 brings the L-BFGS and coupled coordinate-cell kernels the relaxations run on, and a row-convention `stress_to_cell_force`; 0.3.x has no electrostatics package, cannot double-backward (no force training) and silently drops the reciprocal sum at spline orders 5–6 |
-| `warp-lang` | 1.17.0 | nvalchemi-toolkit-ops 0.5.0 needs ≥ 1.16; runs on CUDA 13 drivers |
+| `warp-lang` | ≥ 1.16, < 2 | nvalchemi-toolkit-ops 0.5.0 needs ≥ 1.16; developed with 1.17.0 on CUDA 13 drivers |
 | `torch-pme` | 0.5.0 | tests only: an independent Ewald/PME cross-check |
 
 ## Optional: cuEquivariance
@@ -31,19 +38,20 @@ GB10, more for larger systems and two interaction layers. Wheels exist for
 aarch64 and CUDA 13; they run on the GB10 (sm_121).
 
 ```bash
-pip install "cuequivariance==0.12.0" "cuequivariance-torch==0.12.0" "cuequivariance-ops-torch-cu13==0.12.0"
+pip install "mace-er[cueq]"        # CUDA 13
+pip install "mace-er[cueq-cu12]"   # CUDA 12
 ```
 
-(`-cu12` instead of `-cu13` for CUDA 12.) The ops are NVIDIA-proprietary
-binaries; everything works without them. See [training.md](training.md#cuequivariance)
+(cuequivariance 0.12.0.) The ops are NVIDIA-proprietary binaries; everything
+works without them. See [training.md](training.md#cuequivariance)
 and [md.md](md.md#cuequivariance).
 
 ## Check the environment
 
 ```bash
-python scripts/env_smoke.py --device cuda
-python scripts/env_smoke.py --device cpu
-pytest tests/test_env.py -q
+mace_er_env_smoke --device cuda
+mace_er_env_smoke --device cpu
+pytest tests/test_env.py -q   # from a clone
 ```
 
 The smoke test checks the imports, compares PME with a pure-torch Ewald

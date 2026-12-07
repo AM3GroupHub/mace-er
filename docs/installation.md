@@ -8,7 +8,9 @@ pip brings `mace-torch==0.3.15`, `nvalchemi-toolkit-ops`, `warp-lang` and
 `e3nn`, and a `torch` wheel from PyPI if the environment has none. A `torch`
 ≥ 2.8 that is already installed is kept, so to use a particular CUDA build,
 install it first and mace-er second. mace-er is developed with torch 2.11 +
-CUDA 13 on an NVIDIA GB10 (aarch64).
+CUDA 13 on an NVIDIA GB10 (aarch64); release 0.1.0 was also tested there with
+the newest versions pip installed on 2026-12-07 (torch 2.15.0, warp-lang
+1.20.0, numpy 2.5.5).
 
 For development, from a clone, with the test packages:
 

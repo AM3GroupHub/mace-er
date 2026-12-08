@@ -35,7 +35,7 @@ SUPPORTED_MACE_VERSIONS = ("0.3.15",)
 #: and the row-convention ``stress_to_cell_force`` the engine relies on.
 MIN_NVALCHEMIOPS = (0, 5, 0)
 #: First release that is no longer accepted (exclusive).
-MAX_NVALCHEMIOPS = (0, 6, 0)
+MAX_NVALCHEMIOPS = (0, 7, 0)
 
 
 def _vtuple(version: str) -> tuple[int, ...]:

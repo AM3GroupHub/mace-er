@@ -45,7 +45,7 @@ dependencies = [
     # 0.4.1 is the first release with the electrostatics package (ewald, pme,
     # k_vectors, slab) and a registered double backward; 0.3.x silently drops
     # the reciprocal sum at spline order 5-6 and cannot train on forces.
-    "nvalchemi-toolkit-ops>=0.5.0,<0.6",
+    "nvalchemi-toolkit-ops>=0.5.0,<0.7",
     "warp-lang>=1.16,<2",
     "torch>=2.8",
     "e3nn==0.4.4",

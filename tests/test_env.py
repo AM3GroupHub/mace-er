@@ -44,7 +44,7 @@ def test_mace_version_pinned():
 def test_dependency_versions():
     assert _vtuple(torch.__version__) >= (2, 8, 0), torch.__version__
     nv = metadata.version("nvalchemi-toolkit-ops")
-    assert (0, 5, 0) <= _vtuple(nv) < (0, 6, 0), nv
+    assert (0, 5, 0) <= _vtuple(nv) < (0, 7, 0), nv
     warp = metadata.version("warp-lang")
     assert _vtuple(warp) >= (1, 16, 0), warp
     assert metadata.version("e3nn") == "0.4.4"
@@ -60,10 +60,16 @@ def test_mace_er_importable_and_guarded():
 
 @pytest.mark.parametrize(
     "version, ok",
-    [("0.4.1", False), ("0.5.0", True), ("0.5.3+cu130", True), ("0.6.0", False)],
+    [
+        ("0.4.1", False),
+        ("0.5.0", True),
+        ("0.5.3+cu130", True),
+        ("0.6.0", True),
+        ("0.7.0", False),
+    ],
 )
-def test_the_guard_wants_nvalchemiops_0_5(monkeypatch, version, ok):
-    """pyproject pins nvalchemi-toolkit-ops >= 0.5.0, < 0.6; the import guard agrees."""
+def test_toolkit_ops_version_guard(monkeypatch, version, ok):
+    """pyproject pins nvalchemi-toolkit-ops >= 0.5.0, < 0.7 and the import guard agrees."""
     import importlib.metadata
 
     import mace_er

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Fit ε∞ to the DFT Born charges, qNEP's way and Cheng's, in each Born form (docs/multipoles.md).
+"""Fit ε∞ to the DFT Born charges, qNEP's way and the paper's, in each Born form (docs/multipoles.md).
 
 ::
 
@@ -8,8 +8,8 @@
         uiu-iso=uiu-iso/bec.xyz,uiu-iso/alpha.xyz \\
         --json eps_fit.json
 
-Reads the ``predict --born`` files of ``dipole_water_eval.py`` and
-``dipole_cheng_born.py`` (raw parts, ``ε∞ = 1``: ``MACE_BEC_q``,
+Reads the ``predict --born`` files of ``dipole_water_eval.py`` (raw parts,
+``ε∞ = 1``: ``MACE_BEC_q``,
 ``MACE_BEC_q_pair``, ``MACE_BEC_dq``, ``MACE_BEC_u``, ``MACE_BEC_les``,
 ``MACE_latent_alphas``) with the reference ``BEC`` they carry, and optionally
 a model's α predictions on ``water_bulk_alpha.xyz`` (``MACE_latent_alphas``).
@@ -29,13 +29,13 @@ branch, which the energy cannot fix):
 
 * ``qnep``: ``Z_phys = √ε∞ Z`` for every frame (qNEP's Eq. 24);
 * ``cheng``: ``Z_phys = √(ε∞/(1 + χ)) Z`` with the frame's
-  ``χ = Σ tr α_i/3/(ε0 V)`` (Cheng's ``ε_e``); the same as ``qnep`` for a
+  ``χ = Σ tr α_i/3/(ε0 V)`` (the paper's ``ε_e``); the same as ``qnep`` for a
   model without α.
 
 For each it reports the fitted ``ε∞`` (and the one each element alone would
 take), the RMSE at that ``ε∞`` (all components, diagonal, off-diagonal, O
 and H) and R² (all, diagonal, off-diagonal); and, as a check against the
-earlier tables, the RMSE at ``ε∞ = 1.78`` in Cheng's way. With
+earlier tables, the RMSE at ``ε∞ = 1.78`` in the paper's way. With
 ``--valid-frames N``, as ``eval_bec.py --fit_configs`` does (docs/evaluation.md),
 ``ε∞`` is fitted on the first ``N`` frames (validation) and every error is
 scored on the rest (test); without it, both use every frame. ``--sum-rule``
@@ -148,7 +148,7 @@ def fit(ref, raw, c, symbols, test=None) -> dict:
 
 def born_arrays(frames, impose: bool = False) -> dict:
     """The DFT tensors, the model tensors in each form (raw, or with the sum rule
-    imposed), Cheng's ``c`` and the symbols."""
+    imposed), the paper's ``c`` and the symbols."""
     ref = np.concatenate([f.arrays["BEC"].reshape(-1, 3, 3) for f in frames])
     symbols = np.concatenate([f.get_chemical_symbols() for f in frames])
     raw = {k: [] for k in FORMS}
@@ -306,7 +306,7 @@ def main() -> int:
                     f"R2 {q['all']:.4f} ({q['diag']:.4f}, {q['off']:.4f})"
                 )
             print(
-                f"  {form:5s} at 1.78, Cheng's way: {r[form]['rmse_at_1.78_cheng']:.4f}"
+                f"  {form:5s} at 1.78, the paper's way: {r[form]['rmse_at_1.78_cheng']:.4f}"
             )
         if "alpha" in r:
             al = r["alpha"]

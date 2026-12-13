@@ -9,7 +9,7 @@ each atom, the inverse hardness ``κ_i`` and the polarizability ``α_i``:
     \mu_g = \frac{\sum_{j\in g}\kappa_j\Phi_j}{\sum_{j\in g}\kappa_j}
 
 (the minimum of Eq. 16's energy under ``Σ_{i∈g} Δq_i = 0``; ``neutral=False``
-gives Cheng's ``Δq = −κΦ``, ``μ_g = 0``), and
+gives the paper's ``Δq = −κΦ``, ``μ_g = 0``), and
 
 .. math::
     \Delta\mathbf u_i = \alpha_i \mathbf E_i, \qquad

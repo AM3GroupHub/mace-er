@@ -1,14 +1,14 @@
 #!/usr/bin/env python
-"""NVT water MD with a multipole model, recording what Cheng's IR and Raman spectra need.
+"""NVT water MD with a multipole model, recording what IR and Raman spectra need.
 
-Follows ``MD_simulations/water/md_MACE.py`` of extended_les_fit: the box
-scaled to the experimental density of the temperature, a BFGS relaxation to
+The protocol is that of ``MD_simulations/water/md_MACE.py`` in the paper's
+repository (extended_les_fit): the box scaled to the experimental density of the temperature, a BFGS relaxation to
 ``fmax`` 0.03 eV/Å, Maxwell-Boltzmann velocities, ASE's Nosé-Hoover ``NPT`` (``MelchionnaNPT``)
 with ``pfactor=None`` (``ttime`` 10 fs, Δt 0.25 fs), 20 ps of equilibration
 and then production, recording every step::
 
     python -u scripts/dipole_water_md.py --model uiu-aniso-frozen.model \\
-        --init liquid-64.xyz --temperature 300 --out md300 --steps 400000
+        --init train-H2O_RPBE-D3.xyz --temperature 300 --out md300 --steps 400000
 
 Per production frame (every step) it records, in ``prod_<first frame>.npz`` chunks:
 
@@ -35,8 +35,7 @@ with ``Σ Z_q v`` from ``born_charges_multipole`` and stores the exact
 ``Σ Z_u v`` and ``Σ Z v``, so that the central difference of ``P_u`` and the
 whole current can be checked.
 A checkpoint (positions, velocities, frames done) is written with every chunk; a
-rerun with the same ``--out`` resumes from it with a fresh thermostat, as
-Cheng's script does.
+rerun with the same ``--out`` resumes from it with a fresh thermostat.
 """
 
 from __future__ import annotations
@@ -64,7 +63,7 @@ from ase.optimize import BFGS
 KE = 14.399645351950541  # eV Å / e^2
 EPS0 = 1.0 / (4.0 * np.pi * KE)
 AMU_G = 1.66053906660  # g/cm^3 per amu/Å^3
-#: Cheng's md_MACE.py, g/cm^3
+#: Experimental density of liquid water at each temperature (K), g/cm^3
 DENSITY = {280: 0.9999, 300: 0.9965, 320: 0.9894, 340: 0.9796, 360: 0.9674}
 
 
@@ -248,7 +247,7 @@ def run() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--model", required=True)
     parser.add_argument(
-        "--init", required=True, help="starting structure (Cheng: liquid-64.xyz)"
+        "--init", required=True, help="starting structure; its first frame is used"
     )
     parser.add_argument("--out", required=True)
     parser.add_argument("--temperature", type=float, default=300.0)
@@ -256,7 +255,7 @@ def run() -> int:
         "--density",
         type=float,
         default=None,
-        help="g/cm^3; default Cheng's table for the temperature, 0 keeps the box",
+        help="g/cm^3; default the experimental density at the temperature, 0 keeps the box",
     )
     parser.add_argument("--dt", type=float, default=0.25, help="fs")
     parser.add_argument("--ttime", type=float, default=10.0, help="fs")

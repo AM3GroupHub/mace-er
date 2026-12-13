@@ -20,8 +20,8 @@ ema_decay: 0.99
 amsgrad: true
 default_dtype: float32
 seed: 1
-# The paper's code leaves the u, kappa and alpha readouts out of the optimiser;
-# uncomment to freeze them here too (the model behind the spectra below).
+# Uncomment to freeze the u, kappa and alpha readouts at their initial weights
+# (the model behind the example's spectra was trained so).
 # lr_params_factors: '{"multipoles_lr_factor": 0.0}'
 lr_arguments:
   charge_net: {type: copy_readouts, charge_scale: 0.1}

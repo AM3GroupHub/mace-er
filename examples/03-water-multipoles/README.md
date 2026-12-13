@@ -62,10 +62,10 @@ mace_er_run_train --config water-uiu.yaml --device cuda
 
 604 training frames of 64 molecules (RPBE-D3, a 12.429 Å cube), 50 test
 frames, and the paper's MACE settings: one layer, `r_max` 4.5 Å, 128 channels
-for each l up to 2, batch 4, 1,000 epochs, EMA 0.99, AMSGrad, float32. The
-paper's code trains no `u`, `κ` or `α` readouts (they keep their initial
-weights); uncomment `lr_params_factors` in `water-uiu.yaml` to freeze them here
-too. The model behind the spectra below was trained that way.
+for each l up to 2, batch 4, 1,000 epochs, EMA 0.99, AMSGrad, float32.
+`lr_params_factors` in `water-uiu.yaml`, commented out, freezes the `u`, `κ`
+and `α` readouts at their initial weights. The model behind the spectra below
+was trained with them frozen.
 
 **Against DFT.** `scripts/dipole_water_eval.py predict` writes a model's Born
 charges (with `--born`, every part) on `h2o_bec.xyz` and its polarizabilities
@@ -84,7 +84,7 @@ python ../../scripts/dipole_born_eps.py --ref-alpha water_bulk_alpha.xyz uiu=bec
 records, at every step of NVT (Nosé–Hoover, Δt 0.25 fs), the charge part of
 the current `Σ_i Z_i v_i`, `Σ_i (u_i + Δu_i)` and `Σ_i α_i`.
 `scripts/dipole_water_spectra.py` turns them into the IR spectrum and the
-isotropic and anisotropic reduced Raman spectra, as the paper's notebooks do:
+isotropic and anisotropic reduced Raman spectra:
 
 ```bash
 python ../../scripts/dipole_water_md.py --model water_uiu.model --init train-H2O_RPBE-D3.xyz \
@@ -92,11 +92,10 @@ python ../../scripts/dipole_water_md.py --model water_uiu.model --init train-H2O
 python ../../scripts/dipole_water_spectra.py md300 --output md300/spectra.npz --plot md300/spectra.png
 ```
 
-Start from a training frame, as above. The paper's own MD start,
-`MD_simulations/water/liquid-64.xyz`, has an O–O pair at 1.56 Å, while the
-closest pair in the 604 training frames is 2.37 Å; relaxing it pulls that
-pair into a region the model never saw. There our models run away, and the
-paper's settle at an unphysical O–O distance of 0.7–0.8 Å: nothing in the
+Start from a training frame, as above. `MD_simulations/water/liquid-64.xyz`
+in the paper's repository has an O–O pair at 1.56 Å, while the closest pair
+in the 604 training frames is 2.37 Å. Relaxing it pulls that pair into a
+region the model never saw, and our models ran away there. Nothing in the
 energy keeps the dipoles and polarizabilities bounded at such contacts
 ([docs/multipoles.md](../../docs/multipoles.md#limits)).
 
@@ -110,26 +109,25 @@ installed. The GPU MD engine (`mace_er.nvalchemi`) runs these models too
 Our runs with this setup, one H200 each. The test errors are on the paper's
 50 test frames; the spectra come from 2 × 100 ps of 64 molecules at 300 K.
 
-**Test errors by level** (force RMSE, meV/Å), against the paper's MACE models
-(its Table I, mean ± standard deviation of three seeds). Ours are one run each
-(seed 1), except the anisotropic `-uiu`, the mean of seeds 1 and 2:
+**Test errors by level.** Each level is one run (seed 1), except the
+anisotropic `-uiu`, the mean of seeds 1 and 2:
 
-| level | paper | mace-er |
-|---|---:|---:|
-| short-range MACE | 27.57 ± 0.21 | 27.75 |
-| `-q` (charges; the paper's `-les`) | 17.50 ± 0.17 | 17.36 |
-| `-u` | 11.47 ± 0.06 | 10.66 |
-| `-uiq` | 11.43 ± 0.15 | 10.64 |
-| `-uiu`, isotropic α | 10.83 ± 0.12 | 9.93 |
-| `-uiqiu` | 10.77 ± 0.06 | 9.90 |
-| `-uiu`, anisotropic α | 10.6 | 9.34 |
+| level | force RMSE (meV/Å) |
+|---|---:|
+| short-range MACE | 27.75 |
+| `-q` (charges; the paper's `-les`) | 17.36 |
+| `-u` | 10.66 |
+| `-uiq` | 10.64 |
+| `-uiu`, isotropic α | 9.93 |
+| `-uiqiu` | 9.90 |
+| `-uiu`, anisotropic α | 9.34 |
 
-![Test force and energy errors by level: the paper's MACE models, the paper's code as we ran it, and mace-er](figures/test_errors.png)
+![Test force and energy errors of mace-er by long-range level](figures/test_errors.png)
 
-*Force (top) and energy (bottom) test errors; over each bar its value and the
-change its last term brings. Without dipoles mace-er matches the paper; with
-them its errors are 0.8–1.3 meV/Å lower, a gap that opens with the dipole
-term and is not explained by these runs.*
+*Dipoles lower the test force error from 17.36 to 10.66 meV/Å, and
+anisotropic induced dipoles lower it further to 9.34 meV/Å. Force (top) and
+energy (bottom) test errors; over each bar its value and the change its last
+term brings.*
 
 **Born charges and polarizability.** With ε∞ fitted to the DFT Born charges
 of `h2o_bec.xyz` (50 frames) and scored on the other 50, the anisotropic `-uiu`
@@ -140,31 +138,29 @@ of `h2o_bec.xyz` (50 frames) and scored on the other 50, the anisotropic `-uiu`
 
 **Spectra** (the anisotropic `-uiu` with frozen readouts), every curve scaled
 to the experiment's highest peak. Experiment: IR from Bertie et al., Raman
-from Pattenaude et al., J. Raman Spectrosc. 49, 1860 (2018). The paper's
-curves are those of its Figs. 7 and 2e–f. mace-er's curves are smoothed with
-a 40 cm⁻¹ Gaussian, the paper's notebooks' default; the experiment is drawn
-as measured, which lowers and widens the simulated peaks relative to it.
+from Pattenaude et al., J. Raman Spectrosc. 49, 1860 (2018). mace-er's curves
+are smoothed with a 40 cm⁻¹ Gaussian. The experiment is drawn as measured,
+which lowers and widens the simulated peaks relative to it.
 
-![IR spectrum of liquid water at 300 K: experiment, mace-er and the paper's model](figures/ir_300K.png)
+![IR spectrum of liquid water at 300 K: experiment and mace-er](figures/ir_300K.png)
 
 ![Isotropic and anisotropic reduced Raman spectra of liquid water at 300 K](figures/raman_300K.png)
 
-| peak (cm⁻¹) | experiment | mace-er (± s.d. over four 50 ps blocks) | paper, 64 molecules |
-|---|---:|---:|---:|
-| IR libration | 588 | 585 ± 36 | 635 |
-| IR bend | 1,650 | 1,630 ± 2 | 1,641 |
-| IR stretch | 3,400 | 3,405 ± 16 | 3,407 |
-| isotropic Raman bend | 1,622 | 1,628 ± 4 | 1,626 |
-| isotropic Raman stretch | 3,384 | 3,381 ± 21 | 3,371 |
-| anisotropic Raman H-bond stretch | 189 | 215 ± 5 | 210 |
-| anisotropic Raman libration | 761 | 595 ± 34 | 599 |
-| anisotropic Raman bend | 1,643 | 1,648 ± 1 | 1,643 |
-| anisotropic Raman stretch | 3,467 | 3,481 ± 7 | 3,502 |
+| peak (cm⁻¹) | experiment | mace-er (± s.d. over four 50 ps blocks) |
+|---|---:|---:|
+| IR libration | 588 | 585 ± 36 |
+| IR bend | 1,650 | 1,630 ± 2 |
+| IR stretch | 3,400 | 3,405 ± 16 |
+| isotropic Raman bend | 1,622 | 1,628 ± 4 |
+| isotropic Raman stretch | 3,384 | 3,381 ± 21 |
+| anisotropic Raman H-bond stretch | 189 | 215 ± 5 |
+| anisotropic Raman libration | 761 | 595 ± 34 |
+| anisotropic Raman bend | 1,643 | 1,648 ± 1 |
+| anisotropic Raman stretch | 3,467 | 3,481 ± 7 |
 
 The peak positions match experiment within 20 cm⁻¹ except the anisotropic
-Raman H-bond stretch and libration, where mace-er and the paper's model agree
-with each other and both miss. Below 1,000 cm⁻¹ the anisotropic Raman of both
-models is about three times too strong relative to the bend. The IR stretch
+Raman H-bond stretch and libration. Below 1,000 cm⁻¹ the anisotropic Raman is
+about three times too strong relative to the bend. The IR stretch
 band is 14 % and the anisotropic Raman stretch band 22 % wider than measured
 (9 and 13 % once the experiment is smoothed alike). The IR current of these
 runs is the pair form (qNEP's Eq. 28), which `dipole_water_spectra.py` takes

@@ -48,14 +48,11 @@ own energy under that constraint and needs `κ ≥ 0`, which the model ensures
 by squaring its readout. `induced_charge.neutral: false` gives the paper's
 `Δq = −κΦ` instead.
 
-Where mace-er departs from the paper's code: the latent charges are
-projected onto the total charge (as in every mace-er model); `Δq` is neutral
-by default; the reciprocal sum is converged (PME, or the explicit sum) rather
-than truncated at `|k| ≤ π Å⁻¹`; and the `u`, `κ` and `α` readouts are
-trained. (The paper's code, `ChengUCB/mace` at `0e868db`, leaves them out
-of the optimiser, so they keep their initial weights.
-`--lr_params_factors '{"multipoles_lr_factor": 0.0}'` freezes them here for
-a like-for-like comparison.)
+In mace-er the latent charges are projected onto the total charge, as in
+every mace-er model. `Δq` is neutral by default. The reciprocal sum is
+converged, by PME or the explicit sum. The `u`, `κ` and `α` readouts are
+trained; `--lr_params_factors '{"multipoles_lr_factor": 0.0}'` freezes them
+at their initial weights.
 
 ## Configuration
 
@@ -129,11 +126,11 @@ mace_er_run_train --config water-uiu.yaml --device cuda --seed 1
 ```
 
 The 24³ mesh suits a 12.4 Å cell (0.52 Å). Add `induced_charge: {}` for
-`-uiqiu`, or drop `induced_dipole` for `-u`. For the paper's `-uQ`, replace
+`-uiqiu`, or drop `induced_dipole` for `-u`. For `-uQ`, replace
 `induced_dipole` with `quadrupole_net: {quadrupole_scale: 0.1}` and the mesh
-with 34³ (0.37 Å, the quadrupole rule). The paper's code trains its water
-`-uQ` and `-uQiqiu` with `hidden_irreps: '128x0e + 128x1o'`, so their
-quadrupoles come from the `1o` part alone. Its `-uQiqiu` takes
+with 34³ (0.37 Å, the quadrupole rule). With `hidden_irreps: '128x0e +
+128x1o'` the quadrupoles come from the `1o` part alone. A `-uQiqiu` model
+with the `0e` and `1o` parts of `α` takes
 `induced_dipole: {alpha_irreps: 0e+1o, alpha_1o_weights_positive: true}`.
 [examples/03-water-multipoles](../examples/03-water-multipoles/README.md) runs
 this model end to end, from the paper's data to the IR and Raman spectra, with
@@ -192,7 +189,7 @@ z["Z"]  # Z_q + Z_dq + Z_u
 | `Z_q_pair`, `Z_q_moment` | the same charges in each form, raw (without the shift below), whatever `form` is |
 | `Z_dq` | the induced charges, which depend on every atom: the Berry phase at the smallest reciprocal vector per periodic axis (Eq. 28 of the latent-multipole paper), the plain moment along open axes |
 | `Z_u` | `∂ Σ_j (u_j + Δu_j) / ∂r_i`, exact under periodic boundaries |
-| `Z_les` | the paper's code's form: the Berry phase of `q + Δq`, plus `Z_u` |
+| `Z_les` | the LES form, as the paper's code takes it: the Berry phase of `q + Δq`, plus `Z_u` |
 
 By default (`sum_rule=True`) the mean of `Z_q`, `Z_dq` and `Z_u` is shifted
 so that `Σ_i Z_i = Q I` (with `Δq`'s own total on the open directions when
@@ -258,7 +255,7 @@ of any atom's `Z_q` or `Z_q_pair` was the same at crossing steps as elsewhere
 `scripts/dipole_water_md.py` runs NVT water through the calculator and records
 per step the charge part of the current `Σ_i Z_i v_i` in both forms, `Σ (u +
 Δu)`, `Σ α_i` and `χ`; `scripts/dipole_water_spectra.py` turns them into IR
-and reduced Raman spectra, as the paper's notebooks do. The IR spectrum takes
+and reduced Raman spectra. The IR spectrum takes
 the charge part in the pair form (B), the form simulations use. The
 spectrum in the moment form (A) is stored beside it as
 `ir_moment`. The current needs a one-layer model without induced charges.
@@ -312,8 +309,7 @@ cuEquivariance they gain nothing.
   positive unless `positive: true`. In the water tests, MD from training
   frames was stable (100 ps runs). From a structure with one O–O pair at
   1.56 Å, against 2.37 Å in the training data, a relaxation pulled that pair
-  below 0.9 Å in every model tried, and three of the mace-er models then
-  ran away. Do not trust these models at contacts the training data do not
+  below 0.9 Å in every mace-er model tried, and three of them then ran away. Do not trust these models at contacts the training data do not
   cover, and check short contacts before MD ([training.md](training.md)).
 - **Slabs.** `χ` uses the cell volume, vacuum included, so `eps_e` and the
   physical `α` of a slab depend on the vacuum and are not well defined. The

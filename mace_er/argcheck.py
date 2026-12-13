@@ -224,9 +224,9 @@ def _from_block(cls, name: str, data: Any):
 
 @dataclass
 class DipoleNetSettings(_DefaultsOnUnpickle):
-    """Latent dipoles ``u_i`` (Cheng's ``use_dipole``), docs/multipoles.md."""
+    """Latent dipoles ``u_i`` (the paper's code's ``use_dipole``), docs/multipoles.md."""
 
-    #: Multiplies the summed ``1o`` readouts (Cheng's ``output_scale``).
+    #: Multiplies the summed ``1o`` readouts (the paper's code's ``output_scale``).
     dipole_scale: float = 0.1
 
     @classmethod
@@ -244,7 +244,7 @@ class DipoleNetSettings(_DefaultsOnUnpickle):
 
 @dataclass
 class QuadrupoleNetSettings(_DefaultsOnUnpickle):
-    """Latent traceless quadrupoles ``Q_i`` (Cheng's ``use_quad``), docs/multipoles.md.
+    """Latent traceless quadrupoles ``Q_i`` (the paper's code's ``use_quad``), docs/multipoles.md.
 
     MACELES's readout (``extensions.py:181-197, 462-467`` at ``0e868db``):
     per layer the weighted outer products of the ``1o`` channels (the linear
@@ -253,7 +253,7 @@ class QuadrupoleNetSettings(_DefaultsOnUnpickle):
     then made traceless.
     """
 
-    #: Multiplies the summed parts (Cheng's ``output_scale``, shared with q and u).
+    #: Multiplies the summed parts (the paper's code's ``output_scale``, shared with q and u).
     quadrupole_scale: float = 0.1
     #: ``auto``: every part the features allow (MACELES's rule); or a
     #: '+'-joined subset of ``1o`` and ``2e``, refused when the features lack one.
@@ -300,9 +300,9 @@ class InducedChargeSettings(_DefaultsOnUnpickle):
 
     #: Multiplies the summed ``κ`` readouts before ``positive`` (``kappa_scale``).
     kappa_scale: float = 0.01
-    #: The constrained, neutral form; ``false`` is Cheng's ``Δq = −κΦ``.
+    #: The constrained, neutral form; ``false`` is the paper's ``Δq = −κΦ``.
     neutral: bool = True
-    #: ``κ = κ̃²`` (Cheng's ``make_kappa_positive``); the neutral form needs it.
+    #: ``κ = κ̃²`` (the paper's code's ``make_kappa_positive``); the neutral form needs it.
     positive: bool = True
 
     @classmethod
@@ -342,10 +342,10 @@ class InducedDipoleSettings(_DefaultsOnUnpickle):
     #: The parts of an anisotropic ``α``: ``0e`` (scalar times identity),
     #: ``1o`` (outer products of vector channels), ``2e`` (needs max_L >= 2).
     alpha_irreps: str = "0e+1o+2e"
-    #: Square the weights of the ``1o`` part (Cheng's ``alpha_1o_linear_w_pos``;
-    #: his water runs used ``false``).
+    #: Square the weights of the ``1o`` part (the paper's code's
+    #: ``alpha_1o_linear_w_pos``).
     alpha_1o_weights_positive: bool = False
-    #: ``α → α²`` or ``A Aᵀ`` (Cheng's ``make_alpha_positive``).
+    #: ``α → α²`` or ``A Aᵀ`` (the paper's code's ``make_alpha_positive``).
     positive: bool = False
 
     @property

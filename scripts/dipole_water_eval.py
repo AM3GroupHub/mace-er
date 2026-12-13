@@ -1,14 +1,12 @@
 #!/usr/bin/env python
-"""Score a water model against Cheng's DFT Born charges and polarizabilities (docs/multipoles.md).
+"""Score a water model against the paper's DFT Born charges and polarizabilities (docs/multipoles.md).
 
-Two steps, so that a model of Cheng's own code goes through the same scoring::
+Two steps, predictions and then scores::
 
-    # mace-er model -> predictions in Cheng's layout
     python -u scripts/dipole_water_eval.py predict --model water.model \\
         --configs h2o_bec.xyz --output bec_pred.xyz --born
     python -u scripts/dipole_water_eval.py predict --model water.model \\
         --configs water_bulk_alpha.xyz --output alpha_pred.xyz
-    # Cheng's model: his eval_configs.py --compute_bec writes MACE_BEC, MACE_latent_alphas
     python -u scripts/dipole_water_eval.py score --ref-bec h2o_bec.xyz --pred-bec bec_pred.xyz \\
         --ref-alpha water_bulk_alpha.xyz --pred-alpha alpha_pred.xyz --eps-inf 1.78 --json out.json
 
@@ -22,17 +20,15 @@ charge part of LES's form, ``Z_les − Z_u``), and the latent moments
 ``MACE_latent_charges``, ``MACE_latent_dipoles`` (u + Δu),
 ``MACE_induced_charges`` and ``MACE_latent_kappas`` where the model has them.
 ``score --ref-ef --pred-ef`` gives
-MACE's test-table RMSEs at full precision. For the Born charges it follows Cheng's
-``bec_result_alpha.py`` and ``extract.py``: per frame ``χ = Σ tr α / 3 /
+MACE's test-table RMSEs at full precision. For the Born charges it takes the
+paper's scaling: per frame ``χ = Σ tr α / 3 /
 (ε0 V)``, ``ε_e = ε∞/(1 + χ)``; Born charges times ``√ε_e`` (a global sign,
 which the energy cannot fix, chosen to fit the reference), α_sys =
-``ε_e k_e Σ α_i`` in A³. For a ``MACE_BEC`` of 18 numbers (Cheng's charge and
-dipole parts) the two are summed, as his script does.
+``ε_e k_e Σ α_i`` in A³.
 
 α is scored by Pearson r over frames of the isotropic part ``tr α/3`` and of
 the anisotropic part, the six independent components of ``α − (tr α/3) I``
-pooled; the paper's exact definition for Fig. 2c-d is not in its
-repository.
+pooled.
 """
 
 from __future__ import annotations
@@ -162,7 +158,6 @@ def score_bec(ref_path, pred_path, eps_inf, key) -> dict:
     ref_z, pred_z = [], []
     for ref, pred in zip(refs, preds, strict=True):
         z = pred.get_array(key)
-        z = z.reshape(len(pred), -1, 9).sum(axis=1)  # Cheng's (charge, dipole) parts
         pred_z.append(z.reshape(-1, 3, 3) * np.sqrt(epsilon_e(pred, eps_inf)))
         ref_z.append(ref.get_array("BEC").reshape(-1, 3, 3))
     ref_z, pred_z = np.concatenate(ref_z), np.concatenate(pred_z)

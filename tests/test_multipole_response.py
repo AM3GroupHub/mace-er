@@ -612,7 +612,7 @@ def induced_moment(out, atoms):
 
 
 def test_the_sum_rule_keeps_an_unconstrained_induced_charge():
-    """Cheng's Δq is not neutral: Σ Z_dq is (Σ Δq) I on a molecule, and the rule leaves Z_dq exact."""
+    """The paper's unconstrained Δq is not neutral: Σ Z_dq is (Σ Δq) I on a molecule, and the rule leaves Z_dq exact."""
     model = multipole_model(multipole_lr(neutral=False), num_interactions=1).eval()
     atoms = water_cluster(3, seed=1)
     induced = float(outputs(model, atoms)["induced_charges"].sum())

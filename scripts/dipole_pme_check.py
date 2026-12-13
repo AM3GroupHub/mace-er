@@ -16,7 +16,7 @@ A. Values. PME (``mace_er.lr.multipole_pme``, the fractional-coordinate
    h <= 1/(2 alpha); two graphs batched against one at a time; the library's
    own ``multipole_pme_reciprocal_space`` with its k² and with ours.
 B. Derivatives on the PME path, against central differences of the same PME
-   function, of E_lr, U_iq (neutral and Cheng's form), U_iu and their sum:
+   function, of E_lr, U_iq (neutral and the paper's form), U_iu and their sum:
    forces, virial, the force-loss gradient d/dθ Σ(F−F*)² and the stress-loss
    gradient d/dθ Σ(W−W*)², θ = q, u, κ, α; and the same derivatives against
    the torch k-sum's (they should differ by the mesh error only).
@@ -109,7 +109,7 @@ def responses(n, seed, device):
 
 def water(n_side, seed, device):
     """``n_side³`` water-like molecules on a jittered grid, 3.107 A apart (the
-    12.429 A, 64-molecule box of Cheng's data at n_side = 4): O −0.8 e, H
+    12.429 A, 64-molecule box of the paper's data at n_side = 4): O −0.8 e, H
     +0.4 e, random dipoles of rms 0.26 e·A."""
     rng = np.random.default_rng(seed)
     spacing = 12.429 / 4

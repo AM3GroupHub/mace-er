@@ -523,8 +523,8 @@ def born_charges_multipole(
       ``∂(Σ_j Δq_j r_j)/∂r_i`` for a molecule;
     * ``Z_u`` -- ``∂ Σ_j (u_j + Δu_j)_a / ∂ r_{i,b}``, exact under periodic
       boundaries (three backward passes);
-    * ``Z`` -- ``Z_q + Z_dq + Z_u``; ``Z_les`` -- LES's own form for comparison
-      with the paper: the Berry phase of ``q + Δq`` (mean removed) plus ``Z_u``.
+    * ``Z`` -- ``Z_q + Z_dq + Z_u``; ``Z_les`` -- LES's own form: the Berry
+      phase of ``q + Δq`` (mean removed) plus ``Z_u``.
 
     Raw latent quantities (``eps_inf = 1``): physical Born charges are
     ``√ε_e Z`` (:func:`mace_er.lr.induced.dielectric_scaling`). A slab is
@@ -539,7 +539,7 @@ def born_charges_multipole(
     the total charge, ``Σ_i Z_u,i = 0``, and ``Σ_i Z_dq,i = (Σ_j Δq_j) O``
     with ``O`` the projector on the open directions (the identity for a
     molecule, ``n̂ n̂ᵀ`` for a slab, zero in bulk). An induced charge that is
-    constrained to be neutral has ``Σ Δq = 0``; Cheng's unconstrained form
+    constrained to be neutral has ``Σ Δq = 0``; the paper's unconstrained form
     (``induced_charge.neutral: false``) does not, and along an open direction
     the moment ``Σ Δq_j r_j`` then moves with the atoms. The moment form
     leaves out the projection's moment along every axis, which breaks the

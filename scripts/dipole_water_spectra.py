@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""IR and reduced Raman spectra from ``dipole_water_md.py`` output, as Cheng's notebooks compute them.
+"""IR and reduced Raman spectra from ``dipole_water_md.py`` output.
 
 ::
 
@@ -15,7 +15,7 @@
   as ``ir`` alone.
   ASE's Nosé-Hoover integrator reports ``v = (r(t+Δt) − r(t−Δt))/(2Δt)``,
   which ``J_q`` and ``J_q_pair`` use, so ``dP_u/dt`` is the same central difference: both
-  parts are the current of those velocities, as in Cheng's ``Σ Z*·v``. (On a
+  parts are the current of those velocities, ``Σ Z*·v``. (On a
   test run it agreed with ``Σ Z_u v`` to 2e-3; a five-point stencil, closer
   to the exact derivative, disagrees by up to 5e-3, the velocities' own
   ``(ωΔt)²/6``.)
@@ -23,10 +23,11 @@
   the isotropic spectrum of ``tr α/3`` and the anisotropic one, the sum over
   the nine components of ``β = α − (tr α/3) I``, each times ``ω²``.
 
-Each is Cheng's ``fftcrosscorr`` (half-overlapping windows of ``dlen``
-frames, odd), smoothed with his normalised Gaussian kernel (``window``,
+Each is a power spectrum over half-overlapping windows of ``dlen`` frames
+(odd), smoothed with a normalised Gaussian kernel (``window``,
 ``sigma`` in frequency bins) and normalised to unit area over the first
-``length`` bins. ``ε_e = ε∞/(1 + χ)`` per frame (``extract.py``). With
+``length`` bins, as the paper's notebooks (``water_IR.ipynb``,
+``Raman-sim.ipynb``) compute them. ``ε_e = ε∞/(1 + χ)`` per frame. With
 ``current_check.npz`` present it also reports how the central difference of
 ``P_u`` and ``J_q + Σ Z_u v`` compare with the exact currents.
 """
@@ -62,7 +63,7 @@ def load(md: Path) -> dict[str, np.ndarray]:
 def power_spectrum(
     signal: np.ndarray, dt: float, dlen: int
 ) -> tuple[np.ndarray, np.ndarray]:
-    """``(ω in cm⁻¹, ⟨|FFT|²⟩ dt/dlen)`` over half-overlapping windows (Cheng's ``fftcrosscorr``)."""
+    """``(ω in cm⁻¹, ⟨|FFT|²⟩ dt/dlen)`` over half-overlapping windows."""
     if dlen % 2 == 0:
         dlen -= 1
     windows = len(signal) // dlen

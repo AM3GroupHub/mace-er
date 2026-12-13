@@ -249,8 +249,7 @@ def get_params_options(
     so the new groups must come after MACE's own. The charge head and the
     multipole readouts must land in exactly one group and no parameter in two
     -- MACE's function has no catch-all and an unlisted submodule would
-    silently never be optimised (ChengUCB/mace at ``0e868db`` lists only
-    ``les_readouts``, so its u, κ and α readouts keep their initial weights).
+    silently never be optimised.
     Parameters stock MACE itself leaves out (a fine-tuned model's
     ``bessel_weights``) are logged, not refused.
     """

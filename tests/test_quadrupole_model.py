@@ -42,7 +42,7 @@ QUAD_KEYS = ("quadrupoles", "field_gradient")
 
 
 def quad_lr(*, scale=0.3, irreps="auto", **kw):
-    """``multipole_lr`` plus ``quadrupole_net``; ``scale`` above Cheng's 0.1 so
+    """``multipole_lr`` plus ``quadrupole_net``; ``scale`` above the paper's 0.1 so
     the quadrupoles' terms are far above round-off in a random model."""
     block = multipole_lr(**kw)
     block["quadrupole_net"] = {"quadrupole_scale": scale, "quadrupole_irreps": irreps}
@@ -55,7 +55,7 @@ def u_q(**kw):
 
 
 def u_q_iq_iu(**kw):
-    """``-uQiqiu`` as Cheng's water ``les.yaml``: anisotropic α from 0e and 1o
+    """``-uQiqiu`` as the paper's water ``les.yaml``: anisotropic α from 0e and 1o
     with squared 1o weights (no 2e features), induced charges."""
     block = quad_lr(**kw)
     block["induced_dipole"].update(alpha_irreps="0e+1o", alpha_1o_weights_positive=True)
@@ -159,7 +159,7 @@ class TestSettings:
 
     def test_parameter_count_of_the_linear_block(self):
         """One 1o block on c x 0e + c x 1o features: Linear 2 c² plus weights
-        c² + c, the paper's Table I count (49,280 at c = 128)."""
+        c² + c (49,280 at c = 128)."""
         water = model_of(u_q(), hidden=HIDDEN_WATER, num_interactions=1)
         c = 8
         count = sum(

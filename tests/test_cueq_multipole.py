@@ -2,7 +2,7 @@
 
 Their last layer keeps its l > 0 channels, which MACE 0.3.15's converters
 drop (they transfer only the l = 0 weights of the last symmetric
-contraction); ``mace_lr.cueq`` transfers every output irrep. Pinned:
+contraction); ``mace_er.cueq`` transfers every output irrep. Pinned:
 e3nn -> cuEquivariance -> e3nn is exact to round-off in float64 for one and
 two layers, isotropic and anisotropic α, with every multipole output; the
 anisotropic α reads its vectors in cuEquivariance's ``ir_mul`` layout; the
@@ -25,10 +25,10 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr import cueq
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.io import data_loader
-from mace_lr.model.born import born_charges_multipole
+from mace_er import cueq
+from mace_er.ase import LongRangeCalculator
+from mace_er.io import data_loader
+from mace_er.model.born import born_charges_multipole
 from tests.model_utils import PME_LR, make_model, water_box
 from tests.test_multipole_model import multipole_lr, multipole_model
 

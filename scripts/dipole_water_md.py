@@ -74,7 +74,7 @@ def charge_current(
     """``Σ_i Z_q,i v_i`` (e·Å/fs) for velocities in Å/fs, in the moment and the pair
     form; see the module docstring. The graph is the calculator's own (on the
     GPU when it runs there), else MACE's host batch."""
-    from mace_lr.io import data_loader
+    from mace_er.io import data_loader
 
     if hasattr(atoms.calc, "_atoms_to_batch"):
         batch = atoms.calc._atoms_to_batch(atoms)
@@ -192,7 +192,7 @@ class Recorder:
             self.flush(atoms)
 
     def _check(self, atoms, v, j_q, j_q_pair) -> None:
-        from mace_lr.model.born import born_charges_multipole
+        from mace_er.model.born import born_charges_multipole
 
         # raw tensors from the per-atom Jacobian: a check independent of the
         # edge assembly the current uses, and of the sum rule's mean removal
@@ -288,9 +288,9 @@ def run() -> int:
         print("CUDA requested but not available; refusing to fall back to the CPU")
         return 2
 
-    from mace_lr.ase import LongRangeCalculator
-    from mace_lr.io import load_model
-    from mace_lr.model.locality import receptive_hops
+    from mace_er.ase import LongRangeCalculator
+    from mace_er.io import load_model
+    from mace_er.model.locality import receptive_hops
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

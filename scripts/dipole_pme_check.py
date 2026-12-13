@@ -8,9 +8,9 @@ Run in the target env (a GPU job; warp compiles each kernel on first use)::
 Everything is float64. ``k_e`` = 14.399645 eV·A/e²; Φ in V, E in V/A,
 κ in e/V, α in e·A²/V, energies in eV.
 
-A. Values. PME (``mace_lr.lr.multipole_pme``, the fractional-coordinate
+A. Values. PME (``mace_er.lr.multipole_pme``, the fractional-coordinate
    route) against the explicit torch k-sum
-   (``mace_lr.lr.reference.multipole_torch``, accuracy 1e-12): the energy, Φ
+   (``mace_er.lr.reference.multipole_torch``, accuracy 1e-12): the energy, Φ
    and E for orthorhombic and triclinic cells, neutral and charged, alpha 0.5
    and 0.71, at a fine mesh (h = 0.2 A) and at the training rule
    h <= 1/(2 alpha); two graphs batched against one at a time; the library's
@@ -48,15 +48,15 @@ import time
 import numpy as np
 import torch
 
-from mace_lr.lr.induced import induced_charges, induced_dipoles
-from mace_lr.lr.multipole_pme import multipole_pme, pme_k_squared
-from mace_lr.lr.reference import k_cutoff_from_accuracy
-from mace_lr.lr.reference.multipole_torch import (
+from mace_er.lr.induced import induced_charges, induced_dipoles
+from mace_er.lr.multipole_pme import multipole_pme, pme_k_squared
+from mace_er.lr.reference import k_cutoff_from_accuracy
+from mace_er.lr.reference.multipole_torch import (
     MultipoleTerms,
     batched_multipole_reciprocal,
 )
-from mace_lr.lr.term import follow_cell_mesh
-from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from mace_er.lr.term import follow_cell_mesh
+from mace_er.units import COULOMB_CONSTANT_EV_A as KE
 
 DT = torch.float64
 ORDER = 6

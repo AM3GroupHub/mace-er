@@ -3,7 +3,7 @@
 
 Two steps, so that a model of Cheng's own code goes through the same scoring::
 
-    # mace-lr model -> predictions in Cheng's layout
+    # mace-er model -> predictions in Cheng's layout
     python -u scripts/dipole_water_eval.py predict --model water.model \\
         --configs h2o_bec.xyz --output bec_pred.xyz --born
     python -u scripts/dipole_water_eval.py predict --model water.model \\
@@ -55,9 +55,9 @@ EPS0 = 1.0 / (4.0 * np.pi * KE)
 def predict(args) -> None:
     import torch
 
-    from mace_lr.ase import LongRangeCalculator
-    from mace_lr.io import load_model
-    from mace_lr.model.born import born_charges_multipole
+    from mace_er.ase import LongRangeCalculator
+    from mace_er.io import load_model
+    from mace_er.model.born import born_charges_multipole
 
     model = load_model(args.model, device=args.device)
     calc = LongRangeCalculator(

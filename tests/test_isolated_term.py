@@ -17,14 +17,14 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.lr import (
+from mace_er.lr import (
     IsolatedLongRangeEnergy,
     LongRangeEnergy,
     build_long_range_energy,
     isolated_erf_energy_chunked,
 )
-from mace_lr.lr.reference.ewald_torch import isolated_erf_energy_per_atom
-from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from mace_er.lr.reference.ewald_torch import isolated_erf_energy_per_atom
+from mace_er.units import COULOMB_CONSTANT_EV_A as KE
 from tests.oracles.point_charges import random_neutral
 
 DT = torch.float64
@@ -291,7 +291,7 @@ class TestConfiguration:
                 IsolatedLongRangeEnergy(alpha=0.4, **bad)
 
     def test_schema_defaults_are_not_mistaken_for_settings(self):
-        from mace_lr.lr.term import DEFAULT_ACCURACY, DEFAULT_SPLINE_ORDER
+        from mace_er.lr.term import DEFAULT_ACCURACY, DEFAULT_SPLINE_ORDER
 
         term = IsolatedLongRangeEnergy(
             method="isolated",
@@ -321,7 +321,7 @@ class TestConfiguration:
 
 
 class TestChunkedKernel:
-    """``isolated_erf_energy_chunked`` (mace_lr.lr.isolated) is the dense kernel's
+    """``isolated_erf_energy_chunked`` (mace_er.lr.isolated) is the dense kernel's
     equal: energies and both first derivatives under any cotangent, the series
     branch, batching, in blocks that exercise the tail; no second derivatives."""
 
@@ -387,7 +387,7 @@ class TestChunkedKernel:
     def test_compile_failure_warns_once_and_preserves_energy_and_forces(
         self, monkeypatch
     ):
-        import mace_lr.lr.isolated as isolated
+        import mace_er.lr.isolated as isolated
 
         calls = []
 
@@ -414,7 +414,7 @@ class TestChunkedKernel:
         """A CUDA out-of-memory error in the compiled blocks propagates (the
         engine's own back-off handles it): falling back to the eager blocks,
         which need more memory, would hide it and keep the compile off."""
-        import mace_lr.lr.isolated as isolated
+        import mace_er.lr.isolated as isolated
 
         def oom(*args):
             raise torch.cuda.OutOfMemoryError("CUDA out of memory")

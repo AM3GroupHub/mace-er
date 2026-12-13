@@ -1,6 +1,6 @@
 """The calculator's GPU graph equals MACE's host graph, and so do the results.
 
-``LongRangeCalculator(neighbor_list="gpu")`` (:mod:`mace_lr.gpu_graph`) builds
+``LongRangeCalculator(neighbor_list="gpu")`` (:mod:`mace_er.gpu_graph`) builds
 the batch with the MD engine's neighbour list instead of matscipy and
 ``AtomicData.from_config``. The oracle is MACE's own path,
 ``neighbor_list="cpu"``, run on the same device:
@@ -20,7 +20,7 @@ the batch with the MD engine's neighbour list instead of matscipy and
   structure and a neighbour matrix that overflows;
 * the same graph outside the calculator: ``data_loader(neighbor_list="gpu")``
   batches of mixed frames, Born charges (both charge forms, and every part of
-  a multipole model's) and ``mace_lr_eval_configs --neighbor_list gpu``.
+  a multipole model's) and ``mace_er_eval_configs --neighbor_list gpu``.
 
 The tolerance is float64 round-off (1e-10): the edges come in another order
 within each sender and PME spreads with atomics.
@@ -35,11 +35,11 @@ import pytest
 import torch
 from ase import Atoms
 
-from mace_lr import cueq
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.gpu_graph import mace_cell, search_box
-from mace_lr.io import DeviceLoader, data_loader
-from mace_lr.model.born import (
+from mace_er import cueq
+from mace_er.ase import LongRangeCalculator
+from mace_er.gpu_graph import mace_cell, search_box
+from mace_er.io import DeviceLoader, data_loader
+from mace_er.model.born import (
     BORN_FORMS,
     born_charges_multipole,
     born_charges_reference,
@@ -556,7 +556,7 @@ def test_born_charges_are_mace_s(system):
 def test_eval_configs_is_mace_s(tmp_path):
     import ase.io
 
-    from mace_lr.cli import eval_configs
+    from mace_er.cli import eval_configs
 
     model = multipole_model(multipole_lr(method="pme", slab=True), num_interactions=1)
     path = tmp_path / "multipole.model"

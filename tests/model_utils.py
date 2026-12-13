@@ -1,4 +1,4 @@
-"""Helpers for building tiny MACE / MACELR models and MACE batches in tests.
+"""Helpers for building tiny MACE / MACEER models and MACE batches in tests.
 
 Everything is float64 and small (r_max 4 A, two layers, 16 channels) so the
 finite-difference gates are sharp and fast. Systems: random periodic water
@@ -18,7 +18,7 @@ from mace import modules
 from mace.data import AtomicData, KeySpecification, config_from_atoms
 from mace.tools import AtomicNumberTable, torch_geometric
 
-from mace_lr.model import MACELR, LocalResidualInteractionBlock
+from mace_er.model import MACEER, LocalResidualInteractionBlock
 
 DT = torch.float64
 Z_TABLE = AtomicNumberTable([1, 8, 11, 17])  # H, O, Na, Cl
@@ -113,11 +113,11 @@ def lr_args(
 
 def make_model(
     lr_arguments=None, seed: int = 0, device="cpu", dtype=DT, **config_overrides
-) -> MACELR:
-    """A tiny MACELR (default long_range: reference method, alpha 0.5)."""
+) -> MACEER:
+    """A tiny MACEER (default long_range: reference method, alpha 0.5)."""
     torch.manual_seed(seed)
     lr_arguments = dict(REFERENCE_LR) if lr_arguments is None else lr_arguments
-    model = MACELR(lr_arguments=lr_arguments, **base_config(**config_overrides))
+    model = MACEER(lr_arguments=lr_arguments, **base_config(**config_overrides))
     return model.to(device=device, dtype=dtype)
 
 

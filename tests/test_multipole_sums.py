@@ -16,13 +16,13 @@ import math
 import pytest
 import torch
 
-from mace_lr.lr.reference import (
+from mace_er.lr.reference import (
     isolated_erf_energy_per_atom,
     k_cutoff_from_accuracy,
     reciprocal_energy_per_atom,
     slab_correction_per_atom,
 )
-from mace_lr.lr.reference.multipole_torch import (
+from mace_er.lr.reference.multipole_torch import (
     batched_multipole_reciprocal,
     erf_pair_kernels,
     isolated_multipole,

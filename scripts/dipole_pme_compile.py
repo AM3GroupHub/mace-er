@@ -3,7 +3,7 @@
 
 nvalchemiops 0.5.0 generates one CUDA module per spline order, multipole order
 and dtype with the order³ stencil unrolled, and NVRTC needs minutes for each
-(mace_lr/lr/multipole_pme.py, "Compile time"). The kernel cache keeps them
+(mace_er/lr/multipole_pme.py, "Compile time"). The kernel cache keeps them
 (``~/.cache/warp/<version>``), so this runs once per machine, version and
 setting::
 
@@ -31,7 +31,7 @@ import torch
 import warp as wp
 import warp._src.context as warp_context
 
-from mace_lr.lr.multipole_pme import PER_ORDER_PREFIX, multipole_pme
+from mace_er.lr.multipole_pme import PER_ORDER_PREFIX, multipole_pme
 
 
 def stamp(message: str) -> None:

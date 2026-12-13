@@ -1,4 +1,4 @@
-"""The ASE-style MD classes: mace_lr.nvalchemi.md and .optimize.
+"""The ASE-style MD classes: mace_er.nvalchemi.md and .optimize.
 
 The float64 fixture model runs on the GPU. What is pinned:
 - **The ownership split.** The MD object builds its own Thermo and owns time
@@ -23,8 +23,7 @@ The float64 fixture model runs on the GPU. What is pinned:
   atom, as ASE does; and NVE matches ASE's own VelocityVerlet with the same
   constraint.
 
-Ported from deepmd-lr (dev-md @ 3967793, tests/test_md.py); the model is
-the engine fixture's one-layer MACELR wrapped in an EngineModel.
+The model is the engine fixture's one-layer MACEER wrapped in an EngineModel.
 """
 
 import json
@@ -63,8 +62,8 @@ from nvalchemiops.dynamics.integrators import (
 )
 from nvalchemiops.dynamics.integrators.npt import vec9d
 
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.nvalchemi import (
+from mace_er.ase import LongRangeCalculator
+from mace_er.nvalchemi import (
     FIRE,
     FIRE2,
     LBFGS,
@@ -80,7 +79,7 @@ from mace_lr.nvalchemi import (
     VelocityRescaling,
     VelocityVerlet,
 )
-from mace_lr.nvalchemi import optimize as optimize_module
+from mace_er.nvalchemi import optimize as optimize_module
 from tests.engine_fixture import DEVICE, as_cluster, as_slab, build, frame_np
 
 pytestmark = pytest.mark.skipif(
@@ -652,7 +651,7 @@ class TestRunSemantics:
     def test_a_value_wider_than_its_column_keeps_the_log_readable(self, tmp_path):
         """A blow-up's last row carries a temperature of ~1e23 K. Without a
         separator it ran into the time column and loadtxt refused the file."""
-        from mace_lr.nvalchemi.md import _Logger
+        from mace_er.nvalchemi.md import _Logger
 
         path = tmp_path / "md.log"
         log = _Logger(path, [("step", 6, "d"), ("T[K]", 10, ".2f")], append=False)
@@ -694,7 +693,7 @@ class TestRunSemantics:
 
 class TestCheckpoints:
     def test_user_metadata_travels_with_the_checkpoint(self, model, tmp_path):
-        from mace_lr.nvalchemi import MolecularDynamics
+        from mace_er.nvalchemi import MolecularDynamics
 
         atoms = make_atoms(model)
         meta = {"stage": "equil", "field": [0.0, 0.0, 0.05], "seed": 7}
@@ -1183,8 +1182,8 @@ class TestRelaxations:
         cell = atoms.cell.array.copy()
         ev = make_ev(model, atoms)
         _, f0 = ev(atoms.get_positions())
-        # Relative to the start: the fixture's untrained MACE starts gentler
-        # than deepmd-lr's model, below a fixed 0.5 eV/A.
+        # Relative to the start: the fixture's untrained MACE starts below a
+        # fixed 0.5 eV/A.
         fmax = 0.7 * float(f0.norm(dim=1).max())
         opt = relax(ev, atoms, logfile=None, check=False)
         assert opt.run(fmax=fmax, steps=500)
@@ -1258,7 +1257,7 @@ class TestRelaxations:
             )
         # Under a field the forces are not a gradient, so the rise must not be
         # refused. (Whether this untrained model converges in a field is not
-        # the point; deepmd-lr's did, the fixture's need not.)
+        # the point.)
         field = rising(make_ev(model, atoms, efield=[0.01, 0.0, 0.0]))
         try:
             relax(field, atoms.copy(), logfile=None).run(fmax=fmax, steps=100)
@@ -1803,21 +1802,21 @@ class TestCellRelaxation:
 
 
 @pytest.mark.skipif(
-    "MACE_LR_WATER_MODEL" not in os.environ or "MACE_LR_WATER_XYZ" not in os.environ,
-    reason="needs a trained water model (MACE_LR_WATER_MODEL) and a box (MACE_LR_WATER_XYZ)",
+    "MACE_ER_WATER_MODEL" not in os.environ or "MACE_ER_WATER_XYZ" not in os.environ,
+    reason="needs a trained water model (MACE_ER_WATER_MODEL) and a box (MACE_ER_WATER_XYZ)",
 )
 @pytest.mark.parametrize("mode", ["isotropic", "orthorhombic", "full"])
 def test_water_relaxes_its_cell(mode):
     """A water box stretched by 4% comes back to zero stress in every mode."""
     import pathlib
 
-    from mace_lr.nvalchemi import build_evaluator, read_structure
+    from mace_er.nvalchemi import build_evaluator, read_structure
 
-    atoms = read_structure(pathlib.Path(os.environ["MACE_LR_WATER_XYZ"]))
+    atoms = read_structure(pathlib.Path(os.environ["MACE_ER_WATER_XYZ"]))
     strain = np.diag([1.04, 0.96, 1.0]) if mode == "orthorhombic" else 1.04 * np.eye(3)
     atoms.set_cell(atoms.cell.array @ strain, scale_atoms=True)
     ev = build_evaluator(
-        os.environ["MACE_LR_WATER_MODEL"],
+        os.environ["MACE_ER_WATER_MODEL"],
         atoms,
         compute_virial=True,
     )

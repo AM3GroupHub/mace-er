@@ -10,9 +10,9 @@ from __future__ import annotations
 import pytest
 import torch
 
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.io import data_loader
-from mace_lr.model.graph import run_product, set_product_chunk
+from mace_er.ase import LongRangeCalculator
+from mace_er.io import data_loader
+from mace_er.model.graph import run_product, set_product_chunk
 from tests.model_utils import make_short_range_model, water_box
 from tests.test_multipole_model import multipole_lr, multipole_model
 

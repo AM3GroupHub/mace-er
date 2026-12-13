@@ -1,7 +1,7 @@
 """Full Coulomb energy from torch-pme, an independent external implementation.
 
 ``E_full = E_real(erfc) + E_recip − E_self − E_background`` with torch-pme's
-own Ewald code; subtracting :func:`mace_lr.lr.reference.realspace_erfc_energy`
+own Ewald code; subtracting :func:`mace_er.lr.reference.realspace_erfc_energy`
 leaves exactly what our term computes. The smearing convention:
 torch-pme's Gaussian width ``σ`` relates to our ``α`` by ``σ = 1/(√2 α)``
 (``exp(−σ²k²/2) = exp(−k²/4α²)``, ``erfc(r/(√2σ)) = erfc(αr)``).

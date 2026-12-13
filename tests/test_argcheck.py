@@ -1,16 +1,16 @@
-"""The `long_range` block: deepmd-lr's schema, validated and resolved."""
+"""The `long_range` block: its schema, validated and resolved."""
 
 import math
 
 import pytest
 
-from mace_lr.argcheck import (
+from mace_er.argcheck import (
     ChargeNetSettings,
     LongRangeSettings,
     alpha_safety,
     default_alpha,
 )
-from mace_lr.lr import IsolatedLongRangeEnergy, LongRangeEnergy
+from mace_er.lr import IsolatedLongRangeEnergy, LongRangeEnergy
 
 
 def test_defaults_resolve_to_pme_with_auto_alpha():
@@ -49,7 +49,7 @@ def test_alpha_safety_warns_and_refuses():
     assert s.alpha == 0.2 and s.to_dict()["allow_unsafe_alpha"] is True
 
 
-def test_deepmd_lr_block_is_accepted_verbatim():
+def test_long_range_block_is_accepted_verbatim():
     block = {
         "charge_net": {
             "type": "mlp",

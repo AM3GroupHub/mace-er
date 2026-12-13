@@ -2,7 +2,7 @@
 
 The engine supplies node attributes, an edge list and edge vectors built from
 its own neighbour list; ``forward_graph`` returns per-node short-range
-energies (and, for MACELR, raw charges). Pinned: it equals the batched
+energies (and, for MACEER, raw charges). Pinned: it equals the batched
 forward for 1 and 2 layers, two heads and a ``charge_head_map``; its
 gradient through the vectors gives the short-range forces of the
 ScaleShiftMACE twin; an edge longer than ``r_max`` is exactly inert (also for
@@ -17,8 +17,8 @@ import torch
 from mace import modules
 from mace.modules import interaction_classes
 
-from mace_lr.model.graph import forward_graph, padding_is_inert
-from mace_lr.nvalchemi.model_api import EngineModel
+from mace_er.model.graph import forward_graph, padding_is_inert
+from mace_er.nvalchemi.model_api import EngineModel
 from tests.model_utils import (
     DT,
     base_config,
@@ -154,7 +154,7 @@ def test_an_edge_beyond_r_max_is_exactly_inert(local):
 
 
 def test_a_zero_length_edge_is_not_finite():
-    """Why the engine must never pass DeePMD's zero guard edges to MACE."""
+    """Why the engine must never pass zero-length guard edges to MACE."""
     model = make_model(num_interactions=1, **EXTRA)
     data = to_batch([water_box(4, 6.0, 0)])
     vec = torch.cat([_edges(data), torch.zeros(1, 3, dtype=DT)])

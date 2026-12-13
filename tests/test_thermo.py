@@ -4,8 +4,6 @@ Most of what `Thermo` does is delegate to nvalchemiops, so these tests check
 the seams rather than the kernels: the conventions we depend on (ndof, units),
 the aliasing invariants that would fail *silently* if broken, the cell sync
 that has no natural backstop, and how fixed atoms are held.
-
-Ported from deepmd-lr (dev-md @ 3967793, tests/test_thermo.py).
 """
 
 import numpy as np
@@ -17,7 +15,7 @@ from ase.constraints import FixAtoms, FixCom
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.units import kB
 
-from mace_lr.nvalchemi import DistributedEvaluator, Thermo
+from mace_er.nvalchemi import DistributedEvaluator, Thermo
 from tests.engine_fixture import DEVICE, build, frame_np
 
 pytestmark = pytest.mark.skipif(

@@ -133,7 +133,7 @@ def pair_loop_isolated(pos, q, u, alpha, batch=None):
 # ---------------------------------------------------------------- quadrupoles
 # Independent references for the quadrupole terms. The kernel
 # derivatives come from autograd of erf(αr)/r and erfc(αr)/r, so the pair
-# algebra of mace_lr.lr.reference.multipole_torch is checked against the
+# algebra of mace_er.lr.reference.multipole_torch is checked against the
 # multipole operators applied term by term, not against itself.
 
 

@@ -3,7 +3,7 @@
 The partitions return each atom's raw charge and its local readouts (``u``,
 ``κ``, ``α``); the first device projects the charges and evaluates the
 multipole sum with the induced charges and dipoles
-(:class:`~mace_lr.lr.system.SystemMultipoleEnergy`), and each partition's
+(:class:`~mace_er.lr.system.SystemMultipoleEnergy`), and each partition's
 one backward takes the derivatives with respect to every readout as
 cotangents. Pinned against ``LongRangeCalculator`` on the same model, with
 e3nn on both sides (cuEquivariance agrees only to about 1e-8 in float64):
@@ -12,7 +12,7 @@ box, a slab and a cluster; partitioned equals serial; the sign branch. And
 their Born charges: ``Z_q`` per edge as for charge-only models, in either
 form, and the non-local ``Z_dq`` and ``Z_u`` one backward per tensor row
 through the long-range term and every partition, each part equal to
-:func:`~mace_lr.model.born.born_charges_multipole`'s.
+:func:`~mace_er.model.born.born_charges_multipole`'s.
 """
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.nvalchemi import DistributedEvaluator, evaluate_partitioned, to_numpy
-from mace_lr.nvalchemi.model_api import as_engine_model
+from mace_er.ase import LongRangeCalculator
+from mace_er.nvalchemi import DistributedEvaluator, evaluate_partitioned, to_numpy
+from mace_er.nvalchemi.model_api import as_engine_model
 from tests.model_utils import rocksalt_slab, water_box, water_cluster
 from tests.test_multipole_model import multipole_lr, multipole_model
 
@@ -213,13 +213,13 @@ def test_what_the_engine_refuses_for_these_models():
 
 # ------------------------------------------------- Born charges (Phase B2b)
 def reference_born(model, atoms, form="pair", sum_rule=True) -> dict:
-    """:func:`~mace_lr.model.born.born_charges_multipole` on the model the
+    """:func:`~mace_er.model.born.born_charges_multipole` on the model the
     calculator runs (e3nn, the host graph, the PME mesh frozen by its "once"
     rule, as the engine sizes it): the charge part per edge in ``form`` and
     the exact non-local ``Z_dq`` and ``Z_u``. The model's own mesh would not
     do for the slab: its fixed 24 points along the 30 A open axis are coarser
     than the 1/(2.7 alpha) the engine keeps; it moved ``Z_dq`` by up to 4.5e-4 e."""
-    from mace_lr.model.born import born_charges_multipole
+    from mace_er.model.born import born_charges_multipole
 
     calc = LongRangeCalculator(
         models=[copy.deepcopy(model)],

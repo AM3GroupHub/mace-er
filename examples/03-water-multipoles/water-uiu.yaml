@@ -3,7 +3,7 @@
 # d407ec5, MLIPs/MACE-LES/water: one layer, r_max 4.5 A, 128 channels per l up to
 # 2, batch 4, 1,000 epochs, EMA, AMSGrad, float32). 3-4 h on one H200 shared by two runs.
 name: water_uiu
-model: MACELR
+model: MACEER
 train_file: train-H2O_RPBE-D3.xyz
 valid_fraction: 0.05
 test_file: test-H2O_RPBE-D3.xyz

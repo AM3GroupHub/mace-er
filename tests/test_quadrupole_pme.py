@@ -1,4 +1,4 @@
-"""Quadrupole PME with Φ, E and ∇E (mace_lr.lr.multipole_pme at l = 2), docs/multipoles.md.
+"""Quadrupole PME with Φ, E and ∇E (mace_er.lr.multipole_pme at l = 2), docs/multipoles.md.
 
 Against the explicit torch k-sum for values, against the library's own l = 2
 energy for the convention, and against central differences of the PME
@@ -16,11 +16,11 @@ import math
 import pytest
 import torch
 
-from mace_lr.lr.induced import induced_charges, induced_dipoles
-from mace_lr.lr.multipole_pme import multipole_pme, pme_k_squared
-from mace_lr.lr.reference import k_cutoff_from_accuracy
-from mace_lr.lr.reference.multipole_torch import batched_multipole_reciprocal
-from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from mace_er.lr.induced import induced_charges, induced_dipoles
+from mace_er.lr.multipole_pme import multipole_pme, pme_k_squared
+from mace_er.lr.reference import k_cutoff_from_accuracy
+from mace_er.lr.reference.multipole_torch import batched_multipole_reciprocal
+from mace_er.units import COULOMB_CONSTANT_EV_A as KE
 from tests.oracles.multipoles import (
     DT,
     TRICLINIC,
@@ -324,7 +324,7 @@ class TestDerivatives:
 
 def traceless_gradient(g):
     """The gradient a function of Q's symmetric traceless part has: that part of ``g``."""
-    from mace_lr.lr.reference.multipole_torch import traceless
+    from mace_er.lr.reference.multipole_torch import traceless
 
     return traceless(g)
 
@@ -332,7 +332,7 @@ def traceless_gradient(g):
 # ====================================================================
 class TestThroughTheTerm:
     def test_the_term_matches_the_explicit_sum_on_a_mixed_batch(self, device):
-        from mace_lr.lr.term import LongRangeEnergy
+        from mace_er.lr.term import LongRangeEnergy
         from tests.model_utils import rocksalt_slab, to_batch, water_box, water_cluster
 
         data = to_batch(

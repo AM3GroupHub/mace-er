@@ -22,16 +22,16 @@ import numpy as np
 import pytest
 import torch
 
-import mace_lr.lr.term as term_module
-from mace_lr.lr import (
+import mace_er.lr.term as term_module
+from mace_er.lr import (
     MAX_SPLINE_ORDER,
     IsolatedLongRangeEnergy,
     LongRangeEnergy,
     build_long_range_energy,
     classify_pbc,
 )
-from mace_lr.lr.reference import realspace_erfc_energy
-from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from mace_er.lr.reference import realspace_erfc_energy
+from mace_er.units import COULOMB_CONSTANT_EV_A as KE
 from tests.oracles.ewald_numpy import reciprocal_reference
 from tests.oracles.point_charges import MADELUNG_NACL, nacl, random_neutral
 
@@ -506,7 +506,7 @@ class TestStress:
         assert 1e-8 <= residual <= 1e-4, residual
 
     def test_detached_k_vectors_break_the_ewald_virial(self, device, monkeypatch):
-        """Reciprocal vectors must deform with the cell (deepmd-lr's lesson)."""
+        """Reciprocal vectors must deform with the cell."""
         original = term_module.generate_k_vectors_ewald_summation
         monkeypatch.setattr(
             term_module,
@@ -680,7 +680,7 @@ class TestInvariances:
 
 # ====================================================================
 class TestMeshChoice:
-    """A spacing-derived mesh is a step function of the cell (deepmd-lr's TestMeshChoice)."""
+    """A spacing-derived mesh is a step function of the cell."""
 
     @staticmethod
     def _scaling_derivative(term, pos, q, cell, eps):

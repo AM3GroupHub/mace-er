@@ -38,6 +38,15 @@ of inputs must match the number of inputs of the polynomial"), which also
 breaks the `.model` files `--only_cueq` writes. mace-er moves the model,
 saves e3nn files and rebuilds on load (`mace_er.cueq.rebuild`).
 
+`convert_e3nn_cueq.run` sets `conv_fusion=(device == "cuda")`
+(`cli/convert_e3nn_cueq.py:204`). A numbered device such as `"cuda:1"`
+therefore gets the unfused convolution, which holds per-edge messages. On one
+B200 with a 29,160-atom cell in float32, an unfused charge-only model took
+65.5 ms per MD step instead of 41.3 ms and peaked at 25.4 GiB instead of
+10.3 GiB. mace-er calls the converter with `"cuda"` while the requested GPU is
+current (`mace_er.cueq._on_device`). Upstream, the test could be
+`torch.device(device).type == "cuda"`.
+
 Minor, ACEsuit/mace: with `--loss stress` on a dataset without stress labels the
 end-of-training plot fails with `KeyError: 'rmse_stress'` ("Plotting failed"),
 harmless but noisy; and `torch.load(..., map_location=...)` leaves e3nn's

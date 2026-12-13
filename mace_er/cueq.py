@@ -12,6 +12,15 @@ It wraps MACE's own converters (``mace.cli.convert_e3nn_cueq`` /
 * the model lands on the requested device (MACE's back-conversion leaves it
   on the CPU) and the caller's default dtype is restored (the converters set
   it globally);
+* the convolution is fused on every CUDA device. MACE's converter fuses it
+  only for the device string ``"cuda"`` (``conv_fusion=(device == "cuda")``),
+  so ``"cuda:0"`` or ``"cuda:1"`` built the unfused convolution, which holds
+  per-edge messages. On one B200 with a 29,160-atom cell in float32, the
+  unfused charge-only model ran at 65.5 ms/step instead of 41.3 and peaked at
+  25.4 GiB instead of 10.3. The conversion now passes ``"cuda"`` with the
+  requested GPU current (:func:`_on_device`), and the caller's current device
+  is restored. :func:`fused_convolutions` counts the fused convolutions of a
+  model;
 * a simulation-time charge-filter override survives the round trip;
 * a model built where cuEquivariance was not installed records
   ``use_reduced_cg=True`` but holds its symmetric contractions in e3nn's
@@ -66,6 +75,7 @@ __all__ = [
     "available",
     "copy_model",
     "effective_reduced_cg",
+    "fused_convolutions",
     "is_cueq",
     "rebuild",
     "to_cueq",
@@ -175,6 +185,31 @@ def _full_last_layer(full: bool):
             module.get_kmax_pairs = original
 
 
+def fused_convolutions(model: torch.nn.Module) -> int:
+    """How many of ``model``'s convolutions run cuEquivariance's fused kernel
+    (MACE's ``with_cueq_conv_fusion``; zero for an e3nn model)."""
+    return sum(
+        "original_forward" in vars(module)
+        and type(module).__module__.startswith("cuequivariance_torch")
+        for module in model.modules()
+    )
+
+
+def _on_device(device: torch.device):
+    """The device string for MACE's converters and the context to call them in.
+
+    MACE's e3nn -> cuEquivariance converter fuses the convolution only for
+    the string ``"cuda"`` itself (``conv_fusion=(device == "cuda")``); for
+    ``"cuda:1"`` it builds the unfused ``ChannelWiseTensorProduct`` instead, a
+    different module that cannot be fused afterwards. A CUDA device is
+    therefore passed as ``"cuda"`` with its GPU made current, so the model is
+    built fused on that GPU; the caller's current device is restored on exit.
+    """
+    if device.type != "cuda":
+        return str(device), contextlib.nullcontext()
+    return "cuda", torch.cuda.device(device)
+
+
 def _convert(model, device, which: int):
     from mace_er.model.last_layer import has_full_last_layer  # noqa: PLC0415
 
@@ -182,13 +217,14 @@ def _convert(model, device, which: int):
     if device is None:
         device = next(model.parameters()).device
     device = torch.device(device)
+    where, current = _on_device(device)
     dtype = torch.get_default_dtype()
     try:
         torch.set_default_dtype(next(model.parameters()).dtype)
         source = copy.deepcopy(model)
         source.use_reduced_cg = effective_reduced_cg(source)
-        with _full_last_layer(has_full_last_layer(model)):
-            out = run(source, device=str(device)).to(device)
+        with _full_last_layer(has_full_last_layer(model)), current:
+            out = run(source, device=where).to(device)
     finally:
         torch.set_default_dtype(dtype)
     _carry_runtime_state(model, out)

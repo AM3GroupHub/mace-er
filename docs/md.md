@@ -313,6 +313,22 @@ default costs 4 ms per step; `enable_cueq=False` avoids it); from about a
 thousand atoms the kernels halve the step. Two-layer models gain more (up to
 5.6× for a model evaluation).
 
+**The convolution is fused on every GPU.** MACE's converter fuses the
+cuEquivariance convolution only for the device string `"cuda"`. mace-er also
+builds the fused convolution for a numbered device such as `"cuda:1"` and for
+a model already on a GPU. mace-er 0.1.0 built the unfused convolution in both
+cases. The unfused model gives the same results to round-off, but it is
+slower and holds per-edge messages. The table gives NVT on one B200 with a
+29,160-atom cell in float32, the model loaded on `"cuda:1"`.
+
+| model | ms/step, unfused | ms/step, fused | peak memory, unfused → fused |
+|---|---|---|---|
+| charges | 65.5 | 41.3 | 25.4 → 10.3 GiB |
+| charges and latent dipoles | 145.6 | 102.9 | 25.4 → 10.3 GiB |
+
+`mace_er.cueq.fused_convolutions(model)` counts the fused convolutions of a
+model.
+
 ## Not provided
 
 LAMMPS (see [installation.md](installation.md)); wires (`pbc` with exactly one

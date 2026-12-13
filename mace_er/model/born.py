@@ -27,17 +27,17 @@ projection):
   the projection, which spreads the raw charge that a move of atom ``i``
   creates evenly over all ``N`` atoms: ``+ (r_i − r̄) ⊗ ∇_i Q̃``, with ``Q̃``
   the raw total charge and ``r̄`` the atoms' mean position. It is left out
-  along every axis (the user's decision of 2026-11-16).
+  along every axis.
   Along a periodic axis it has no value of its own, as it depends on the
   image taken for every atom of the cell. Along an open axis it has one, but
   it grows with the system: in a water slab its normal row grows linearly
-  with the thickness (hopper job 713771), so an atom's Born charge would
+  with the thickness, so an atom's Born charge would
   depend on its distance from the slab's middle. Without it the form is
   local and smooth in time, and misses the acoustic sum rule by exactly the
   response of the raw total charge to a uniform strain ``ε``, ``Σ_i Z_i =
   Q I − (∂Q̃/∂ε)ᵀ``, in a cell, a slab and a molecule alike: an amount per
   atom that does not fall with the system's size (``Q̃`` grows with it), and
-  that training on cells of one size does not constrain (PR #11). The rule
+  that training on cells of one size does not constrain. The rule
   is imposed afterwards, as a correction, by shifting the mean
   (``sum_rule``); the pair form obeys it as it is. Along an open axis the
   current ``Σ_i Z_i v_i`` is therefore not the time derivative of the
@@ -45,11 +45,10 @@ projection):
   ``Σ_i (r_i − r̄) (∇_i Q̃ · v_i)`` and by the shift's current. Spectra are
   taken from the current.
 
-**The default form is ``"pair"``** since 2026-11-24, in
+**The default form is ``"pair"``**, in
 :func:`born_charges_reference`, :func:`born_charges_multipole`'s ``Z_q`` and
 the MD engine (``born_form``). The moment form misses the acoustic sum rule
-before the shift, so it is kept for tests and comparisons. ``"moment"`` gives
-the ``∂P/∂r`` numbers of 2026-11-11 to 2026-11-24 wherever it is passed.
+before the shift, so it is kept for tests and comparisons.
 
 Two ways to take the charges' Jacobian (``method``):
 
@@ -386,10 +385,9 @@ def born_charges_reference(
 ) -> np.ndarray:
     """``(N, 3, 3)`` Born tensors (``eps_inf = 1``, the model's own sign).
 
-    ``form`` is ``"pair"`` (form (B), qNEP's Eq. 28; the default since
-    2026-11-24, as the MD engine's and ``born_charges_multipole``'s ``Z_q``)
-    or ``"moment"`` (form (A), the local ``∂P/∂r``; the default from
-    2026-11-12 to 2026-11-24; module docstring). ``n_atoms`` restricts the result to the
+    ``form`` is ``"pair"`` (form (B), qNEP's Eq. 28; the default, as the
+    MD engine's and ``born_charges_multipole``'s ``Z_q``) or ``"moment"``
+    (form (A), the local ``∂P/∂r``; module docstring). ``n_atoms`` restricts the result to the
     first atoms (a supercell built with ``atoms.repeat`` lists the original
     cell first, so a model whose receptive field exceeds half the cell is
     evaluated on a supercell and read off its first image).
@@ -514,7 +512,7 @@ def born_charges_multipole(
     r"""Born tensors ``(N, 3, 3)`` of a model with dipoles or induced terms (docs/multipoles.md).
 
     * ``Z_q`` -- the latent charges in ``form`` (:data:`BORN_FORMS`): the pair
-      form (B) by default since 2026-11-24, or ``"moment"``, the local
+      form (B) by default, or ``"moment"``, the local
       ``∂P/∂r`` (form (A)), which leaves the projection's moment out along
       every axis (module docstring);
     * ``Z_q_pair`` and ``Z_q_moment`` -- the same charges in each form, both
@@ -527,9 +525,6 @@ def born_charges_multipole(
       boundaries (three backward passes);
     * ``Z`` -- ``Z_q + Z_dq + Z_u``; ``Z_les`` -- LES's own form for comparison
       with the paper: the Berry phase of ``q + Δq`` (mean removed) plus ``Z_u``.
-
-    ``form="moment"`` gives the ``Z_q`` and ``Z`` this function returned
-    before 2026-11-24.
 
     Raw latent quantities (``eps_inf = 1``): physical Born charges are
     ``√ε_e Z`` (:func:`mace_er.lr.induced.dielectric_scaling`). A slab is

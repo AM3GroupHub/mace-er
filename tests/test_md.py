@@ -799,9 +799,8 @@ class TestCheckpoints:
 
     def test_a_field_run_resumes_only_in_its_born_form(self, model, tmp_path):
         """The field force is built from Z, so the checkpoint of a run in a
-        field records ``born_form``: a run started in the moment form (the
-        engine's default until 2026-11-24) does not resume under the pair
-        form, the default since."""
+        field records ``born_form``: a run started in the moment form does
+        not resume under the pair form, the default."""
         atoms = make_atoms(model)
         field = [0.0, 0.0, 0.01]
         md = VelocityVerlet(

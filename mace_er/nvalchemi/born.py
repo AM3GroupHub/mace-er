@@ -7,13 +7,12 @@
 re-exported here.
 
 The engine's Born tensor has its charge part in the evaluator's
-``born_form``. The default since 2026-11-24 is the pair form (B), qNEP's
+``born_form``. The default is the pair form (B), qNEP's
 Eq. 28 and ``main``'s, assembled by :func:`edge_born_response`:
 ``q_i δ + ½ Σ_{dst=i} r ⊗ g − ½ Σ_{src=i} r ⊗ g``. It obeys the acoustic sum
 rule as it is. ``born_form="moment"`` gives the local ``∂P/∂r`` (moment) form
-(A) of :mod:`mace_er.model.born` (docs/multipoles.md, "Born charges"), the
-engine's from 2026-11-11 to 2026-11-24, assembled by
-:func:`edge_moment_response`:
+(A) of :mod:`mace_er.model.born` (docs/multipoles.md, "Born charges"),
+assembled by :func:`edge_moment_response`:
 
 .. math:: Z_{i,\\alpha\\beta} = q_i\\,\\delta_{\\alpha\\beta}
     - \\sum_{e:\\,src(e)=i} r_{e\\alpha} g_{e\\beta}

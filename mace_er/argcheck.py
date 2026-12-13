@@ -248,7 +248,7 @@ class QuadrupoleNetSettings(_DefaultsOnUnpickle):
 
     MACELES's readout (``extensions.py:181-197, 462-467`` at ``0e868db``):
     per layer the weighted outer products of the ``1o`` channels (the linear
-    block, the user's choice of 2026-11-24) plus, when the features hold
+    block) plus, when the features hold
     ``2e``, a ``1x2e`` linear readout; summed, times ``quadrupole_scale``,
     then made traceless.
     """

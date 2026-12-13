@@ -188,7 +188,7 @@ z["Z"]  # Z_q + Z_dq + Z_u
 
 | key | part |
 |---|---|
-| `Z_q` | the latent charges in the form that `form` selects. The default since 2026-11-24 is the pair form (B), `main`'s symmetrised form (Eq. 28 of qNEP, Fan et al., arXiv:2601.19034), as the MD engine reports it. It keeps the acoustic sum rule exactly. `form="moment"` gives form (A), `∂P/∂r` of `P = Σ_j q_j r_j` in its local form. Form (A) leaves out the moment of the total-charge projection along every axis, and so misses the sum rule (below). |
+| `Z_q` | the latent charges in the form that `form` selects. The default is the pair form (B), `main`'s symmetrised form (Eq. 28 of qNEP, Fan et al., arXiv:2601.19034), as the MD engine reports it. It keeps the acoustic sum rule exactly. `form="moment"` gives form (A), `∂P/∂r` of `P = Σ_j q_j r_j` in its local form. Form (A) leaves out the moment of the total-charge projection along every axis, and so misses the sum rule (below). |
 | `Z_q_pair`, `Z_q_moment` | the same charges in each form, raw (without the shift below), whatever `form` is |
 | `Z_dq` | the induced charges, which depend on every atom: the Berry phase at the smallest reciprocal vector per periodic axis (Eq. 28 of the latent-multipole paper), the plain moment along open axes |
 | `Z_u` | `∂ Σ_j (u_j + Δu_j) / ∂r_i`, exact under periodic boundaries |
@@ -208,10 +208,10 @@ form. That term is the moment of the projection, `(r_i − r̄) ⊗ ∇_i Q̃`, 
 the raw total charge and `r̄` the atoms' mean position. Along a periodic
 axis it has no value of its own, because it depends on the image taken for
 every atom. Along an open axis it has a value, but the value grows with the
-system: in a water slab its normal row grows linearly with the thickness
-(hopper job 713771). An atom's Born charge would then depend on its
+system: in a water slab its normal row grows linearly with the thickness.
+An atom's Born charge would then depend on its
 distance from the slab's middle. So the moment form leaves the term out
-along every axis (the user's decision of 2026-11-16).
+along every axis.
 
 Without the term, the moment form misses the rule by exactly `−(∂Q̃/∂ε)ᵀ`, the
 response of `Q̃` to a uniform strain `ε`. This holds for a cell, a slab and
@@ -221,7 +221,7 @@ Training on cells of one size leaves that response free, and the miss per
 atom does not fall with the system's size. It is 0.0007–0.0064 e per atom in
 bulk water, and 0.0090 e per atom on a one-layer test model for a cell and
 for its 2×2×2 repeat alike. On charge-only water models the shift leaves the
-fitted `ε∞` and the test error unchanged (PR #11). Along an open axis the
+fitted `ε∞` and the test error unchanged. Along an open axis the
 current `Σ_i Z_i v_i` is therefore not the time derivative of the model's
 `polarization`; spectra are taken from the current.
 
@@ -259,8 +259,8 @@ of any atom's `Z_q` or `Z_q_pair` was the same at crossing steps as elsewhere
 per step the charge part of the current `Σ_i Z_i v_i` in both forms, `Σ (u +
 Δu)`, `Σ α_i` and `χ`; `scripts/dipole_water_spectra.py` turns them into IR
 and reduced Raman spectra, as the paper's notebooks do. The IR spectrum takes
-the charge part in the pair form (B), the form simulations use, since
-2026-11-26. The spectrum in the moment form (A) is stored beside it as
+the charge part in the pair form (B), the form simulations use. The
+spectrum in the moment form (A) is stored beside it as
 `ir_moment`. The current needs a one-layer model without induced charges.
 
 ## The MD engine

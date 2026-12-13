@@ -1,12 +1,12 @@
 """Born effective charges from the MD engine, per edge (docs/multipoles.md).
 
 The charge part is in ``born_form``: the pair form (B), ``Z_i = q_i I +
-½ Σ_{dst(e)=i} r_e ⊗ g_e − ½ Σ_{src(e)=i} r_e ⊗ g_e``, by default since
-2026-11-24 (the user's decision), or ``"moment"``, the local ``∂P/∂r``,
+½ Σ_{dst(e)=i} r_e ⊗ g_e − ½ Σ_{src(e)=i} r_e ⊗ g_e``, by default, or
+``"moment"``, the local ``∂P/∂r``,
 ``Z_i = q_i I − Σ_{src(e)=i} r_e ⊗ g_e``, with ``g_e = d raw / d r_e`` from
 one VJP per partition (exact for a receptive field of one r_max: one MACE
 layer, or local blocks for layers 2+; every test runs for both) and the
-projection's moment left out along every axis (the user, 2026-11-16). The
+projection's moment left out along every axis. The
 acoustic sum rule (``sum_i Z_i = Q I``) is imposed by a mean shift unless
 ``born_sum_rule=False``: round-off for the pair form.
 Pinned: the sum rule, that the raw moment form misses it in a cell and the
@@ -319,7 +319,7 @@ def test_cluster_born_matches_the_explicit_jacobian(model, n, form):
     """No periodic axis: the engine's raw Born tensors on the isolated sum
     equal the autograd reference's in either form, on one partition and on
     two; the local moment form misses the sum rule as in a cell (the
-    projection's moment is left out, the user, 2026-11-16), the pair form
+    projection's moment is left out), the pair form
     keeps it; the default shift restores it."""
     from mace_er.model.born import born_charges_reference
     from tests.engine_fixture import arrays_of, as_cluster, atoms_of, frame

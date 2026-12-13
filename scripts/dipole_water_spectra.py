@@ -8,12 +8,11 @@
 * **IR** (``water_IR.ipynb``): the power spectrum of the current
   ``J = √ε_e (J_q + dP_u/dt)``, averaged over x, y, z; no quantum correction.
   ``ir`` takes the charge part in the pair form (B), the form simulations use
-  (``current_form`` "pair"; the user's choice of 2026-11-26), from the
+  (``current_form`` "pair"), from the
   recorded ``J_q_pair``. ``ir_moment`` is the spectrum with the ``∂P/∂r``
   (moment) form (A), recorded as ``J_q``, for comparison. Runs made before
   both were recorded hold the pair form in ``J_q``: their spectrum is stored
-  as ``ir`` alone. From 2026-11-12 to 2026-11-26 ``ir`` was the moment form
-  and ``ir_pair`` the pair form.
+  as ``ir`` alone.
   ASE's Nosé-Hoover integrator reports ``v = (r(t+Δt) − r(t−Δt))/(2Δt)``,
   which ``J_q`` and ``J_q_pair`` use, so ``dP_u/dt`` is the same central difference: both
   parts are the current of those velocities, as in Cheng's ``Σ Z*·v``. (On a

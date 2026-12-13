@@ -147,10 +147,10 @@ of one `r_max` (one layer, or local blocks for layers 2+); for any depth,
 `mace_er.model.born.born_charges_reference(model, atoms)` takes the explicit
 autograd Jacobian of the batched model instead, an independent check (slow,
 and the cell must be larger than twice `receptive_hops × r_max`). Both give
-qNEP's symmetrized pair form (B) by default since 2026-11-24, the form
-`main`'s engine reports. `form="moment"` (the reference) and
+qNEP's symmetrized pair form (B) by default, the form `main`'s engine
+reports. `form="moment"` (the reference) and
 `born_form="moment"` (the engine) give the local `∂P/∂r`, the moment form
-(A), which was the default from 2026-11-12 to 2026-11-24. Both shift the
+(A). Both shift the
 tensors' mean so that `Σ_i Z_i = Q I`, the acoustic sum rule. The pair form
 keeps the rule as it is, so its shift is round-off. The moment form misses
 the rule ([multipoles.md](multipoles.md#born-charges)), so it is kept for

@@ -60,7 +60,7 @@ def raw_total(out, atoms):
 def projection_moment(model, atoms, atoms_index=None):
     """``(r_i − r̄) ⊗ ∇_i Q̃`` ``(N, 3, 3)`` (only the atoms ``atoms_index``, if
     given): what the exact derivative of ``Σ_j q_j r_j`` adds to the local
-    form, which leaves it out along every axis (the user, 2026-11-16);
+    form, which leaves it out along every axis;
     ``∇_i Q̃`` by central differences."""
     grad = finite_difference(model, atoms, raw_total, atoms_index=atoms_index)
     rows = slice(None) if atoms_index is None else list(atoms_index)
@@ -321,8 +321,8 @@ def test_polarization_is_the_total_moment_and_origin_free(model):
 
 def test_charge_born_charges_of_a_molecule_are_the_local_moment_derivative(model):
     """Raw ``Z_q`` is ``∂(Σ_j q_j r_j)/∂r_i`` less the projection's moment
-    ``(r_i − r̄) ⊗ ∇_i Q̃``, both by central differences (the user's decision of
-    2026-11-16), and so is the raw ``Z`` with ``∂P/∂r``; the pair form is
+    ``(r_i − r̄) ⊗ ∇_i Q̃``, both by central differences, and so is the raw
+    ``Z`` with ``∂P/∂r``; the pair form is
     neither."""
     atoms = water_cluster(3, seed=1)
     z = born_charges_multipole(model, atoms, sum_rule=False, form="moment")
@@ -355,8 +355,7 @@ def test_the_local_form_misses_the_sum_rule_by_the_strain_response_off_bulk_too(
     model, slab_model, case, charge
 ):
     """``Σ_i Z_q,i = Q I − (∂Q̃/∂ε)ᵀ`` for a molecule and a slab as in a cell, now
-    that open axes leave the projection's moment out too (the user,
-    2026-11-16); the mean shift restores ``Σ_i Z_q,i = Q I``."""
+    that open axes leave the projection's moment out too; the mean shift restores ``Σ_i Z_q,i = Q I``."""
     from mace_er.model.born import born_charges_reference
 
     use, atoms = {
@@ -412,7 +411,7 @@ def test_charge_born_charges_in_bulk_are_local(model):
 
 
 def test_the_bulk_moment_form_misses_the_sum_rule_by_the_strain_response(model):
-    """In a cell ``Σ_i Z_q,i = Q I − (∂Q̃/∂ε)ᵀ`` (PR #11): the raw total charge's
+    """In a cell ``Σ_i Z_q,i = Q I − (∂Q̃/∂ε)ᵀ``: the raw total charge's
     response to a uniform strain, the same per atom in a 2×2×2 supercell. The
     reference's mean shift (the default) restores ``Q I``."""
     from mace_er.model.born import born_charges_reference
@@ -473,7 +472,7 @@ def test_slab_born_charges_and_polarization_use_the_unwrapped_normal(
 ):
     """With the slab unwrapped as the slab term unwraps it, the normal row of
     raw Z_dq and Z_les is ∂(Σ q z)/∂r, that of raw Z_q the same less the
-    projection's moment (z_i − z̄) ∇_i Q̃ (the user, 2026-11-16), and P_z
+    projection's moment (z_i − z̄) ∇_i Q̃, and P_z
     carries Σ (q + Δq) z."""
     atoms = straddling_slab() if wrapped else rocksalt_slab(reps=3)
     shift = unwrap_shift(slab_model, atoms)
@@ -525,12 +524,12 @@ def test_an_interior_atom_s_slab_born_charge_does_not_depend_on_the_thickness(
     is the same in a slab of 8 layers and in one of 10 has the same raw Born
     charge, up to its projected charge's ``q I``. The projection's moment the
     exact derivative would add, ``(z_i − z̄) ∇_i Q̃``, moves with the slab's mean
-    height (hopper job 713771); the user's decision of 2026-11-16 leaves it out."""
+    height, so the local form leaves it out."""
     from mace_er.model.born import born_charges_reference
 
     # reps 3: an 8.4 A cell, above twice r_max as the Born functions require.
     # 10 layers: 12.6 A, 42 % of the model's 30 A open axis (a slab must fill
-    # less than half; 16 layers filled 70 %, job 719690). The mean height
+    # less than half; 16 layers would fill 70 %). The mean height
     # still moves by 1.4 A from the 8-layer slab.
     thick = rocksalt_slab(reps=3, layers=10, rattle=0.02)
     thin = thick[np.rint((thick.positions[:, 2] - 5.0) / 1.4) < 8]
@@ -539,7 +538,7 @@ def test_an_interior_atom_s_slab_born_charge_does_not_depend_on_the_thickness(
         # layer 3: its neighbours (r_max 4 A, up to two layers of 1.4 A away)
         # and theirs lie in layers 0-7 of both slabs, layer 8 being 4.2 A above
         # layer 5. Its atoms have other indices in the two slabs (the builder
-        # stacks each column's layers, job 719696), in the same order.
+        # stacks each column's layers), in the same order.
         layer = np.rint((atoms.positions[:, 2] - 5.0) / 1.4).astype(int)
         picked = np.flatnonzero(layer == 3)
         assert len(picked) == 36
@@ -655,8 +654,7 @@ def test_born_method_is_validated(model):
 
 @pytest.mark.parametrize("charge", [0.0, 1.0])
 def test_the_default_charge_part_is_the_pair_form(model, charge):
-    """Since 2026-11-24 ``Z_q`` is the pair form by default (the user's
-    decision): it is ``Z_q_pair`` up to the sum rule's round-off shift, and
+    """``Z_q`` is the pair form by default: it is ``Z_q_pair`` up to the sum rule's round-off shift, and
     ``form="moment"`` gives the moment form, reported as ``Z_q_moment`` either
     way."""
     atoms = water_box(4, box=9.0, seed=0)

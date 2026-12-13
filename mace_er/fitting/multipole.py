@@ -19,7 +19,7 @@ feature-index rule:
   :class:`DyadicPolarizabilityBlock`).
 * ``Q`` -- per layer the same ``1o`` outer-product block with
   unsigned weights (MACELES's ``LinearLesReadoutBlock`` with
-  ``make_w_pos=False``; the linear block, the user's choice of 2026-11-24)
+  ``make_w_pos=False``; the linear block)
   plus, when the layer's features hold ``2e``, a ``1x2e`` linear readout
   mapped to a symmetric tensor by e3nn's ``ReducedTensorProducts('ij=ji',
   i='1o', filter_ir_out=['2e'])`` basis (``extensions.py:181-197``). The

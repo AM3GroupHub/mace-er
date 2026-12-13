@@ -278,10 +278,9 @@ class DistributedEvaluator:
         reports the raw tensors.
     born_form
         The form of the Born tensors (:data:`mace_er.model.born.BORN_FORMS`):
-        ``"pair"`` (the default since 2026-11-24; form (B), qNEP's Eq. 28,
+        ``"pair"`` (the default; form (B), qNEP's Eq. 28,
         ``q_i I + ½ Σ_{dst=i} r ⊗ g − ½ Σ_{src=i} r ⊗ g``, ``main``'s form) or
-        ``"moment"`` (form (A), the local ``∂P/∂r``, the engine's from
-        2026-11-11 to 2026-11-24). Form (A) misses the acoustic sum rule
+        ``"moment"`` (form (A), the local ``∂P/∂r``). Form (A) misses the acoustic sum rule
         before the shift (``born_sum_rule``), so it is kept for tests and
         comparisons. Only the charge part depends on the form. The field
         force ``F_i = Z_iᵀ E`` takes the total ``Z``.

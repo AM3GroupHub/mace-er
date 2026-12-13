@@ -373,8 +373,8 @@ def _fingerprint(evaluator: Any, masses: np.ndarray, fixed: Any = ()) -> dict:
         fingerprint["pbc"] = pbc
     if evaluator.efield is not None:
         # The field force is built from Z, whose form is a setting
-        # (``born_form``: the pair form by default since 2026-11-24, ∂P/∂r
-        # from 2026-11-11 to then): recorded with a field only, so a run in a
+        # (``born_form``, the pair form by default): recorded with a field only,
+        # so a run in a
         # field resumes only in the form it started in, and older field-free
         # checkpoints still restore.
         fingerprint["born"] = {

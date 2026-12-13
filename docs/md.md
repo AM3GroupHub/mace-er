@@ -184,14 +184,14 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 ```
 
 - `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`, from
-  one extra backward pass. `born_form` sets the form. The default since
-  2026-11-24 is `"pair"`, the symmetric pair form (B),
+  one extra backward pass. `born_form` sets the form. The default is
+  `"pair"`, the symmetric pair form (B),
   `Z_i = q_i I + ½ Σ_{dst(e)=i} r_e ⊗ g_e − ½ Σ_{src(e)=i} r_e ⊗ g_e`.
   It keeps the acoustic sum rule `Σ_i Z_i = Q I` exactly.
   `born_form="moment"` gives the local `∂P/∂r` per edge (form (A)),
   `Z_i = q_i I − Σ_{src(e)=i} r_e ⊗ g_e`, which `born_charges_reference`
-  also computes ([multipoles.md](multipoles.md#born-charges)). It was the
-  engine's form from 2026-11-11 to 2026-11-24 and is kept for tests. In both
+  also computes ([multipoles.md](multipoles.md#born-charges)). It is kept for
+  tests. In both
   forms a ghost's share goes back to its owner as its force does. The moment
   form leaves the projection's moment out along every axis, periodic and
   open, and so misses `Σ_i Z_i = Q I` by about 1e-3 e per atom.

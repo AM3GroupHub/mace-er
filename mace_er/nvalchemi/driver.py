@@ -379,7 +379,7 @@ def evaluate_partitioned(
     ``sqrt(eps_inf)``; energies and forces use the model's own charges.
     ``born_charge``'s charge part is in ``born_form`` (:mod:`mace_er.nvalchemi.born`),
     as :func:`mace_er.model.born.born_charges_reference` takes it: the pair
-    form (B) by default since 2026-11-24, ``"moment"`` for the local
+    form (B) by default, ``"moment"`` for the local
     ``∂P/∂r`` (form (A)). With ``born_sum_rule`` (default) its mean is
     shifted so that ``Σ_i Z_i = Q I``. The shift is round-off for the pair
     form. It is a correction for the moment form, which leaves the

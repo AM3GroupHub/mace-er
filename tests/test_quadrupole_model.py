@@ -122,8 +122,8 @@ class TestSettings:
             model_of(u_q(irreps="2e"), hidden=HIDDEN_WATER)
 
     def test_the_mesh_rule_of_quadrupole_models(self):
-        """h <= 1/(3.8 alpha) for models with quadrupoles (the user's choice of
-        2026-11-24), 1/(2.7 alpha) for dipoles and induced terms, everywhere
+        """h <= 1/(3.8 alpha) for models with quadrupoles, 1/(2.7 alpha) for
+        dipoles and induced terms, everywhere
         the mesh is chosen: the training default, and the follow rule of the
         calculator and the engine."""
         from mace_er.lr.system import SystemMultipoleEnergy

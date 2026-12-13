@@ -221,7 +221,7 @@ MESH_RULE = 2.0
 #: charge rule leaves 2.0 meV/A of force error, c = 2.7 (the 24^3 mesh the
 #: water models trained on) 0.4 meV/A.
 MULTIPOLE_MESH_RULE = 2.7
-#: The rule for models with quadrupoles (the user's choice of 2026-11-24):
+#: The rule for models with quadrupoles:
 #: their term weighs the mesh by k². On water at alpha 0.71 with
 #: quadrupoles of rms norm 0.3 e·A², c = 2.7 leaves 1.6 meV/A of force
 #: error and c = 3.8 about 0.4 meV/A, the dipole rule's level without them

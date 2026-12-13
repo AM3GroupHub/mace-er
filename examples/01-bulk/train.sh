@@ -3,4 +3,4 @@
 # ./train.sh --max_num_epochs 20, ./train.sh --restart_latest.
 set -euo pipefail
 cd "$(dirname "$0")"
-mace_lr_run_train --config train.yaml --device "${DEVICE:-cuda}" "$@"
+mace_er_run_train --config train.yaml --device "${DEVICE:-cuda}" "$@"

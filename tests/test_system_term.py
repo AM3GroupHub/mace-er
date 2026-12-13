@@ -1,10 +1,10 @@
-"""The MD engine's long-range term (``mace_lr.lr.system``).
+"""The MD engine's long-range term (``mace_er.lr.system``).
 
 Pinned: it equals the training term on the same system (3D PME and Ewald, a
 slab with the open axis padded to the length the training term substitutes);
 cached k-vectors change nothing; with the cell check off a forward and a
 backward read nothing back from the device; ``system_mesh`` never meshes
-coarser than ``1/(2 alpha)``; ``system_reciprocal`` maps a MACELR model's
+coarser than ``1/(2 alpha)``; ``system_reciprocal`` maps a MACEER model's
 settings (``reference`` -> ``ewald``, training-only keys dropped).
 """
 
@@ -14,13 +14,13 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.lr.system import (
+from mace_er.lr.system import (
     SystemLongRangeEnergy,
     normalise_settings,
     system_mesh,
     system_reciprocal,
 )
-from mace_lr.lr.term import LongRangeEnergy
+from mace_er.lr.term import LongRangeEnergy
 from tests.model_utils import make_model
 
 DT = torch.float64
@@ -187,7 +187,7 @@ def test_system_reciprocal_preserves_accuracy():
 
 
 def test_system_reciprocal_for_a_cluster():
-    from mace_lr.lr.system import SystemIsolatedEnergy, system_long_range_energy
+    from mace_er.lr.system import SystemIsolatedEnergy, system_long_range_energy
 
     settings = {
         "alpha": 0.6,
@@ -228,8 +228,8 @@ def test_system_reciprocal_for_a_cluster():
 
 
 def test_the_isolated_system_term_matches_the_training_term(device):
-    from mace_lr.lr import IsolatedLongRangeEnergy
-    from mace_lr.lr.system import SystemIsolatedEnergy
+    from mace_er.lr import IsolatedLongRangeEnergy
+    from mace_er.lr.system import SystemIsolatedEnergy
 
     rng = np.random.default_rng(3)
     pos = torch.tensor(
@@ -258,14 +258,14 @@ def test_the_isolated_system_term_matches_the_training_term(device):
     "dtype", [torch.int64, torch.float16, torch.bfloat16, "float16"]
 )
 def test_isolated_kernel_rejects_unsupported_dtypes(dtype):
-    from mace_lr.lr.system import SystemIsolatedEnergy
+    from mace_er.lr.system import SystemIsolatedEnergy
 
     with pytest.raises(ValueError, match="kernel_dtype"):
         SystemIsolatedEnergy(kernel_dtype=dtype)
 
 
 def test_long_range_energy_for_a_cluster():
-    from mace_lr.lr.system import SystemIsolatedEnergy
+    from mace_er.lr.system import SystemIsolatedEnergy
 
     model = make_model(
         lr_arguments={

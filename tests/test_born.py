@@ -23,8 +23,8 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.nvalchemi import DistributedEvaluator, evaluate_partitioned, to_numpy
-from mace_lr.nvalchemi.born import field_force
+from mace_er.nvalchemi import DistributedEvaluator, evaluate_partitioned, to_numpy
+from mace_er.nvalchemi.born import field_force
 from tests.engine_fixture import DEVICE, build, engine_term, frame_np
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
@@ -77,7 +77,7 @@ def test_acoustic_sum_rule(model, total, form):
 
 
 def test_matches_both_forms_assembled_from_finite_differences(model):
-    """The one-VJP edge sums equal each formula by hand (deepmd-lr's check).
+    """The one-VJP edge sums equal each formula by hand.
 
     Moment: ``Z_i = q_i I + sum_j (r_j - r_i) (x) d raw_j / d r_i``; pair (the
     default): ``Z_i = q_i I + ½ sum_j (r_j - r_i) (x) (d raw_j / d r_i +
@@ -211,7 +211,7 @@ def test_field_force_and_screening(model):
 @pytest.mark.parametrize("form", ["pair", "moment"])
 def test_local_engine_born_matches_the_autograd_reference(form):
     """The one-VJP edge assembly against the explicit Jacobian, any depth."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
     from tests.engine_fixture import atoms_of
 
     local = build(layers=2, local=True)
@@ -321,7 +321,7 @@ def test_cluster_born_matches_the_explicit_jacobian(model, n, form):
     two; the local moment form misses the sum rule as in a cell (the
     projection's moment is left out, the user, 2026-11-16), the pair form
     keeps it; the default shift restores it."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
     from tests.engine_fixture import arrays_of, as_cluster, atoms_of, frame
 
     atoms = as_cluster(atoms_of(*frame(n_mol=12, box=12.0, seed=3)), centre=True)
@@ -360,7 +360,7 @@ def test_slab_born_matches_the_explicit_jacobian(model, n, form):
     Jacobian reference takes it, on one partition and on two."""
     import copy
 
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
     from tests.engine_fixture import arrays_of, as_slab, atoms_of, frame
 
     atoms = as_slab(atoms_of(*frame(n_mol=16, box=14.0, seed=3)), vacuum=20.0)
@@ -386,7 +386,7 @@ def test_slab_born_matches_the_explicit_jacobian(model, n, form):
 def test_auto_sign_is_read_off_an_accepted_step(model, monkeypatch):
     """A step whose neighbour list overflowed is redone; the charges of the
     truncated graph must not decide the "auto" sign for the rest of the run."""
-    from mace_lr.nvalchemi.nlist import STATUS_EDGE_OVERFLOW
+    from mace_er.nvalchemi.nlist import STATUS_EDGE_OVERFLOW
 
     coord, atype, cell = molecules_in_big_box()
     clean = DistributedEvaluator(
@@ -443,7 +443,7 @@ def test_engine_born_matches_the_explicit_jacobian(model, n, form):
     """An independent reference: autograd Jacobian of the raw charges, any
     depth, in a charged periodic box on one partition and on two, in either
     form."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     coord, atype, cell = molecules_in_big_box()
     engine = born_of(
@@ -464,7 +464,7 @@ def test_engine_born_matches_the_explicit_jacobian(model, n, form):
 
 def test_explicit_jacobian_born_for_two_layers():
     """The reference runs where the engine refuses, and keeps the sum rule."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     two = build(layers=2)
     coord, atype, cell = molecules_in_big_box()  # 30 A box: 2 x r_max = 12 A < 15 A
@@ -478,7 +478,7 @@ def test_explicit_jacobian_born_for_two_layers():
 
 
 def test_reference_born_chunked_subset_and_validation(model):
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)
@@ -496,7 +496,7 @@ def test_reference_born_chunked_subset_and_validation(model):
 
 
 def test_reference_born_does_not_retry_unrelated_errors(model, monkeypatch):
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)
@@ -514,7 +514,7 @@ def test_reference_born_does_not_retry_unrelated_errors(model, monkeypatch):
 
 def test_reference_born_retries_one_row_after_out_of_memory(model, monkeypatch):
     """A CUDA OOM in the batched backward falls back to one row per backward."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)

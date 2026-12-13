@@ -2,7 +2,7 @@
 
 ``remove_pt_head`` slices every key containing ``atomic_energies``, ``scale``
 or ``shift`` as ``param[head:head+1]``, reshapes every ``embedding_readout.linear``
-and ``readouts`` key per head, and copies the rest. So the keys MACELR adds
+and ``readouts`` key per head, and copies the rest. So the keys MACEER adds
 must avoid those substrings unless they have the per-head readout layout.
 """
 

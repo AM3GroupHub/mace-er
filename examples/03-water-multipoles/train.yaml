@@ -2,10 +2,10 @@
 # Kim ... Cheng, arXiv:2605.05746) on the 20 RPBE-D3 water frames of
 # examples/01-bulk: a smoke run that exercises training, the multipole outputs
 # and the Born charges in a few minutes; it does not give a useful model. The
-# production run is water-uiu.yaml. The keys are mace_lr_run_train's flags
+# production run is water-uiu.yaml. The keys are mace_er_run_train's flags
 # without the leading dashes; a flag on the command line overrides the file.
 name: water_uiu_smoke
-model: MACELR
+model: MACEER
 train_file: ../01-bulk/water_20frames.xyz
 valid_fraction: 0.2
 E0s: average

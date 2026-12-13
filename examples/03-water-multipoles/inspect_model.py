@@ -18,8 +18,8 @@ import argparse
 import ase.io
 import numpy as np
 
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.model.born import born_charges_multipole
+from mace_er.ase import LongRangeCalculator
+from mace_er.model.born import born_charges_multipole
 
 KE = 14.399645351950541  # eV Å / e²
 

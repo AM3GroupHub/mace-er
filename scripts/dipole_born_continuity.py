@@ -13,9 +13,9 @@ takes one backward of the raw charges through the explicit-edge forward,
 ``g_e = ∂q~_rcv/∂d_e`` with ``d_e = r_rcv − r_snd`` at the minimum image, and
 builds three charge parts of the Born tensor from it:
 
-* ``moment``: ``∂P/∂r``, ``Z_i = q_i I − Σ_{snd=i} d_e ⊗ g_e`` (mace-lr's ``Z_q_moment``);
+* ``moment``: ``∂P/∂r``, ``Z_i = q_i I − Σ_{snd=i} d_e ⊗ g_e`` (mace-er's ``Z_q_moment``);
 * ``pair``: ``Z_i = q_i I + ½ Σ_{rcv=i} d_e ⊗ g_e − ½ Σ_{snd=i} d_e ⊗ g_e``
-  (qNEP's Eq. 28, mace-lr's ``Z_q_pair`` and default ``Z_q``);
+  (qNEP's Eq. 28, mace-er's ``Z_q_pair`` and default ``Z_q``);
 * ``absolute``, the control: the moment form with the difference of the
   positions as held, ``r_rcv − r_snd``, in place of ``d_e``. It is ``∂P/∂r``
   on absolute positions and must jump when an atom is wrapped.
@@ -56,7 +56,7 @@ FORMS = ("moment", "pair", "absolute")
 
 def charge_parts(model, atoms, charges, device, dtype) -> dict[str, torch.Tensor]:
     """The three charge parts ``(N, 3, 3)`` of ``atoms`` as its positions are held."""
-    from mace_lr.io import data_loader
+    from mace_er.io import data_loader
 
     batch = next(iter(data_loader(model, [atoms], batch_size=1))).to(device)
     pos = batch["positions"].to(dtype)
@@ -92,8 +92,8 @@ def main() -> int:
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
-    from mace_lr.ase import LongRangeCalculator
-    from mace_lr.cueq import is_cueq
+    from mace_er.ase import LongRangeCalculator
+    from mace_er.cueq import is_cueq
 
     calc = LongRangeCalculator(
         model_paths=args.model, device=args.device, default_dtype=args.default_dtype

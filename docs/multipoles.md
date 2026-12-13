@@ -1,6 +1,6 @@
 # Latent dipoles, quadrupoles, induced charges and induced dipoles
 
-mace-lr can add four terms to the latent charges, after Kim, King, Park,
+mace-er can add four terms to the latent charges, after Kim, King, Park,
 Savoj, Hamel, Wang and Cheng, *Polarizable atomic multipoles for learning
 long-range electrostatics*, arXiv:2605.05746 (2026). Each is optional and off
 by default; a model without them is a charge-only model, unchanged.
@@ -48,8 +48,8 @@ own energy under that constraint and needs `κ ≥ 0`, which the model ensures
 by squaring its readout. `induced_charge.neutral: false` gives the paper's
 `Δq = −κΦ` instead.
 
-Where mace-lr departs from the paper's code: the latent charges are
-projected onto the total charge (as in every mace-lr model); `Δq` is neutral
+Where mace-er departs from the paper's code: the latent charges are
+projected onto the total charge (as in every mace-er model); `Δq` is neutral
 by default; the reciprocal sum is converged (PME, or the explicit sum) rather
 than truncated at `|k| ≤ π Å⁻¹`; and the `u`, `κ` and `α` readouts are
 trained. (The paper's code, `ChengUCB/mace` at `0e868db`, leaves them out
@@ -82,7 +82,7 @@ induced_dipole: {alpha_scale: 0.01, anisotropic: true, alpha_irreps: 0e+1o+2e,
 | `positive` (α) | `α → α²`, or `A Aᵀ` for a tensor; off by default, as in the paper's water runs |
 
 Dipoles and an anisotropic `α` read l > 0 features, which mace-torch 0.3.15
-drops from the last interaction layer; mace-lr then rebuilds that layer with
+drops from the last interaction layer; mace-er then rebuilds that layer with
 the full `hidden_irreps`. The model needs `max_L ≥ 1` for dipoles and the `1o`
 part, and `max_L ≥ 2` for the `2e` part. The reciprocal `method` must be
 `pme` or `reference`. A new PME model's default mesh is finer than for
@@ -102,7 +102,7 @@ An anisotropic `-uiu` model with one interaction layer, `r_max` 4.5 Å and
 ```yaml
 # water-uiu.yaml
 name: water-uiu
-model: MACELR
+model: MACEER
 train_file: train.xyz
 valid_fraction: 0.05
 test_file: test.xyz
@@ -125,7 +125,7 @@ lr_arguments:
 ```
 
 ```bash
-mace_lr_run_train --config water-uiu.yaml --device cuda --seed 1
+mace_er_run_train --config water-uiu.yaml --device cuda --seed 1
 ```
 
 The 24³ mesh suits a 12.4 Å cell (0.52 Å). Add `induced_charge: {}` for
@@ -141,7 +141,7 @@ our results.
 
 ## Outputs
 
-The model's forward pass, `LongRangeCalculator` and `mace_lr_eval_configs`
+The model's forward pass, `LongRangeCalculator` and `mace_er_eval_configs`
 (as `MACE_<key>`) return, besides energy, forces, stress and `charges`:
 
 | key | shape | unit | |
@@ -164,7 +164,7 @@ to physical ones through the susceptibility of the frame's `α`:
 α_sys = ε_e k_e Σ_i α_i  (Å³)         Z_phys = √ε_e Z        P_phys = √ε_e P
 ```
 
-Given `eps_inf=` (the calculator) or `--eps_inf` (`mace_lr_eval_configs`):
+Given `eps_inf=` (the calculator) or `--eps_inf` (`mace_er_eval_configs`):
 
 - a model with a polarizability adds `chi`, `eps_e` and the physical system
   `polarizability` (3 × 3, Å³) per frame; its per-atom outputs stay latent,
@@ -180,7 +180,7 @@ squares to DFT Born charges (next section).
 ## Born charges
 
 ```python
-from mace_lr.model.born import born_charges_multipole
+from mace_er.model.born import born_charges_multipole
 
 z = born_charges_multipole(model, atoms)  # dict of (N, 3, 3), raw (ε∞ = 1)
 z["Z"]  # Z_q + Z_dq + Z_u
@@ -242,7 +242,7 @@ first N frames, each frame scaled by `√(1/(1 + χ))` when the model has `α`,
 and reports the error on the rest (with `--ref-alpha` and the model's `α`
 predictions, also the `α` each `ε∞` gives). On
 water (100 DFT frames of 64 molecules, fitted on 50, scored on 50), seven
-mace-lr models reach test RMSEs of 0.018–0.021 e in the `∂P/∂r` form, at
+mace-er models reach test RMSEs of 0.018–0.021 e in the `∂P/∂r` form, at
 `ε∞` = 1.46–1.69 against experiment's 1.78. `dipole_water_eval.py` still
 writes `Z_q` in that form (`form="moment"`), so these numbers stay
 reproducible.
@@ -265,7 +265,7 @@ the charge part in the pair form (B), the form simulations use, since
 
 ## The MD engine
 
-The GPU MD engine (`mace_lr.nvalchemi`, [md.md](md.md)) runs these models on
+The GPU MD engine (`mace_er.nvalchemi`, [md.md](md.md)) runs these models on
 one GPU or several. Several GPUs need one interaction layer. Each partition
 returns its atoms' raw charges and local readouts (`u`, `Q`, `κ`, `α`). The
 first GPU then evaluates the long-range term with the induced terms for the
@@ -289,7 +289,7 @@ requires it and `False` keeps e3nn. Under the default, a model the converter
 refuses runs in e3nn with a warning. Training stays opt-in (`--enable_cueq
 True`). Without the packages (`cuequivariance`, `cuequivariance-torch` and
 `cuequivariance-ops-torch-cu12` or `-cu13`, 0.12) the default quietly stays
-e3nn; `mace_lr.cueq.wanted(None, "cuda")` says which applies.
+e3nn; `mace_er.cueq.wanted(None, "cuda")` says which applies.
 
 The results are e3nn's to within float precision, not bit for bit:
 `scripts/dipole_cueq_parity.py` finds, on four trained water models, forces
@@ -312,7 +312,7 @@ cuEquivariance they gain nothing.
   positive unless `positive: true`. In the water tests, MD from training
   frames was stable (100 ps runs). From a structure with one O–O pair at
   1.56 Å, against 2.37 Å in the training data, a relaxation pulled that pair
-  below 0.9 Å in every model tried, and three of the mace-lr models then
+  below 0.9 Å in every model tried, and three of the mace-er models then
   ran away. Do not trust these models at contacts the training data do not
   cover, and check short contacts before MD ([training.md](training.md)).
 - **Slabs.** `χ` uses the cell volume, vacuum included, so `eps_e` and the
@@ -321,9 +321,7 @@ cuEquivariance they gain nothing.
   slab ([systems.md](systems.md)).
 - **`Z_dq`** has a finite-size error that falls with the cell size; use a
   supercell for small cells.
-- **Tested on CPU only:** the latest changes to the calculator's stress
-  rule, the merge with the charge-only `eps_inf`, and this branch as merged
-  with `main`. Its multipole code, the cuEquivariance conversion and default,
-  the product chunks, the Born charges (both paths), the PME route, training
-  and the water runs have run on a GPU (H200) on the development branch.
+- **Where it was tested.** The test suite ran on the CPU without
+  cuEquivariance, as in the CI, and on NVIDIA B200 GPUs with it. The water
+  training, MD and spectra ran on an NVIDIA H200.
 - **Not implemented:** the paper's external field on the induced dipoles.

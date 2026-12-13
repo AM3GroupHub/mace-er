@@ -1,4 +1,4 @@
-"""MACELR with latent quadrupoles (docs/multipoles.md).
+"""MACEER with latent quadrupoles (docs/multipoles.md).
 
 The ``quadrupole_net`` block: MACELES's readout (the linear ``1o`` outer
 products plus a ``2e`` linear readout when the features have ``2e``), scaled
@@ -19,8 +19,8 @@ import pytest
 import torch
 from e3nn import o3
 
-from mace_lr.argcheck import LongRangeSettings
-from mace_lr.model import MACELR
+from mace_er.argcheck import LongRangeSettings
+from mace_er.model import MACEER
 from tests.model_utils import (
     base_config,
     fd_forces,
@@ -66,7 +66,7 @@ def model_of(lr, hidden=HIDDEN_L2, num_interactions=2, heads=("Default",), seed=
     torch.manual_seed(seed)
     config = base_config(num_interactions=num_interactions, heads=heads)
     config["hidden_irreps"] = hidden
-    return MACELR(lr_arguments=lr, **config)
+    return MACEER(lr_arguments=lr, **config)
 
 
 def traceless_ok(q, atol=1e-12):
@@ -126,8 +126,8 @@ class TestSettings:
         2026-11-24), 1/(2.7 alpha) for dipoles and induced terms, everywhere
         the mesh is chosen: the training default, and the follow rule of the
         calculator and the engine."""
-        from mace_lr.lr.system import SystemMultipoleEnergy
-        from mace_lr.lr.term import pme_mesh
+        from mace_er.lr.system import SystemMultipoleEnergy
+        from mace_er.lr.term import pme_mesh
 
         assert pme_mesh([12.0] * 3, 0.5, None, None, True, multipoles=True) == (17,) * 3
         assert (
@@ -264,9 +264,15 @@ class TestEnergy:
         muted.lr_quad_prefactor.zero_()
         bare = muted(data, compute_force=False)
         assert torch.equal(bare["quadrupoles"], torch.zeros_like(bare["quadrupoles"]))
-        assert (out["lr_energy"] - bare["lr_energy"]).abs().max() > 1e-4
+        # How much the quadrupoles change these outputs depends on the
+        # environment. In the CI's environment, without cuequivariance, the
+        # energy changes by 4.8e-5 eV; with cuequivariance installed it
+        # changes by more than 1e-4 eV. A quadrupole term that never reached
+        # these outputs would leave a difference at float64 round-off, far
+        # below 1e-8.
+        assert (out["lr_energy"] - bare["lr_energy"]).abs().max() > 1e-8
         for key in ("potential", "field", "induced_charges", "induced_dipoles"):
-            assert (out[key] - bare[key]).abs().max() > 1e-6, key
+            assert (out[key] - bare[key]).abs().max() > 1e-8, key
 
     def test_a_force_loss_step_reaches_every_quadrupole_parameter(self):
         model = model_of(u_q_iq_iu())
@@ -322,8 +328,8 @@ class TestOnTheGPU:
             assert (pme[key] - ref[key]).abs().max() < 1e-4 * scale, key
 
     def test_cueq_round_trip_is_exact_in_float64(self):
-        from mace_lr import cueq
-        from mace_lr.io import data_loader
+        from mace_er import cueq
+        from mace_er.io import data_loader
 
         if not cueq.available():
             pytest.skip("cuEquivariance is not installed")

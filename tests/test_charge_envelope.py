@@ -7,10 +7,10 @@ import pytest
 import torch
 from mace.tools import scripts_utils
 
-from mace_lr.argcheck import ChargeNetSettings
-from mace_lr.fitting.charge import charge_envelope
-from mace_lr.io import load_model
-from mace_lr.model import MACELR
+from mace_er.argcheck import ChargeNetSettings
+from mace_er.fitting.charge import charge_envelope
+from mace_er.io import load_model
+from mace_er.model import MACEER
 from tests.model_utils import fd_forces, lr_args, make_model, to_batch, water_box
 
 
@@ -197,11 +197,11 @@ def test_state_dict_and_config_round_trip(device, tmp_path):
     )
     config = scripts_utils.extract_config_mace_model(model)
     assert config["lr_arguments"]["charge_net"]["envelope"] == [0.5, 0.8]
-    twin = MACELR(**config).to(device)
+    twin = MACEER(**config).to(device)
     twin.load_state_dict(sd)
     data = to_batch([compress(water_box(4, 6.0, 0), 0.6)[0]], device=device)
     assert torch.allclose(twin(data)["charges"], model(data)["charges"], atol=1e-12)
-    other = MACELR(
+    other = MACEER(
         **{
             **config,
             "lr_arguments": {
@@ -250,7 +250,7 @@ def test_state_dict_and_config_round_trip(device, tmp_path):
     not torch.cuda.is_available(), reason="the evaluator runs on the GPU"
 )
 def test_engine_matches_the_batched_model_with_an_envelope():
-    from mace_lr.nvalchemi import DistributedEvaluator
+    from mace_er.nvalchemi import DistributedEvaluator
     from tests.engine_fixture import DEVICE, LONG_RANGE, build, engine_batch, frame_np
 
     args = {

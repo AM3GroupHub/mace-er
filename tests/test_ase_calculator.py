@@ -8,8 +8,8 @@ import torch
 from ase.calculators.calculator import PropertyNotImplementedError
 from ase.stress import full_3x3_to_voigt_6_stress
 
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.lr import IsolatedLongRangeEnergy
+from mace_er.ase import LongRangeCalculator
+from mace_er.lr import IsolatedLongRangeEnergy
 from tests.model_utils import (
     PME_LR,
     make_model,

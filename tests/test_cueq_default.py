@@ -1,7 +1,7 @@
 """The default of ``enable_cueq`` (``None``): cuEquivariance on a CUDA device
 when it is installed, e3nn otherwise; a failed conversion under the default
 falls back to e3nn with a warning, an explicit ``True`` raises
-(``mace_lr.cueq.wanted``, ``as_requested``). Runs without cuEquivariance:
+(``mace_er.cueq.wanted``, ``as_requested``). Runs without cuEquivariance:
 the converter is replaced by stubs.
 """
 
@@ -12,7 +12,7 @@ import logging
 import pytest
 import torch
 
-from mace_lr import cueq
+from mace_er import cueq
 
 
 @pytest.mark.parametrize("installed", [True, False])

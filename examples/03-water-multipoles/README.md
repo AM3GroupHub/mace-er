@@ -24,7 +24,7 @@ settings; its results on our side are under [Outcomes](#outcomes).
 ## 1. Smoke run
 
 ```bash
-./train.sh                                    # mace_lr_run_train --config train.yaml --device cuda
+./train.sh                                    # mace_er_run_train --config train.yaml --device cuda
 python inspect_model.py water_uiu_smoke.model ../01-bulk/water_20frames.xyz --eps-inf 1.78
 ```
 
@@ -57,7 +57,7 @@ and `dipole_water_md.py` stops. Run MD with the production model.
 
 ```bash
 ./get_data.sh                                 # train/test frames, DFT Born charges and α
-mace_lr_run_train --config water-uiu.yaml --device cuda
+mace_er_run_train --config water-uiu.yaml --device cuda
 ```
 
 604 training frames of 64 molecules (RPBE-D3, a 12.429 Å cube), 50 test
@@ -102,7 +102,7 @@ energy keeps the dipoles and polarizabilities bounded at such contacts
 
 The current needs a one-layer model without induced charges. The script goes
 through `LongRangeCalculator`, which uses cuEquivariance on a GPU when it is
-installed. The GPU MD engine (`mace_lr.nvalchemi`) runs these models too
+installed. The GPU MD engine (`mace_er.nvalchemi`) runs these models too
 ([docs/md.md](../../docs/md.md)).
 
 ## Outcomes
@@ -114,7 +114,7 @@ Our runs with this setup, one H200 each. The test errors are on the paper's
 (its Table I, mean ± standard deviation of three seeds). Ours are one run each
 (seed 1), except the anisotropic `-uiu`, the mean of seeds 1 and 2:
 
-| level | paper | mace-lr |
+| level | paper | mace-er |
 |---|---:|---:|
 | short-range MACE | 27.57 ± 0.21 | 27.75 |
 | `-q` (charges; the paper's `-les`) | 17.50 ± 0.17 | 17.36 |
@@ -124,10 +124,10 @@ Our runs with this setup, one H200 each. The test errors are on the paper's
 | `-uiqiu` | 10.77 ± 0.06 | 9.90 |
 | `-uiu`, anisotropic α | 10.6 | 9.34 |
 
-![Test force and energy errors by level: the paper's MACE models, the paper's code as we ran it, and mace-lr](figures/test_errors.png)
+![Test force and energy errors by level: the paper's MACE models, the paper's code as we ran it, and mace-er](figures/test_errors.png)
 
 *Force (top) and energy (bottom) test errors; over each bar its value and the
-change its last term brings. Without dipoles mace-lr matches the paper; with
+change its last term brings. Without dipoles mace-er matches the paper; with
 them its errors are 0.8–1.3 meV/Å lower, a gap that opens with the dipole
 term and is not explained by these runs.*
 
@@ -141,15 +141,15 @@ of `h2o_bec.xyz` (50 frames) and scored on the other 50, the anisotropic `-uiu`
 **Spectra** (the anisotropic `-uiu` with frozen readouts), every curve scaled
 to the experiment's highest peak. Experiment: IR from Bertie et al., Raman
 from Pattenaude et al., J. Raman Spectrosc. 49, 1860 (2018). The paper's
-curves are those of its Figs. 7 and 2e–f. mace-lr's curves are smoothed with
+curves are those of its Figs. 7 and 2e–f. mace-er's curves are smoothed with
 a 40 cm⁻¹ Gaussian, the paper's notebooks' default; the experiment is drawn
 as measured, which lowers and widens the simulated peaks relative to it.
 
-![IR spectrum of liquid water at 300 K: experiment, mace-lr and the paper's model](figures/ir_300K.png)
+![IR spectrum of liquid water at 300 K: experiment, mace-er and the paper's model](figures/ir_300K.png)
 
 ![Isotropic and anisotropic reduced Raman spectra of liquid water at 300 K](figures/raman_300K.png)
 
-| peak (cm⁻¹) | experiment | mace-lr (± s.d. over four 50 ps blocks) | paper, 64 molecules |
+| peak (cm⁻¹) | experiment | mace-er (± s.d. over four 50 ps blocks) | paper, 64 molecules |
 |---|---:|---:|---:|
 | IR libration | 588 | 585 ± 36 | 635 |
 | IR bend | 1,650 | 1,630 ± 2 | 1,641 |
@@ -162,7 +162,7 @@ as measured, which lowers and widens the simulated peaks relative to it.
 | anisotropic Raman stretch | 3,467 | 3,481 ± 7 | 3,502 |
 
 The peak positions match experiment within 20 cm⁻¹ except the anisotropic
-Raman H-bond stretch and libration, where mace-lr and the paper's model agree
+Raman H-bond stretch and libration, where mace-er and the paper's model agree
 with each other and both miss. Below 1,000 cm⁻¹ the anisotropic Raman of both
 models is about three times too strong relative to the bend. The IR stretch
 band is 14 % and the anisotropic Raman stretch band 22 % wider than measured

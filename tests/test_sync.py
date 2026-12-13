@@ -1,6 +1,6 @@
 """One evaluation, few downloads.
 
-Ported from deepmd-lr (dev-md @ 3967793, tests/test_sync.py). The step leaves
+The step leaves
 the host free: device results stay on the device, and the copies back are the
 small word at the end of ``DistributedEvaluator.__call__`` (energy, status
 flags, virial) plus what the edge layout costs. The counts are the contract:
@@ -19,7 +19,7 @@ barostat step.
 import pytest
 import torch
 
-from mace_lr.nvalchemi import DistributedEvaluator
+from mace_er.nvalchemi import DistributedEvaluator
 from tests.engine_fixture import (
     DEVICE,
     assert_downloads,
@@ -62,7 +62,7 @@ def test_recompute_costs_no_extra_download(padding):
 def test_a_barostat_step(padding):
     from ase import Atoms, units
 
-    from mace_lr.nvalchemi import MTKNPT
+    from mace_er.nvalchemi import MTKNPT
 
     c, a, h = frame_np(n_mol=16, box=14.0)
     atoms = Atoms(

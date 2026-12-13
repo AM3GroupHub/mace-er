@@ -1,6 +1,6 @@
-# Molecular dynamics on the GPU (`mace_lr.nvalchemi`)
+# Molecular dynamics on the GPU (`mace_er.nvalchemi`)
 
-A GPU MD engine for MACE and MACELR models, ported from deepmd-lr: a GPU
+A GPU MD engine for MACE and MACEER models: a GPU
 neighbour list, ASE-style integrators, FIRE, FIRE2 and L-BFGS relaxation,
 Born charges and fields, and spatial partitioning across GPUs, for bulk
 cells, slabs and clusters. Positions, velocities and forces stay on the
@@ -9,7 +9,7 @@ device; a step reads back a few bytes.
 ```python
 from ase import units
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
-from mace_lr.nvalchemi import FIRE2, Langevin, build_evaluator, read_structure
+from mace_er.nvalchemi import FIRE2, Langevin, build_evaluator, read_structure
 
 atoms = read_structure("water.xyz")  # bulk cell, slab or cluster; a slab gets vacuum
 ev = build_evaluator("water.model", atoms)  # one GPU; devices=[...] for several
@@ -89,8 +89,7 @@ All take `(evaluator, atoms, timestep, ...)` and the common options
 travels with the checkpoints). They provide `run(steps)`, `irun(steps)`,
 `attach(callback, interval)` for observers, and `stop()` (end the run at the
 end of the current step, writing the checkpoint: an observer that watches
-the wall clock is how a cluster job segments a long run, see deepmd-lr's
-`ir_1ns.py`).
+the wall clock is how a cluster job segments a long run).
 
 - `atoms` is kept in sync with the device at log, trajectory and observer
   intervals and at the end of a run. Positions are **unwrapped** (never
@@ -186,7 +185,7 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 
 - `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`, from
   one extra backward pass. `born_form` sets the form. The default since
-  2026-11-24 is `"pair"`, deepmd-lr's and `main`'s symmetric pair form (B),
+  2026-11-24 is `"pair"`, the symmetric pair form (B),
   `Z_i = q_i I + ½ Σ_{dst(e)=i} r_e ⊗ g_e − ½ Σ_{src(e)=i} r_e ⊗ g_e`.
   It keeps the acoustic sum rule `Σ_i Z_i = Q I` exactly.
   `born_form="moment"` gives the local `∂P/∂r` per edge (form (A)),
@@ -206,10 +205,10 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
   conserved under a field: use a thermostat.
 - `eps_inf` scales the reported charges and Born tensors by `√ε∞` (and hence
   the field force); energies are unchanged. The ASE calculator and
-  `mace_lr_eval_configs` take the same `eps_inf` for their charges
+  `mace_er_eval_configs` take the same `eps_inf` for their charges
   ([evaluation.md](evaluation.md#the-ase-calculator)).
 - **Sign branch.** The energy is bilinear in the charges, so a trained head
-  sits on one of two exactly degenerate sign branches; `mace_lr_diagnose`
+  sits on one of two exactly degenerate sign branches; `mace_er_diagnose`
   reports which. On the flipped branch the Born tensors, and with them the
   field force, point the wrong way. The evaluator's `charge_sign="auto"`
   (default) chooses, at the first evaluation and on the device, the sign on
@@ -226,7 +225,7 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 
 ## Models with dipoles, quadrupoles and induced terms
 
-A MACELR model with latent dipoles, quadrupoles, induced charges or induced
+A MACEER model with latent dipoles, quadrupoles, induced charges or induced
 dipoles ([multipoles.md](multipoles.md)) runs in the engine like any other,
 on one GPU or several (one interaction layer for several). `ev.results` then
 also holds `dipoles`, `kappa`, `atomic_polarizability`, `potential`,
@@ -276,7 +275,7 @@ refused.
 ## Cost and memory
 
 e3nn MACE is heavier per atom than compressed descriptor models. Measured on
-an NVIDIA GB10 with a one-layer, 64-channel MACELR (energy, forces, charges;
+an NVIDIA GB10 with a one-layer, 64-channel MACEER (energy, forces, charges;
 another job sharing the GPU, so upper bounds):
 
 | atoms | float64 | float32 | peak memory (f64) |
@@ -300,7 +299,7 @@ it runs on a CUDA device and the optional packages are installed
 ([installation.md](installation.md)); `enable_cueq=False` keeps e3nn and
 `True` refuses to run without the kernels. Results equal the
 e3nn model to round-off, with the same per-step host reads. Measured in the
-engine on a GB10 (one-layer, 64-channel MACELR, one device; GPU shared with
+engine on a GB10 (one-layer, 64-channel MACEER, one device; GPU shared with
 another job):
 
 | atoms | e3nn f64 | cuEq f64 | e3nn f32 | cuEq f32 | memory f64, e3nn → cuEq |
@@ -314,8 +313,24 @@ default costs 4 ms per step; `enable_cueq=False` avoids it); from about a
 thousand atoms the kernels halve the step. Two-layer models gain more (up to
 5.6× for a model evaluation).
 
+**The convolution is fused on every GPU.** MACE's converter fuses the
+cuEquivariance convolution only for the device string `"cuda"`. mace-er also
+builds the fused convolution for a numbered device such as `"cuda:1"` and for
+a model already on a GPU. mace-er 0.1.0 built the unfused convolution in both
+cases. The unfused model gives the same results to round-off, but it is
+slower and holds per-edge messages. The table gives NVT on one B200 with a
+29,160-atom cell in float32, the model loaded on `"cuda:1"`.
+
+| model | ms/step, unfused | ms/step, fused | peak memory, unfused → fused |
+|---|---|---|---|
+| charges | 65.5 | 41.3 | 25.4 → 10.3 GiB |
+| charges and latent dipoles | 145.6 | 102.9 | 25.4 → 10.3 GiB |
+
+`mace_er.cueq.fused_convolutions(model)` counts the fused convolutions of a
+model.
+
 ## Not provided
 
 LAMMPS (see [installation.md](installation.md)); wires (`pbc` with exactly one
-periodic axis); a short-range-only export of a MACELR model (its short-range
+periodic axis); a short-range-only export of a MACEER model (its short-range
 part learned only the screened remainder of the Coulomb interaction).

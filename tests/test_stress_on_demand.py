@@ -32,7 +32,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 from ase.md.verlet import VelocityVerlet
 from ase.optimize import BFGS
 
-from mace_lr.ase import LongRangeCalculator
+from mace_er.ase import LongRangeCalculator
 from tests.model_utils import (
     PME_LR,
     make_model,

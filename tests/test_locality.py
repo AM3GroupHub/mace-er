@@ -18,7 +18,7 @@ import torch
 from e3nn import o3
 from mace import modules
 
-from mace_lr.model import MACELR, LocalResidualInteractionBlock, receptive_hops
+from mace_er.model import MACEER, LocalResidualInteractionBlock, receptive_hops
 from tests.model_utils import (
     R_MAX,
     REFERENCE_LR,
@@ -121,7 +121,7 @@ def test_receptive_hops():
     assert receptive_hops(make_model(num_interactions=3, local=True)) == 1
     assert receptive_hops(make_short_range_model(num_interactions=2, local=True)) == 1
     with pytest.raises(ValueError, match="interaction_cls_first"):
-        MACELR(
+        MACEER(
             lr_arguments=REFERENCE_LR,
             **{**base_config(), "interaction_cls_first": LocalResidualInteractionBlock},
         )
@@ -140,8 +140,12 @@ def test_block_irreps_requirements():
     cfg["hidden_irreps"] = cfg["hidden_irreps"] + o3.Irreps("8x2e")  # mixed mul
     with pytest.raises(ValueError, match="one multiplicity"):
         modules.ScaleShiftMACE(**cfg)
+    # max_ell below the hidden l_max. Not max_ell = 0: with scalar edge
+    # attributes only, MACE's own product basis fails first (an IndexError in
+    # SymmetricContraction) unless cuequivariance provides the CG coefficients.
     cfg = base_config(local=True)
-    cfg["max_ell"] = 0  # below the hidden l_max
+    cfg["hidden_irreps"] = o3.Irreps("16x0e+16x1o+16x2e")
+    cfg["max_ell"] = 1
     with pytest.raises(ValueError, match="max_ell"):
         modules.ScaleShiftMACE(**cfg)
 

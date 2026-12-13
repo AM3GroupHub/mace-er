@@ -17,8 +17,8 @@ import math
 import pytest
 import torch
 
-from mace_lr.lr.reference import k_cutoff_from_accuracy
-from mace_lr.lr.reference.multipole_torch import (
+from mace_er.lr.reference import k_cutoff_from_accuracy
+from mace_er.lr.reference.multipole_torch import (
     batched_multipole_reciprocal,
     isolated_multipole,
     multipole_reciprocal,

@@ -3,7 +3,7 @@
 ## The ASE calculator
 
 ```python
-from mace_lr.ase import LongRangeCalculator
+from mace_er.ase import LongRangeCalculator
 
 atoms.info["charge"] = 0.0  # or "total_charge"; default 0
 atoms.calc = LongRangeCalculator(model_paths="water.model", device="cuda")
@@ -47,8 +47,8 @@ call. With a CUDA `device`, `neighbor_list="auto"` builds the same batch on
 the GPU instead: the MD engine's neighbour list, kept between calls, with
 MACE's edges, shifts and padded cell. The results agree with MACE's path to
 1e-10 in float64 (1e-5 relative in float32); only the order of the edges
-within each sender differs (`tests/test_gpu_graph.py`). `mace_lr_eval_configs`,
-`mace_lr_diagnose` (`--neighbor_list`), `mace_lr.io.data_loader` (`device=`,
+within each sender differs (`tests/test_gpu_graph.py`). `mace_er_eval_configs`,
+`mace_er_diagnose` (`--neighbor_list`), `mace_er.io.data_loader` (`device=`,
 `neighbor_list=`, default `"cpu"`) and the Born-charge functions take the
 same option.
 
@@ -69,7 +69,7 @@ either path.
 
 `calc.get_hessian(atoms)` returns the analytic Hessian in MACE's layout,
 `(3N, N, 3)` with row `i = d(-F_flat[i]) / d positions`, in eV/Å²;
-`mace_lr.model.hessian.hessian_matrix` turns it into the `(3N, 3N)` matrix.
+`mace_er.model.hessian.hessian_matrix` turns it into the `(3N, 3N)` matrix.
 The short-range and long-range parts are computed separately and also
 stored, as `results["hessian_short_range"]` and `["hessian_long_range"]`
 (their sum is `results["hessian"]`): the network's part goes through MACE's
@@ -85,10 +85,10 @@ in a loss) are not possible through the kernels.
 For long simulations use the GPU MD engine ([md.md](md.md)); the calculator
 is the reference it is tested against.
 
-## `mace_lr_eval_configs`: predictions for a data set
+## `mace_er_eval_configs`: predictions for a data set
 
 ```bash
-mace_lr_eval_configs --model water.model --configs test.xyz --output eval.xyz \
+mace_er_eval_configs --model water.model --configs test.xyz --output eval.xyz \
   --device cuda --return_node_energies
 ```
 
@@ -105,19 +105,19 @@ dipoles or a polarizability), `--total_charge_key`, and
 default, builds them on the GPU when `--device` is CUDA). A model with
 latent dipoles or induced terms also writes their per-atom arrays
 ([multipoles.md](multipoles.md#outputs)). (MACE's own
-`mace_eval_configs` also loads a MACELR file but evaluates every frame at
+`mace_eval_configs` also loads a MACEER file but evaluates every frame at
 total charge 0.)
 
-Both this command and `mace_lr_diagnose` cast the loaded model and input
+Both this command and `mace_er_diagnose` cast the loaded model and input
 data to `--default_dtype` (`float64` by default), and both take
 `--neighbor_list`. An Ewald `accuracy`
 override recalculates the reciprocal cutoff; an explicitly supplied
 `k_cutoff` takes precedence.
 
-## `mace_lr_diagnose`: is the long-range part healthy?
+## `mace_er_diagnose`: is the long-range part healthy?
 
 ```bash
-mace_lr_diagnose --model water.model --configs valid.xyz --device cuda --check-mesh --json report.json
+mace_er_diagnose --model water.model --configs valid.xyz --device cuda --check-mesh --json report.json
 ```
 
 Reports:
@@ -138,13 +138,13 @@ Reports:
 
 The comparison of the engine's Born tensors with a DFT `BEC` column is not
 part of the repository: it is a local, git-ignored experiment script,
-`experiments/test_eval/eval_bec.py` (deepmd-lr's `test_eval` protocol:
+`experiments/test_eval/eval_bec.py` (the `test_eval` protocol:
 `--fit_configs` fits `√ε∞` on the validation set by least squares, the test
 set is evaluated at that value, `--eps_inf` values are reported too, and
 `--arrays` writes the tensors for parity plots). It uses the engine's
 `compute_born` on the conventional sign branch, which needs a receptive field
 of one `r_max` (one layer, or local blocks for layers 2+); for any depth,
-`mace_lr.model.born.born_charges_reference(model, atoms)` takes the explicit
+`mace_er.model.born.born_charges_reference(model, atoms)` takes the explicit
 autograd Jacobian of the batched model instead, an independent check (slow,
 and the cell must be larger than twice `receptive_hops × r_max`). Both give
 qNEP's symmetrized pair form (B) by default since 2026-11-24, the form
@@ -163,8 +163,8 @@ form by default, and `scripts/dipole_born_eps.py` fits `ε∞`
 ## Python access
 
 ```python
-import torch, mace_lr
-from mace_lr.model import MACELR
+import torch, mace_er
+from mace_er.model import MACEER
 
 # .to(): see troubleshooting.md
 model = torch.load("water.model", weights_only=False).to("cuda")

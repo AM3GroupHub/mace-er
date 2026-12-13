@@ -1,7 +1,6 @@
 r"""The Ewald reciprocal energy written out from the formula, in NumPy.
 
-Port of deepmd-lr's ``reciprocal_reference`` (``tests/test_lr_term.py``),
-extended with the neutralising-background term for charged cells:
+Includes the neutralising-background term for charged cells:
 
 .. math::
     E = \frac{2\pi}{V}\sum_{k \neq 0} \frac{e^{-k^2/4\alpha^2}}{k^2}|S(k)|^2
@@ -23,7 +22,7 @@ import math
 import numpy as np
 
 #: Independent Coulomb constant literal (eV*A/e^2), deliberately NOT imported
-#: from mace_lr.units so that a wrong constant there is caught.
+#: from mace_er.units so that a wrong constant there is caught.
 K_E_EV_A = 14.399645351950541
 
 

@@ -1,4 +1,4 @@
-"""Mesh-follows-cell (deepmd-lr's ``max(trained, ceil(2 alpha L))``).
+"""Mesh-follows-cell (``max(trained, ceil(2 alpha L))``).
 
 A model trained on a 12.4 Å cell with a fixed 10³ mesh meshes a 2x2x2
 supercell at 2.5 Å unless the mesh grows with it. The term's
@@ -14,8 +14,8 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.lr.term import LongRangeEnergy, follow_cell_mesh
+from mace_er.ase import LongRangeCalculator
+from mace_er.lr.term import LongRangeEnergy, follow_cell_mesh
 from tests.model_utils import make_model, to_batch, water_box
 
 LR = {
@@ -126,7 +126,7 @@ def test_the_calculator_and_the_engine_pick_the_same_mesh():
     """One rule: with the mesh following the cell every axis, fixed or
     spacing-derived, is at least ceil(2 alpha L), in the calculator's term as
     in the engine's (system_mesh), including at exact multiples."""
-    from mace_lr.lr.system import system_mesh
+    from mace_er.lr.system import system_mesh
 
     cubes = (12.0, 10.0 + 2e-15, 49.716)
     for settings in (
@@ -151,8 +151,8 @@ def test_the_calculator_and_the_engine_pick_the_same_mesh():
 def test_the_multipole_rule(tmp_path):
     """A model with dipoles or induced terms meshes at h <= 1/(2.7 alpha),
     the 24^3 the water models trained on, where the charge rule leaves 2 meV/A."""
-    from mace_lr.argcheck import LongRangeSettings
-    from mace_lr.lr.term import default_mesh_spacing
+    from mace_er.argcheck import LongRangeSettings
+    from mace_er.lr.term import default_mesh_spacing
     from tests.test_multipole_model import multipole_lr, multipole_model
 
     assert follow_cell_mesh(0.71, 12.43, multipoles=True) == 24

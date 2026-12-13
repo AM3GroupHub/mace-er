@@ -1,14 +1,14 @@
 # Training
 
 Training is MACE's own `mace_run_train` behind a thin wrapper,
-`mace_lr_run_train`. Every MACE flag works unchanged; two are added:
+`mace_er_run_train`. Every MACE flag works unchanged; two are added:
 
-- `--model MACELR` — the long-range model (MACE's own models still work);
+- `--model MACEER` — the long-range model (MACE's own models still work);
 - `--lr_arguments` — the `long_range` block: a YAML or JSON file, inline
   JSON, or a block nested in the `--config` file (next section).
 
 ```bash
-mace_lr_run_train --name water --model MACELR --lr_arguments long_range.yaml \
+mace_er_run_train --name water --model MACEER --lr_arguments long_range.yaml \
   --train_file train.xyz --valid_file valid.xyz --test_file test.xyz \
   --E0s average --r_max 6.0 --num_interactions 1 --num_channels 64 --max_L 1 \
   --correlation 3 --max_ell 3 --pair_repulsion --distance_transform Agnesi \
@@ -30,7 +30,7 @@ file:
 ```yaml
 # water.yaml
 name: water
-model: MACELR
+model: MACEER
 train_file: train.xyz
 valid_file: valid.xyz
 test_file: test.xyz
@@ -60,7 +60,7 @@ lr_arguments:
 ```
 
 ```bash
-mace_lr_run_train --config water.yaml --device cuda
+mace_er_run_train --config water.yaml --device cuda
 ```
 
 The other way round, a run without any file passes the block as inline JSON:
@@ -75,11 +75,11 @@ Data are MACE's extxyz files (`REF_energy`, `REF_forces`, optionally
 
 The run writes MACE's usual outputs: `checkpoints/` (restartable with
 `--restart_latest`), `<name>.model` (the pickled model), `results/` and
-`logs/`. No `*_compiled.model` is written: MACELR cannot be TorchScripted.
+`logs/`. No `*_compiled.model` is written: MACEER cannot be TorchScripted.
 
 ## The `long_range` block
 
-deepmd-lr's block, so a file can be shared between the two packages:
+The block looks like this:
 
 ```yaml
 charge_net:
@@ -142,7 +142,7 @@ at 0.90), so the window must have switched the charge off well before that:
 pair, otherwise adding or removing a neighbour would make the charges
 discontinuous; invalid windows are rejected. The envelope is part of the
 model (trained through, stored with it, a changed window is refused on
-restart); `mace_lr_diagnose` reports the smallest factor on the data, which
+restart); `mace_er_diagnose` reports the smallest factor on the data, which
 should be 1. `envelope: null` switches it off. Models saved before the
 envelope existed have none.
 
@@ -163,7 +163,7 @@ changed after training, in the calculator or the MD engine.
 ## Choosing α and the mesh
 
 α follows from the cutoff, the PME mesh from α, and
-`mace_lr_diagnose --check-mesh` validates the mesh; the rules and the
+`mace_er_diagnose --check-mesh` validates the mesh; the rules and the
 numbers are in [conventions.md](conventions.md#choosing-α-and-the-mesh).
 
 ## A receptive field of one `r_max` (strictly local models)
@@ -186,9 +186,9 @@ multi-GPU MD engine can partition and what Born charges need. Two ways:
   the envelope and the long-range term are unchanged. Use `--max_L 1` or
   higher (with scalar-only hidden irreps the local layers see no angles).
   `--interaction_first` must stay a MACE block. Such a model runs only through
-  `MACELR` (not a plain `ScaleShiftMACE` built with the block), and foundation
+  `MACEER` (not a plain `ScaleShiftMACE` built with the block), and foundation
   fine-tuning from or into a model with local blocks is refused for now.
-  `mace_lr.model.receptive_hops(model)` reports the field in units of `r_max`.
+  `mace_er.model.receptive_hops(model)` reports the field in units of `r_max`.
 
 ## Several levels of theory (multi-head)
 
@@ -198,13 +198,12 @@ shared.
 - `heads_enabled: {name: false}` switches the long-range term off for a head
   (MACE's replay head `pt_head` is off by default).
 - `charge_head_map: {mace: dft}` makes head `mace` compute its charges with
-  head `dft`'s charge model: two label sources, one charge model (deepmd-lr's
-  `charge_same_as`). Reducing the model to one head (`mace_select_head`)
-  keeps the owner's charges.
+  head `dft`'s charge model: two label sources, one charge model. Reducing
+  the model to one head (`mace_select_head`) keeps the owner's charges.
 
 ## Fine-tuning
 
-`--foundation_model` works as in MACE. When the foundation is itself a MACELR
+`--foundation_model` works as in MACE. When the foundation is itself a MACEER
 and MACE transfers the readouts (`--foundation_filter_elements True`, the
 default), the charge head is transferred too, into every head of the new
 model; a different `charge_scale` is absorbed into its weights. `alpha` must
@@ -212,13 +211,26 @@ match the foundation's. Adding charges to a short-range foundation starts a
 fresh charge head — use `charge_scale: 0.01` so it does not disturb the
 trained energies at the first step.
 
+MACE reduces a multi-head foundation to one head (`--foundation_head`,
+default: the first head) and copies that head's readouts into every head of
+the new model. `--foundation_head all` keeps every head instead: when the
+new model declares the foundation's heads (`--heads`, same names in the same
+order), the readouts, scale and shift of each head and, from a MACEER
+foundation, the charge head are copied as they are. This is the curriculum's
+second stage for a model trained with several heads (one level of theory per
+head, one charge model through `charge_head_map`): the SR stage with two
+heads, then `train_charge_head_only` with `foundation_head: all`. Keep
+`E0s: average` per head there rather than `E0s: foundation` (MACE's
+`foundation` takes the first head's E0s for every head); the same training
+files give the same averages.
+
 ### Charge head only (a curriculum stage)
 
 `--train_charge_head_only` freezes everything except the charge head
 (`charge_readouts`): the short-range model, E0, scale and shift keep the
 foundation's values and leave the optimizer, so only the latent charges learn,
 from the energy/force residual the long-range term has to explain. It needs
-`--model MACELR` and `--foundation_model` (a `ScaleShiftMACE`, or a MACELR whose
+`--model MACEER` and `--foundation_model` (a `ScaleShiftMACE`, or a MACEER whose
 charge head is then transferred). A joint fine-tune at a small learning rate
 can follow, with the stage's `.model` as the next `--foundation_model`.
 [examples/02-sr-lr-ft](../examples/02-sr-lr-ft/README.md) runs the whole
@@ -237,7 +249,7 @@ carry a small charge then carries none, so no spurious dipole builds up
 across a thick slab. The filter is part of the model: applied in training
 and in every simulation, saved in checkpoints (a restart with a different
 filter is refused). Simulations may override it (`charge_filter=False` in the
-calculator or the MD engine, `--charge_filter off` in `mace_lr_eval_configs`);
+calculator or the MD engine, `--charge_filter off` in `mace_er_eval_configs`);
 training may not.
 
 ## Neutrality penalty
@@ -246,7 +258,7 @@ The projection onto the total charge adds one constant to every atom of a
 frame, `δ = (Q − Σ q_raw) / N`, so a constant in the raw charges is
 invisible to the energy and each material's raw offset is left free. Where
 two materials meet, different offsets turn into an interface dipole. The
-penalty pins them (deepmd-lr's `ener_lr`):
+penalty pins them:
 
 ```
 --charge_shift_weight 100           # weight × mean δ²
@@ -276,7 +288,7 @@ engine convert back on loading (by default on a GPU, or with
 `enable_cueq=True`). Checkpoints keep the
 cuEquivariance layout: restart them with `--enable_cueq True` as well.
 Results are the same to round-off. `--only_cueq` and `--enable_oeq`
-(OpenEquivariance) are refused for MACELR: use `--enable_cueq True`, or
+(OpenEquivariance) are refused for MACEER: use `--enable_cueq True`, or
 train without.
 
 ## Restarts
@@ -297,7 +309,7 @@ lines) adds, next to MACE's errors:
 | `frac_q_zero` | fraction of charges the filter switched off | with a filter |
 | `rmse_qn` | rms projection shift | decreasing, with the neutrality penalty |
 
-After training, `mace_lr_diagnose` ([evaluation.md](evaluation.md)) reports
+After training, `mace_er_diagnose` ([evaluation.md](evaluation.md)) reports
 the energy shares, per-element charges and the mesh check. The global sign
 of the charges is unobservable (the energy is quadratic in them); the reports
 flip it so the most electronegative element is negative.

@@ -8,11 +8,11 @@ import numpy as np
 import pytest
 import torch
 
-from mace_lr.ase import LongRangeCalculator
-from mace_lr.io import data_loader
-from mace_lr.lr.induced import dielectric_scaling
-from mace_lr.model.born import born_charges_multipole
-from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from mace_er.ase import LongRangeCalculator
+from mace_er.io import data_loader
+from mace_er.lr.induced import dielectric_scaling
+from mace_er.model.born import born_charges_multipole
+from mace_er.units import COULOMB_CONSTANT_EV_A as KE
 from tests.model_utils import rocksalt_slab, water_box, water_cluster
 from tests.test_multipole_model import multipole_lr, multipole_model
 
@@ -186,7 +186,7 @@ def test_eps_inf_leaves_a_model_with_a_polarizability_latent(model):
 
 
 def _eval_args(tmp_path, model, eps_inf):
-    """``mace_lr_eval_configs`` arguments for ``model`` on one water box."""
+    """``mace_er_eval_configs`` arguments for ``model`` on one water box."""
     import argparse
 
     import ase.io
@@ -217,7 +217,7 @@ def test_eps_inf_scales_a_model_without_a_polarizability(tmp_path):
     charges, dipoles, induced charges and polarization are reported times
     ``sqrt(eps_inf)``, as a charge-only model's charges are; κ, Φ, E and the
     energy are not touched. The same in the calculator and the CLI."""
-    from mace_lr.cli import eval_configs
+    from mace_er.cli import eval_configs
 
     no_alpha = multipole_model(multipole_lr(alpha=None), num_interactions=1).eval()
     atoms = water_box(4, box=9.0, seed=0)
@@ -264,7 +264,7 @@ def test_eval_configs_writes_the_multipoles(tmp_path, model):
 
     import ase.io
 
-    from mace_lr.cli import eval_configs
+    from mace_er.cli import eval_configs
 
     path = tmp_path / "multipole.model"
     torch.save(model, path)
@@ -357,7 +357,7 @@ def test_the_local_form_misses_the_sum_rule_by_the_strain_response_off_bulk_too(
     """``Σ_i Z_q,i = Q I − (∂Q̃/∂ε)ᵀ`` for a molecule and a slab as in a cell, now
     that open axes leave the projection's moment out too (the user,
     2026-11-16); the mean shift restores ``Σ_i Z_q,i = Q I``."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     use, atoms = {
         "molecule": (model, water_cluster(3, seed=1)),
@@ -388,7 +388,7 @@ def test_the_local_form_misses_the_sum_rule_by_the_strain_response_off_bulk_too(
 def test_charge_born_charges_in_bulk_are_local(model):
     """In a cell the moment form keeps only the local flow: a supercell's first
     image agrees, with the mean shift taken over that image."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     atoms = water_box(4, box=9.0, seed=0)
     small = born_charges_reference(model, atoms, form="moment")
@@ -415,7 +415,7 @@ def test_the_bulk_moment_form_misses_the_sum_rule_by_the_strain_response(model):
     """In a cell ``Σ_i Z_q,i = Q I − (∂Q̃/∂ε)ᵀ`` (PR #11): the raw total charge's
     response to a uniform strain, the same per atom in a 2×2×2 supercell. The
     reference's mean shift (the default) restores ``Q I``."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     atoms = water_box(4, box=9.0, seed=0)
 
@@ -526,7 +526,7 @@ def test_an_interior_atom_s_slab_born_charge_does_not_depend_on_the_thickness(
     charge, up to its projected charge's ``q I``. The projection's moment the
     exact derivative would add, ``(z_i − z̄) ∇_i Q̃``, moves with the slab's mean
     height (hopper job 713771); the user's decision of 2026-11-16 leaves it out."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     # reps 3: an 8.4 A cell, above twice r_max as the Born functions require.
     # 10 layers: 12.6 A, 42 % of the model's 30 A open axis (a slab must fill
@@ -559,7 +559,7 @@ def test_an_interior_atom_s_slab_born_charge_does_not_depend_on_the_thickness(
 @pytest.mark.parametrize("case", ["cluster", "box", "slab", "straddling slab"])
 def test_edge_assembly_equals_the_jacobian(model, slab_model, form, case):
     """One backward over the edges gives the per-atom Jacobian's tensors (one layer)."""
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     use, atoms = {
         "cluster": (model, water_cluster(3, seed=1)),
@@ -641,7 +641,7 @@ def test_the_sum_rule_keeps_it_along_a_slab_normal():
 
 
 def test_born_method_is_validated(model):
-    from mace_lr.model.born import born_charges_reference
+    from mace_er.model.born import born_charges_reference
 
     atoms = water_cluster(3, seed=1)
     with pytest.raises(ValueError, match="method must be one of"):

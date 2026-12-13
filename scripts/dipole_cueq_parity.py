@@ -11,7 +11,7 @@ GPU: ``enable_cueq=False`` (e3nn) and the default (cuEquivariance when it is
 installed; the JSON records which ran). Over the first ``--count`` frames:
 the largest absolute difference of every array result of the calculator
 (energy, forces, charges, dipoles, α, induced terms ...), and in float64 of
-every Born part of :func:`mace_lr.model.born.born_charges_multipole`
+every Born part of :func:`mace_er.model.born.born_charges_multipole`
 (``Z``, ``Z_q``, ``Z_q_pair``, ``Z_dq``, ``Z_u``, ``Z_les``), with the
 largest magnitude of each for scale.
 """
@@ -27,7 +27,7 @@ import numpy as np
 
 
 def results(calc, frames, born: bool) -> list[dict[str, np.ndarray]]:
-    from mace_lr.model.born import born_charges_multipole
+    from mace_er.model.born import born_charges_multipole
 
     out = []
     for frame in frames:
@@ -57,8 +57,8 @@ def main() -> int:
     p.add_argument("--device", default="cuda", help="cpu: a smoke test, e3nn twice")
     args = p.parse_args()
 
-    from mace_lr.ase import LongRangeCalculator
-    from mace_lr.cueq import is_cueq
+    from mace_er.ase import LongRangeCalculator
+    from mace_er.cueq import is_cueq
 
     frames = ase.io.read(args.frames, index=f":{args.count}")
     report = {"frames": args.frames, "count": len(frames), "models": {}}

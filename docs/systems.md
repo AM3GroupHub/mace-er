@@ -20,7 +20,7 @@ evaluate it:
 | kernel | memory | derivatives |
 |---|---|---|
 | dense | every pair at once, O(N²) | any order (Hessians, force training) |
-| chunked (`mace_lr.lr.isolated`) | blocks of rows against all atoms, O(chunk N) | first only: `create_graph=True` is refused |
+| chunked (`mace_er.lr.isolated`) | blocks of rows against all atoms, O(chunk N) | first only: `create_graph=True` is refused |
 
 On CUDA, from 1,024 atoms, the chunked kernel runs each block as one fused
 reduction under `torch.compile` (a few seconds once per process and system
@@ -39,7 +39,7 @@ dtype ([md.md](md.md#clusters-and-molecules)).
 ## Charged systems
 
 Put the total charge in `atoms.info["total_charge"]` (training data,
-`mace_lr_eval_configs`) or `atoms.info["charge"]` (the ASE calculator accepts
+`mace_er_eval_configs`) or `atoms.info["charge"]` (the ASE calculator accepts
 either). The latent charges are projected exactly onto it, and the
 background term keeps the periodic sum well defined. In the MD engine pass
 `total_charge=` (or let `build_evaluator` read it from the atoms).

@@ -1,4 +1,4 @@
-"""MACELR with latent dipoles, induced charges and induced dipoles (docs/multipoles.md).
+"""MACEER with latent dipoles, induced charges and induced dipoles (docs/multipoles.md).
 
 The full last layer on mace-torch 0.3.15, the u / κ / α readouts, and the
 model's energy, forces and virials with every term on, on the explicit k-sum
@@ -15,8 +15,8 @@ from e3nn import o3
 from mace import modules
 from mace.tools.scatter import scatter_sum
 
-from mace_lr.model import MACELR
-from mace_lr.register import extract_config_mace_model
+from mace_er.model import MACEER
+from mace_er.register import extract_config_mace_model
 from tests.model_utils import (
     REFERENCE_LR,
     base_config,
@@ -84,7 +84,7 @@ def multipole_model(lr=None, num_interactions=2, heads=("Default",), seed=0, **c
     torch.manual_seed(seed)
     config = base_config(num_interactions=num_interactions, heads=heads, **cfg)
     config["hidden_irreps"] = HIDDEN
-    return MACELR(lr_arguments=lr or multipole_lr(), **config)
+    return MACEER(lr_arguments=lr or multipole_lr(), **config)
 
 
 def stock(num_interactions, seed=0):
@@ -142,7 +142,7 @@ class TestLastLayer:
     def test_a_rebuilt_model_has_the_same_architecture(self):
         for n in (1, 2):
             model = multipole_model(num_interactions=n)
-            again = MACELR(**extract_config_mace_model(model))
+            again = MACEER(**extract_config_mace_model(model))
             assert shapes(again) == shapes(model)
             again.load_state_dict(model.state_dict())
 
@@ -321,7 +321,7 @@ class TestHeadsAndNames:
             assert sd[name].dim() == 0
 
     def test_remove_pt_head_keeps_the_kept_heads_outputs(self):
-        from mace_lr.register import remove_pt_head
+        from mace_er.register import remove_pt_head
 
         model = multipole_model(heads=self.HEADS)
         reduced = remove_pt_head(model, "Default")
@@ -352,7 +352,7 @@ class TestRefusals:
     def test_the_md_engine_takes_the_multipoles(self):
         """Since Phase B2a (docs/multipoles.md) the engine runs these models;
         its forward returns the local readouts with the raw charges."""
-        from mace_lr.nvalchemi.model_api import EngineModel
+        from mace_er.nvalchemi.model_api import EngineModel
 
         engine = EngineModel(multipole_model(num_interactions=1).eval())
         assert engine.has_multipoles
@@ -371,7 +371,7 @@ class TestRefusals:
         ],
     )
     def test_bad_settings_are_refused(self, change, message):
-        from mace_lr.argcheck import LongRangeSettings
+        from mace_er.argcheck import LongRangeSettings
 
         block = {**multipole_lr(), **change}
         with pytest.raises(ValueError, match=message):
@@ -382,10 +382,10 @@ class TestRefusals:
         config = base_config()
         config["hidden_irreps"] = o3.Irreps("8x0e+8x1o")
         with pytest.raises(ValueError, match="max_L >= 2"):
-            MACELR(lr_arguments=multipole_lr(), **config)
+            MACEER(lr_arguments=multipole_lr(), **config)
 
     def test_settings_round_trip(self):
-        from mace_lr.argcheck import LongRangeSettings
+        from mace_er.argcheck import LongRangeSettings
 
         settings = LongRangeSettings.from_dict(multipole_lr(neutral=False), r_max=4.0)
         again = LongRangeSettings.from_dict(settings.to_dict(), r_max=4.0)

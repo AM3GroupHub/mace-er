@@ -22,7 +22,7 @@ from nvalchemiops.torch.interactions.electrostatics.pme import (
 )
 from nvalchemiops.torch.neighbors import neighbor_list
 
-from mace_lr.units import COULOMB_CONSTANT_EV_A as KE
+from mace_er.units import COULOMB_CONSTANT_EV_A as KE
 from tests.oracles.point_charges import MADELUNG_NACL, nacl
 
 SPLINE_ORDER = 6

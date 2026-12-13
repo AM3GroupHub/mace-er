@@ -7,8 +7,8 @@ from __future__ import annotations
 import pytest
 import torch
 
-from mace_lr.lr.induced import induced_charges, induced_dipoles
-from mace_lr.lr.reference.multipole_torch import multipole_reciprocal
+from mace_er.lr.induced import induced_charges, induced_dipoles
+from mace_er.lr.reference.multipole_torch import multipole_reciprocal
 from tests.oracles.multipoles import DT, random_multipoles
 
 BATCH = torch.tensor([0, 0, 0, 1, 1, 1, 1])

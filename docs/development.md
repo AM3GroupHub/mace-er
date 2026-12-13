@@ -30,8 +30,8 @@ long-range term and fails on a GPU shared with another job.
 ## Package layout
 
 ```
-mace_lr/
-  model/      MACELR, the shared short-range block, the graph-level forward,
+mace_er/
+  model/      MACEER, the shared short-range block, the graph-level forward,
               local_block.py (the strictly local block), locality.py (receptive_hops),
               last_layer.py (the last layer with l > 0 kept), born.py (Born charges)
   fitting/    the charge head, projection, charge filter; multipole.py (the u, κ, α readouts)
@@ -40,13 +40,13 @@ mace_lr/
               chunked isolated sum), induced.py (Δq, Δu, χ, ε_e),
               multipole_pme.py (charges and dipoles on the PME mesh, with Φ
               and E), reference/ (pure torch, multipole_torch.py among them)
-  cli/        mace_lr_run_train, _eval_configs, _diagnose
+  cli/        mace_er_run_train, _eval_configs, _diagnose, _env_smoke
   nvalchemi/  the GPU MD engine (neighbour list, partitioning, evaluator, integrators)
   ase.py      LongRangeCalculator
   gpu_graph.py the calculator's MACE batch built on the GPU (the engine's neighbour list)
   io.py       load_model, data_loader (shared by the tools and the engine)
   cueq.py     cuEquivariance conversion
-  register.py how MACELR is hooked into mace-torch 0.3.15
+  register.py how MACEER is hooked into mace-torch 0.3.15
   loss.py     the neutrality penalty
   argcheck.py the long_range block
 tests/
@@ -59,20 +59,36 @@ tests/
 
 ## How the plugin hooks into MACE
 
-MACE has no plugin registry. `import mace_lr` replaces a few functions of
+MACE has no plugin registry. `import mace_er` replaces a few functions of
 mace-torch 0.3.15 in memory (model construction, config extraction,
 optimiser groups, `remove_pt_head`, foundation transfer); the training CLI
-additionally aliases `--model MACELR` to `MACELES` (the only name that passes
+additionally aliases `--model MACEER` to `MACELES` (the only name that passes
 MACE's model checks), wraps the loss for the neutrality penalty and extends
 MACE's metrics. Nothing is changed on disk, and stock models go through the
 original code. [`upstream.md`](upstream.md) maps every hook
 to the upstream lines a pull request would change, and lists the upstream
 defects found on the way.
 
+## Releasing
+
+Releases go to PyPI through `.github/workflows/publish.yml` with PyPI's
+Trusted Publishing: PyPI accepts uploads from that workflow in
+`AM3GroupHub/mace-er` through the `pypi` environment, and no token is stored
+anywhere.
+
+1. Set `__version__` in `mace_er/__init__.py` (the only place the version is
+   written; `pyproject.toml` reads it) and merge the change into `main`.
+2. On GitHub, publish a release with a new tag `v<version>` on `main`.
+3. The workflow builds the sdist and the wheel, checks that the tag matches
+   the version, and waits for a reviewer's approval on the `pypi`
+   environment before uploading.
+
+A version number can be uploaded once only: PyPI refuses it again even after
+the release is deleted.
+
 ## Conventions for contributions
 
 - Format and lint with `ruff format` and `ruff check` (`pyproject.toml`).
-- Code ported from deepmd-lr keeps its SPDX line and names the source commit.
 - New features come with tests that compare against an independent
   reference (finite differences, the explicit Ewald sum, the batched model).
 - `.model` files are pickled whole, so models saved by older versions must

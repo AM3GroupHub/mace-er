@@ -1,0 +1,7 @@
+# What the source distribution carries besides the package (the wheel ships
+# mace_er/ only): the whole test suite and the example data it reads, the docs
+# and the examples, so the tests run from an unpacked sdist.
+graft tests
+recursive-include examples *.md *.sh *.yaml *.xyz
+recursive-include docs *.md
+global-exclude __pycache__ *.py[cod]

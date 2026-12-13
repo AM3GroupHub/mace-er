@@ -122,12 +122,12 @@ anisotropic `-uiu`, the mean of seeds 1 and 2:
 | `-uiqiu` | 9.90 |
 | `-uiu`, anisotropic α | 9.34 |
 
-![Test force and energy errors of mace-er by long-range level](figures/test_errors.png)
+![Test force errors of mace-er by long-range level](figures/test_errors.png)
 
-*Dipoles lower the test force error from 17.36 to 10.66 meV/Å, and
-anisotropic induced dipoles lower it further to 9.34 meV/Å. Force (top) and
-energy (bottom) test errors; over each bar its value and the change its last
-term brings.*
+*Latent dipoles lower the test force error from 17.36 to 10.66 meV/Å, and
+anisotropic induced dipoles lower it further to 9.34 meV/Å. Force RMSE on the
+50 test frames of 64 molecules. One model per level (seed 1). The anisotropic
+`-uiu` is the mean ± SD of seeds 1 and 2.*
 
 **Born charges and polarizability.** With ε∞ fitted to the DFT Born charges
 of `h2o_bec.xyz` (50 frames) and scored on the other 50, the anisotropic `-uiu`
@@ -136,13 +136,17 @@ of `h2o_bec.xyz` (50 frames) and scored on the other 50, the anisotropic `-uiu`
 `water_bulk_alpha.xyz` with Pearson r = 0.844 (isotropic part) and 0.843
 (anisotropic part).
 
-**Spectra** (the anisotropic `-uiu` with frozen readouts), every curve scaled
-to the experiment's highest peak. Experiment: IR from Bertie et al., Raman
+**Spectra** of the anisotropic `-uiu` with frozen readouts, from 2 × 100 ps
+of NVT with 64 molecules at 300 K. Experiment: IR from Bertie et al., Raman
 from Pattenaude et al., J. Raman Spectrosc. 49, 1860 (2018). mace-er's curves
 are smoothed with a 40 cm⁻¹ Gaussian. The experiment is drawn as measured,
 which lowers and widens the simulated peaks relative to it.
 
 ![IR spectrum of liquid water at 300 K: experiment and mace-er](figures/ir_300K.png)
+
+*mace-er's IR peaks lie within 20 cm⁻¹ of the measured ones, and its O–H
+stretch band is 14 % wider. The experiment (Bertie et al.) was measured at
+298 K. Band: ±1 SD over four 50 ps blocks.*
 
 ![Isotropic and anisotropic reduced Raman spectra of liquid water at 300 K](figures/raman_300K.png)
 

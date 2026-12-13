@@ -138,9 +138,10 @@ of `h2o_bec.xyz` (50 frames) and scored on the other 50, the anisotropic `-uiu`
 
 **Spectra** of the anisotropic `-uiu` with frozen readouts, from 2 × 100 ps
 of NVT with 64 molecules at 300 K. Experiment: IR from Bertie et al., Raman
-from Pattenaude et al., J. Raman Spectrosc. 49, 1860 (2018). mace-er's curves
-are smoothed with a 40 cm⁻¹ Gaussian. The experiment is drawn as measured,
-which lowers and widens the simulated peaks relative to it.
+from Pattenaude et al., J. Raman Spectrosc. 49, 1860 (2018). Each curve is
+scaled to its highest peak. mace-er's curves are smoothed with a 40 cm⁻¹
+Gaussian. The experiment is drawn as measured, which lowers and widens the
+simulated peaks relative to it.
 
 ![IR spectrum of liquid water at 300 K: experiment and mace-er](figures/ir_300K.png)
 
@@ -148,7 +149,12 @@ which lowers and widens the simulated peaks relative to it.
 stretch band is 14 % wider. The experiment (Bertie et al.) was measured at
 298 K. Band: ±1 SD over four 50 ps blocks.*
 
-![Isotropic and anisotropic reduced Raman spectra of liquid water at 300 K](figures/raman_300K.png)
+![Isotropic and anisotropic reduced Raman spectra of liquid water at 300 K: experiment and mace-er](figures/raman_300K.png)
+
+*mace-er's O–H stretch bands lie within 15 cm⁻¹ of the measured ones: 3,381 ±
+21 against 3,384 cm⁻¹ in the isotropic spectrum and 3,481 ± 7 against
+3,467 cm⁻¹ in the anisotropic one. The experiment (Pattenaude et al.) is the
+reduced spectrum at 300 K. Band: ±1 SD over four 50 ps blocks.*
 
 | peak (cm⁻¹) | experiment | mace-er (± s.d. over four 50 ps blocks) |
 |---|---:|---:|

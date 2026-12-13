@@ -321,9 +321,7 @@ cuEquivariance they gain nothing.
   slab ([systems.md](systems.md)).
 - **`Z_dq`** has a finite-size error that falls with the cell size; use a
   supercell for small cells.
-- **Tested on CPU only:** the latest changes to the calculator's stress
-  rule, the merge with the charge-only `eps_inf`, and this branch as merged
-  with `main`. Its multipole code, the cuEquivariance conversion and default,
-  the product chunks, the Born charges (both paths), the PME route, training
-  and the water runs have run on a GPU (H200) on the development branch.
+- **Where it was tested.** The test suite ran on the CPU without
+  cuEquivariance, as in the CI, and on NVIDIA B200 GPUs with it. The water
+  training, MD and spectra ran on an NVIDIA H200.
 - **Not implemented:** the paper's external field on the induced dipoles.

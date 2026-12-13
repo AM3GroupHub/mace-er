@@ -110,7 +110,10 @@ Our runs with this setup, one H200 each. The test errors are on the paper's
 50 test frames; the spectra come from 2 × 100 ps of 64 molecules at 300 K.
 
 **Test errors by level.** Each level is one run (seed 1), except the
-anisotropic `-uiu`, the mean of seeds 1 and 2:
+anisotropic `-uiu`, `-uQ` and `-uQiqiu`, the mean ± SD of seeds 1 and 2.
+The `-uQ` and `-uQiqiu` models were trained for 1,000 epochs without an SWA
+stage, with `hidden_irreps: '128x0e + 128x1o'` and PME at α = 0.71 Å⁻¹ on 34³
+with spline order 6.
 
 | level | force RMSE (meV/Å) |
 |---|---:|
@@ -120,14 +123,17 @@ anisotropic `-uiu`, the mean of seeds 1 and 2:
 | `-uiq` | 10.64 |
 | `-uiu`, isotropic α | 9.93 |
 | `-uiqiu` | 9.90 |
-| `-uiu`, anisotropic α | 9.34 |
+| `-uiu`, anisotropic α | 9.34 ± 0.10 |
+| `-uQ` | 8.27 ± 0.06 |
+| `-uQiqiu` | 7.71 ± 0.04 |
 
 ![Test force errors of mace-er by long-range level](figures/test_errors.png)
 
-*Latent dipoles lower the test force error from 17.36 to 10.66 meV/Å, and
-anisotropic induced dipoles lower it further to 9.34 meV/Å. Force RMSE on the
-50 test frames of 64 molecules. One model per level (seed 1). The anisotropic
-`-uiu` is the mean ± SD of seeds 1 and 2.*
+*Latent dipoles lower the test force error from 17.36 to 10.66 meV/Å.
+Anisotropic induced dipoles lower it to 9.34 meV/Å, and quadrupoles with both
+induced terms (`-uQiqiu`) to 7.71 meV/Å. Force RMSE on the 50 test frames of
+64 molecules. One model per level (seed 1). The anisotropic `-uiu`, `-uQ` and
+`-uQiqiu` are the mean ± SD of seeds 1 and 2.*
 
 **Born charges and polarizability.** With ε∞ fitted to the DFT Born charges
 of `h2o_bec.xyz` (50 frames) and scored on the other 50, the anisotropic `-uiu`
@@ -151,10 +157,12 @@ stretch band is 14 % wider. The experiment (Bertie et al.) was measured at
 
 ![Isotropic and anisotropic reduced Raman spectra of liquid water at 300 K: experiment and mace-er](figures/raman_300K.png)
 
-*mace-er's O–H stretch bands lie within 15 cm⁻¹ of the measured ones: 3,381 ±
-21 against 3,384 cm⁻¹ in the isotropic spectrum and 3,481 ± 7 against
-3,467 cm⁻¹ in the anisotropic one. The experiment (Pattenaude et al.) is the
-reduced spectrum at 300 K. Band: ±1 SD over four 50 ps blocks.*
+*mace-er's Raman bands lie within 20 cm⁻¹ of the measured ones, except the
+anisotropic H-bond stretch (215 against 189 cm⁻¹) and libration (595 against
+761 cm⁻¹). Below 1,000 cm⁻¹ the anisotropic spectrum is 3.3 times stronger
+than measured, with both scaled to the stretch peak. The intensity axis is
+logarithmic, so that the weak bands show. The experiment (Pattenaude et al.) is
+the reduced spectrum at 300 K. Band: ±1 SD over four 50 ps blocks.*
 
 | peak (cm⁻¹) | experiment | mace-er (± s.d. over four 50 ps blocks) |
 |---|---:|---:|

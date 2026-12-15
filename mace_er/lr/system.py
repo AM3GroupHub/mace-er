@@ -37,6 +37,7 @@ import numpy as np
 import torch
 
 from mace_er.lr.cell import inverse_3x3
+from mace_er.lr.induced import induced_charges, induced_dipoles
 from mace_er.lr.isolated import DEFAULT_CHUNK, isolated_erf_energy_chunked
 from mace_er.lr.term import (
     _BATCH_SETTINGS,
@@ -59,6 +60,7 @@ __all__ = [
     "METHODS",
     "SystemIsolatedEnergy",
     "SystemLongRangeEnergy",
+    "SystemMultipoleEnergy",
     "system_long_range_energy",
     "system_mesh",
     "system_reciprocal",
@@ -495,6 +497,125 @@ class SystemIsolatedEnergy(torch.nn.Module):
             chunk=self.chunk,
         )
         return (energy.to(coord.dtype) * COULOMB_CONSTANT_EV_A).reshape(nf, nloc, 1)
+
+
+class SystemMultipoleEnergy(torch.nn.Module):
+    """One system's long-range energy with latent dipoles and induced terms
+    (docs/multipoles.md, docs/md.md).
+
+    The MD engine's term for a MACEER model with dipoles or induced terms. It
+    wraps the training term's multipole sum,
+    :meth:`mace_er.lr.term.LongRangeEnergy.multipoles` (PME or the explicit
+    sum, a slab's Yeh-Berkowitz term, the isolated pair sum), built by
+    :meth:`for_model` for one system, and adds the induced charges and dipoles
+    as MACEER's forward does (:mod:`mace_er.lr.induced`). Unlike
+    :class:`SystemLongRangeEnergy` it validates its inputs on the host at
+    every call.
+
+    ``forward(coord (n, 3), charge (n,), moments, cell (3, 3))`` returns a
+    dict: per-atom ``energy`` (eV, the induced energies included),
+    ``potential`` Φ (V) and ``field`` E (V/A), ``field_gradient`` ∇E (V/A²,
+    traceless) when the model has quadrupoles, and ``induced_charges`` and
+    ``induced_dipoles`` when it has them. ``moments`` holds the local
+    readouts :meth:`~mace_er.model.MACEER.forward_graph` returns:
+    ``dipoles`` ``(n, 3)``, ``quadrupoles`` ``(n, 3, 3)``, ``kappa``
+    ``(n,)``, ``atomic_polarizability`` ``(n,)`` or ``(n, 3, 3)``.
+    """
+
+    def __init__(self, term: Any, pbc: Any, neutral: bool | None) -> None:
+        super().__init__()
+        self.term = term
+        self.pbc = tuple(bool(p) for p in pbc)
+        #: ``induced_charge.neutral``, or None for a model without induced charges.
+        self.neutral = neutral
+        #: The engine's switch for a per-call cell check; the training term
+        #: wrapped here validates its batch at every call regardless.
+        self.check_cell = True
+
+    def set_k_vectors(self, cell: torch.Tensor | None) -> None:
+        """Nothing to fix: the training term builds its k-vectors at every call."""
+        return None
+
+    @classmethod
+    def for_model(
+        cls, model: Any, cell: Any, pbc: Any, settings: dict[str, Any] | None = None
+    ) -> SystemMultipoleEnergy:
+        """``model``'s term for this system: its ``reciprocal`` block with
+        ``settings`` applied (alpha may not change), a slab's open axis at the
+        length of the cell's open row (the engine keeps the atoms inside it),
+        and the PME mesh per axis ``max(trained, ceil(2.7 alpha L))``, or
+        ``ceil(3.8 alpha L)`` with quadrupoles, the rule the ASE calculator
+        applies to these models (:func:`pme_mesh`)."""
+        periodic = [bool(p) for p in np.broadcast_to(np.asarray(pbc, dtype=bool), (3,))]
+        if sum(periodic) == 1:
+            raise ValueError(
+                f"pbc={periodic}: one periodic axis (a wire) is not supported"
+            )
+        runtime = dict(settings or {})
+        if any(periodic):
+            lengths = np.linalg.norm(
+                np.asarray(cell, dtype=np.float64).reshape(3, 3), axis=1
+            )
+            if not all(periodic):
+                runtime.setdefault("slab_correction", True)
+                runtime.setdefault(
+                    "slab_open_axis_length", float(lengths[periodic.index(False)])
+                )
+            term = model.long_range_settings_with(**runtime)[1]
+            if term.method == "pme":
+                mesh = pme_mesh(
+                    lengths.tolist(),
+                    term.alpha,
+                    term.mesh_spacing,
+                    term.mesh_dimensions,
+                    follow=True,
+                    multipoles=True,
+                    quadrupoles=getattr(model.lr_settings, "quadrupole_net", None)
+                    is not None,
+                )
+                runtime.update(mesh_dimensions=list(mesh), mesh_follow_cell=False)
+        term = model.long_range_settings_with(**runtime)[1]
+        induced = model.lr_settings.induced_charge
+        return cls(term, periodic, None if induced is None else bool(induced.neutral))
+
+    def forward(
+        self,
+        coord: torch.Tensor,
+        charge: torch.Tensor,
+        moments: dict[str, torch.Tensor],
+        cell: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        n = coord.shape[0]
+        batch = torch.zeros(n, dtype=torch.long, device=coord.device)
+        pbc = torch.tensor([self.pbc], device=coord.device)
+        if not any(self.pbc):
+            cell = torch.eye(3, dtype=coord.dtype, device=coord.device)
+        terms = self.term.multipoles(
+            coord,
+            charge,
+            moments.get("dipoles"),
+            cell.reshape(1, 3, 3),
+            batch,
+            pbc,
+            num_graphs=1,
+            quadrupoles=moments.get("quadrupoles"),
+        )
+        energy = terms.energy
+        out = {"potential": terms.potential, "field": terms.field}
+        if terms.field_gradient is not None:
+            out["field_gradient"] = terms.field_gradient
+        if "kappa" in moments:
+            dq, u_iq = induced_charges(
+                terms.potential, moments["kappa"], batch, 1, neutral=self.neutral
+            )
+            out["induced_charges"] = dq
+            energy = energy + u_iq
+        if "atomic_polarizability" in moments:
+            du, u_iu = induced_dipoles(terms.field, moments["atomic_polarizability"])
+            out["induced_dipoles"] = du
+            energy = energy + u_iu
+        out["energy"] = energy
+        return out
 
 
 def system_mesh(settings: dict[str, Any], cell: Any) -> tuple[int, int, int]:

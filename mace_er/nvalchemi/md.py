@@ -371,6 +371,16 @@ def _fingerprint(evaluator: Any, masses: np.ndarray, fixed: Any = ()) -> dict:
         # The boundary is physics, as the field is; recorded only off the
         # bulk default, so older checkpoints still restore.
         fingerprint["pbc"] = pbc
+    if evaluator.efield is not None:
+        # The field force is built from Z, whose form is a setting
+        # (``born_form``, the pair form by default): recorded with a field only,
+        # so a run in a
+        # field resumes only in the form it started in, and older field-free
+        # checkpoints still restore.
+        fingerprint["born"] = {
+            "form": evaluator.born_form,
+            "sum_rule": bool(evaluator.born_sum_rule),
+        }
     if evaluator.charge_sign_setting != "auto":
         # A fixed sign changes the field force; recorded only when set, so
         # older checkpoints still restore.

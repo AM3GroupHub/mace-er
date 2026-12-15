@@ -1,14 +1,20 @@
-"""Born effective charges from the MD engine.
+"""Born effective charges from the MD engine, per edge (docs/multipoles.md).
 
-``Z_i = q_i I + 1/2 sum_{e -> i} r_e (x) g_e - 1/2 sum_{e <- i} r_e (x) g_e``
-with ``g_e = d raw / d r_e`` from one VJP per partition (exact for a
-receptive field of one r_max: one MACE layer, or local blocks for layers 2+;
-every test runs for both). Pinned: the acoustic sum rule (``sum_i Z_i = Q I``), the dipole
-pair formula assembled by hand from a finite-difference jacobian of the raw
-charges (this Z is by design not the dipole derivative),
-translation invariance, partitioned = serial, rotation
-covariance, the field force, the CSR kernel against the scatter, and the
-refusal for deeper models.
+The charge part is in ``born_form``: the pair form (B), ``Z_i = q_i I +
+½ Σ_{dst(e)=i} r_e ⊗ g_e − ½ Σ_{src(e)=i} r_e ⊗ g_e``, by default, or
+``"moment"``, the local ``∂P/∂r``,
+``Z_i = q_i I − Σ_{src(e)=i} r_e ⊗ g_e``, with ``g_e = d raw / d r_e`` from
+one VJP per partition (exact for a receptive field of one r_max: one MACE
+layer, or local blocks for layers 2+; every test runs for both) and the
+projection's moment left out along every axis. The
+acoustic sum rule (``sum_i Z_i = Q I``) is imposed by a mean shift unless
+``born_sum_rule=False``: round-off for the pair form.
+Pinned: the sum rule, that the raw moment form misses it in a cell and the
+raw pair form keeps it; both formulas assembled by hand from a
+finite-difference jacobian of the raw charges; the per-atom Jacobian
+reference in either form in a box, a charged box, a cluster and a slab;
+translation invariance, partitioned = serial, rotation covariance, the field
+force, the refusal for deeper models and for an unknown form.
 """
 
 from __future__ import annotations
@@ -45,28 +51,47 @@ def model(request):
     return build() if request.param == "one_layer" else build(layers=2, local=True)
 
 
+@pytest.mark.parametrize("form", ["pair", "moment"])
 @pytest.mark.parametrize("total", [0.0, 1.0])
-def test_acoustic_sum_rule(model, total):
+def test_acoustic_sum_rule(model, total, form):
+    """Imposed by default; the raw moment form misses it in a cell, the raw pair
+    form keeps it, and the rule is one uniform shift."""
     coord, atype, cell = frame_np(n_mol=16, box=14.0)
-    out = born_of(model, coord, atype, cell, total_charge=total)
+    out = born_of(model, coord, atype, cell, total_charge=total, born_form=form)
     np.testing.assert_allclose(out["born_charge"].sum(0), total * np.eye(3), atol=1e-12)
+    raw = born_of(
+        model,
+        coord,
+        atype,
+        cell,
+        total_charge=total,
+        born_sum_rule=False,
+        born_form=form,
+    )
+    miss = np.abs(raw["born_charge"].sum(0) - total * np.eye(3)).max()
+    assert miss > 1e-6 if form == "moment" else miss < 1e-8
+    shift = out["born_charge"] - raw["born_charge"]
+    np.testing.assert_allclose(
+        shift, np.broadcast_to(shift[0], shift.shape), atol=1e-12
+    )
 
 
-def test_matches_a_pairwise_assembly_from_finite_differences(model):
-    """The one-VJP edge sums equal the pair formula by hand.
+def test_matches_both_forms_assembled_from_finite_differences(model):
+    """The one-VJP edge sums equal each formula by hand.
 
-    ``Z_i = q_i I + 1/2 sum_j (r_ji (x) d raw_i / d r_j - r_ij (x) d raw_j / d r_i)``,
-    the jacobian of the raw charges by finite differences. This Z is by
-    design not the derivative of ``sum_j q_j r_j`` (the
-    centroid term is dropped, being undefined under periodic boundaries),
-    so the dipole is not the reference. A cluster in a big box keeps every
-    pair on one image.
+    Moment: ``Z_i = q_i I + sum_j (r_j - r_i) (x) d raw_j / d r_i``; pair (the
+    default): ``Z_i = q_i I + ½ sum_j (r_j - r_i) (x) (d raw_j / d r_i +
+    d raw_i / d r_j)``; the jacobian of the raw charges by finite
+    differences. In a periodic box the projection's moment is left out, so
+    these are the raw tensors. A cluster in a big box keeps every pair on
+    one image.
     """
     from tests.engine_fixture import engine_batch
 
     coord, atype, cell = molecules_in_big_box(n_mol=4, region=7.0)
-    out = born_of(model, coord, atype, cell)
+    out = born_of(model, coord, atype, cell, born_sum_rule=False, born_form="moment")
     fast, q = out["born_charge"], out["charge"]
+    pair = born_of(model, coord, atype, cell, born_sum_rule=False)["born_charge"]
 
     def raw_charges(pos):
         data = engine_batch(pos, atype, cell)
@@ -81,15 +106,21 @@ def test_matches_a_pairwise_assembly_from_finite_differences(model):
             minus[k, b] -= h
             jac[:, k, b] = (raw_charges(plus) - raw_charges(minus)) / (2 * h)
     slow = np.zeros((n, 3, 3))
+    slow_pair = np.zeros((n, 3, 3))
     for i in range(n):
         slow[i] = q[i] * np.eye(3)
+        slow_pair[i] = q[i] * np.eye(3)
         for j in range(n):
             if j != i:
-                r_ji = coord[j] - coord[i]
-                slow[i] += 0.5 * (
-                    np.outer(r_ji, jac[i, j]) - np.outer(-r_ji, jac[j, i])
+                slow[i] += np.outer(coord[j] - coord[i], jac[j, i])
+                slow_pair[i] += 0.5 * np.outer(
+                    coord[j] - coord[i], jac[j, i] + jac[i, j]
                 )
     assert np.abs(fast - slow).max() < 1e-7, np.abs(fast - slow).max()
+    assert np.abs(pair - slow_pair).max() < 1e-7, np.abs(pair - slow_pair).max()
+    flow = slow - q[:, None, None] * np.eye(3)
+    assert np.abs(flow).max() > 1e-4  # the charges do flow
+    assert np.abs(pair - fast).max() > 1e-4  # and the two forms differ
 
 
 def test_translation_invariance(model):
@@ -177,19 +208,34 @@ def test_field_force_and_screening(model):
         )
 
 
-def test_local_engine_born_matches_the_autograd_reference():
+@pytest.mark.parametrize("form", ["pair", "moment"])
+def test_local_engine_born_matches_the_autograd_reference(form):
     """The one-VJP edge assembly against the explicit Jacobian, any depth."""
     from mace_er.model.born import born_charges_reference
     from tests.engine_fixture import atoms_of
 
     local = build(layers=2, local=True)
     coord, atype, cell = molecules_in_big_box(n_mol=4, region=7.0)
-    fast = born_of(local, coord, atype, cell)["born_charge"]
+    fast = born_of(local, coord, atype, cell, born_sum_rule=False, born_form=form)[
+        "born_charge"
+    ]
     ref = born_charges_reference(
         local,
         atoms_of(torch.as_tensor(coord), torch.as_tensor(atype), torch.as_tensor(cell)),
+        form=form,
+        sum_rule=False,
     )
     np.testing.assert_allclose(fast, ref, atol=1e-8)
+
+
+def test_an_unknown_form_is_refused():
+    coord, atype, cell = frame_np(n_mol=4, box=10.0)
+    with pytest.raises(ValueError, match="born_form"):
+        born_of(build(), coord, atype, cell, born_form="berry")
+    with pytest.raises(ValueError, match="born_form"):
+        DistributedEvaluator(
+            build(), atype, cell, devices=[DEVICE], compute_born=True, born_form="dP"
+        )
 
 
 def test_born_is_refused_for_two_stock_layers():
@@ -267,22 +313,74 @@ def test_charge_sign_convention_fixes_the_field_force(model):
     assert charged.results["charge"].sum() == pytest.approx(1.0, abs=1e-10)
 
 
-def test_cluster_born_matches_the_explicit_jacobian(model):
-    """No periodic axis: the engine's Born tensors on the isolated sum equal
-    the autograd reference and keep the sum rule, as the docs promise."""
+@pytest.mark.parametrize("form", ["pair", "moment"])
+@pytest.mark.parametrize("n", [1, 2])
+def test_cluster_born_matches_the_explicit_jacobian(model, n, form):
+    """No periodic axis: the engine's raw Born tensors on the isolated sum
+    equal the autograd reference's in either form, on one partition and on
+    two; the local moment form misses the sum rule as in a cell (the
+    projection's moment is left out), the pair form
+    keeps it; the default shift restores it."""
     from mace_er.model.born import born_charges_reference
     from tests.engine_fixture import arrays_of, as_cluster, atoms_of, frame
 
     atoms = as_cluster(atoms_of(*frame(n_mol=12, box=12.0, seed=3)), centre=True)
     coord, atype, cell = arrays_of(atoms)
-    ev = DistributedEvaluator(
+    if n > 1:
+        # The partitioner splits the atoms in the cell's coordinates, so it
+        # needs an invertible cell. With no periodic axis, a box around the
+        # cluster changes nothing else.
+        cell = np.eye(3) * 40.0
+    pbc = (False, False, False)
+    engine = to_numpy(
+        evaluate_partitioned(
+            model, coord, atype, cell, n_partitions=n, devices=[DEVICE] * n,
+            pbc=pbc, compute_born=True, born_sum_rule=False, born_form=form,
+            long_range_energy=engine_term(model, cell, pbc),
+        )
+    )["born_charge"]  # fmt: skip
+    reference = born_charges_reference(model, atoms, form=form, sum_rule=False)
+    np.testing.assert_allclose(engine, reference, atol=1e-8)
+    miss = np.abs(engine.sum(0)).max()
+    assert miss > 1e-6 if form == "moment" else miss < 1e-8
+    shifted = DistributedEvaluator(
         model, atype, cell, devices=[DEVICE], pbc=(False, False, False),
-        memory_headroom=None, compute_born=True, charge_sign=1.0,
+        memory_headroom=None, compute_born=True, charge_sign=1.0, born_form=form,
     )  # fmt: skip
-    ev(coord)
-    engine = np.asarray(ev.results["born_charge"])
-    np.testing.assert_allclose(engine, born_charges_reference(model, atoms), atol=1e-8)
-    np.testing.assert_allclose(engine.sum(0), np.zeros((3, 3)), atol=1e-10)
+    shifted(coord)
+    np.testing.assert_allclose(
+        np.asarray(shifted.results["born_charge"]).sum(0), np.zeros((3, 3)), atol=1e-10
+    )
+
+
+@pytest.mark.parametrize("form", ["pair", "moment"])
+@pytest.mark.parametrize("n", [1, 2])
+def test_slab_born_matches_the_explicit_jacobian(model, n, form):
+    """One open axis: either form along the normal too, as the per-atom
+    Jacobian reference takes it, on one partition and on two."""
+    import copy
+
+    from mace_er.model.born import born_charges_reference
+    from tests.engine_fixture import arrays_of, as_slab, atoms_of, frame
+
+    atoms = as_slab(atoms_of(*frame(n_mol=16, box=14.0, seed=3)), vacuum=20.0)
+    coord, atype, cell = arrays_of(atoms)
+    pbc = (True, True, False)
+    engine = to_numpy(
+        evaluate_partitioned(
+            model, coord, atype, cell, n_partitions=n, devices=[DEVICE] * n,
+            pbc=pbc, compute_born=True, born_sum_rule=False, born_form=form,
+            long_range_energy=engine_term(model, cell, pbc),
+        )
+    )["born_charge"]  # fmt: skip
+    # the reference's own forward refuses a slab without its slab term; the
+    # charges, all the Born tensor reads, do not depend on it
+    slab_model = copy.deepcopy(model)
+    slab_model.set_long_range(
+        slab_correction=True, slab_open_axis_length=float(cell[2, 2])
+    )
+    reference = born_charges_reference(slab_model, atoms, form=form, sum_rule=False)
+    np.testing.assert_allclose(engine, reference, atol=1e-8)
 
 
 def test_auto_sign_is_read_off_an_accepted_step(model, monkeypatch):
@@ -339,15 +437,28 @@ def _atoms_of(model, coord, atype, cell):
     return Atoms(symbols, positions=coord, cell=cell, pbc=True)
 
 
-def test_engine_born_matches_the_explicit_jacobian(model):
-    """An independent reference: autograd Jacobian of the raw charges, any depth."""
+@pytest.mark.parametrize("form", ["pair", "moment"])
+@pytest.mark.parametrize("n", [1, 2])
+def test_engine_born_matches_the_explicit_jacobian(model, n, form):
+    """An independent reference: autograd Jacobian of the raw charges, any
+    depth, in a charged periodic box on one partition and on two, in either
+    form."""
     from mace_er.model.born import born_charges_reference
 
     coord, atype, cell = molecules_in_big_box()
-    engine = born_of(model, coord, atype, cell, total_charge=1.0)["born_charge"]
+    engine = born_of(
+        model,
+        coord,
+        atype,
+        cell,
+        n=n,
+        total_charge=1.0,
+        born_sum_rule=False,
+        born_form=form,
+    )["born_charge"]
     atoms = _atoms_of(model, coord, atype, cell)
     atoms.info["total_charge"] = 1.0
-    reference = born_charges_reference(model, atoms)
+    reference = born_charges_reference(model, atoms, form=form, sum_rule=False)
     np.testing.assert_allclose(engine, reference, atol=1e-8)
 
 
@@ -371,8 +482,11 @@ def test_reference_born_chunked_subset_and_validation(model):
 
     coord, atype, cell = molecules_in_big_box()
     atoms = _atoms_of(model, coord, atype, cell)
-    full = born_charges_reference(model, atoms, rows_per_backward=1)
-    subset = born_charges_reference(model, atoms, n_atoms=5, rows_per_backward=4)
+    # raw: the mean shift of a subset is the cell's only for one image of a supercell
+    full = born_charges_reference(model, atoms, rows_per_backward=1, sum_rule=False)
+    subset = born_charges_reference(
+        model, atoms, n_atoms=5, rows_per_backward=4, sum_rule=False
+    )
     np.testing.assert_allclose(subset, full[:5], atol=1e-10)
     for invalid in (0, len(atoms) + 1):
         with pytest.raises(ValueError, match="n_atoms"):

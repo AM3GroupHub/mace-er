@@ -85,7 +85,8 @@ our `prefactor`.
   earlier implementation); prefer fixed dimensions, always for NPT/stress. In
   simulation the
   calculator and the MD engine enlarge a fixed mesh for bigger cells
-  automatically (never coarser than `1/(2α)`).
+  automatically (never coarser than `1/(2α)`). Models with latent dipoles or
+  induced terms use `h ≤ 1/(2.7α)` throughout ([multipoles.md](multipoles.md)).
 * Expected PME accuracy at the default spacing (order 6): PME − Ewald ≈
   1e-5..1e-4 relative, **non-monotonic in mesh size**. A mesh is validated only
   by the explicit k-sum on that very mesh (`|E_pme − E_ewald|/|E_ewald| ≤ 1e-4`):

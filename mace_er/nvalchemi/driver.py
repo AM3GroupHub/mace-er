@@ -41,19 +41,29 @@ how partitioning is tested on one GPU.
 from __future__ import annotations
 
 import contextlib
-import copy
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 import numpy as np
 import torch
 
+from mace_er.cueq import copy_model
 from mace_er.fitting.charge import (
     check_charge_filter,
     filter_charges,
     project_to_total_charge,
 )
-from mace_er.nvalchemi.born import edge_born_response, screening_factor
+from mace_er.model.born import (
+    BORN_FORMS,
+    _open_part,
+    phase_jacobian,
+    phase_scalars,
+)
+from mace_er.nvalchemi.born import (
+    edge_born_response,
+    edge_moment_response,
+    screening_factor,
+)
 from mace_er.nvalchemi.model_api import EngineModel, as_engine_model
 from mace_er.nvalchemi.nlist import GpuNeighborList
 from mace_er.nvalchemi.partition import Partition, partition_system, whole_system
@@ -82,6 +92,8 @@ class _Launched(NamedTuple):
     node_coord: torch.Tensor | None
     eps: torch.Tensor | None
     graph: Any
+    # owned atoms' multipole readouts, attached unless recomputed
+    moments: dict | None = None
 
 
 def symmetric_strain(dtype, device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -146,7 +158,7 @@ def device_replicas(model: EngineModel, devices) -> dict:
             replicas[device] = model
             continue
         with _current_device(device):
-            replicas[device] = copy.deepcopy(model).to(device).eval()
+            replicas[device] = copy_model(model, device).eval()
     return replicas
 
 
@@ -222,9 +234,13 @@ def partition_graph(
 
 def _forward_one(local: EngineModel, part, graph, node_type):
     out = local.forward_graph(node_type, graph.edge_index, graph.edge_vec)
-    energy = out["energy"][: part.n_owned]
-    raw = None if out["charge_raw"] is None else out["charge_raw"][: part.n_owned]
-    return energy, raw
+    n = part.n_owned
+    energy = out["energy"][:n]
+    raw = None if out["charge_raw"] is None else out["charge_raw"][:n]
+    moments = out.get("moments")
+    if moments is not None:
+        moments = {key: value[:n] for key, value in moments.items()}
+    return energy, raw, moments
 
 
 @dataclass
@@ -266,6 +282,8 @@ class _Run:
     total: _Sum
     atom_energy: torch.Tensor
     raw_charge: torch.Tensor | None
+    #: the multipole readouts gathered onto `home` (``_gather``), or None
+    moments: dict | None = None
 
     @property
     def n_atoms(self) -> int:
@@ -298,10 +316,12 @@ class _Run:
         graph, node_type, node_coord, eps = self.build(
             item.part, item.device, search=False, grad=True
         )
-        energy, raw = _forward_one(
+        energy, raw, moments = _forward_one(
             self.replicas[item.device], item.part, graph, node_type
         )
-        return _Launched(item.part, item.device, energy, raw, node_coord, eps, graph)
+        return _Launched(
+            item.part, item.device, energy, raw, node_coord, eps, graph, moments
+        )
 
     def scatter_backward(self, part, node_coord, eps, scalar, *, retain=False):
         """Force (all nodes, ghosts to their owners) and virial from one scalar."""
@@ -339,6 +359,8 @@ def evaluate_partitioned(
     response_mode: str = "retain",
     report_terms: bool = False,
     total_charge_device: torch.Tensor | None = None,
+    born_sum_rule: bool = True,
+    born_form: str = "pair",
 ) -> dict[str, Any]:
     """Run ``model`` over spatial partitions and assemble the global result.
 
@@ -355,10 +377,20 @@ def evaluate_partitioned(
     (``model.long_range_energy_for(cell, pbc)``), required for a long-range
     model. ``charge`` and ``born_charge`` are reported times
     ``sqrt(eps_inf)``; energies and forces use the model's own charges.
+    ``born_charge``'s charge part is in ``born_form`` (:mod:`mace_er.nvalchemi.born`),
+    as :func:`mace_er.model.born.born_charges_reference` takes it: the pair
+    form (B) by default, ``"moment"`` for the local
+    ``∂P/∂r`` (form (A)). With ``born_sum_rule`` (default) its mean is
+    shifted so that ``Σ_i Z_i = Q I``. The shift is round-off for the pair
+    form. It is a correction for the moment form, which leaves the
+    projection's moment out along every axis and breaks the rule by about
+    1e-3 e per atom (docs/multipoles.md).
     """
+    if born_form not in BORN_FORMS:
+        raise ValueError(f"born_form must be one of {BORN_FORMS}, got {born_form!r}")
     model, charge_filter, long_range = _validated(
         model, charge_filter, compute_born, long_range_energy, edge_padding,
-        response_mode,
+        response_mode, eps_inf,
     )  # fmt: skip
     run = _prepared(
         model, coord, atype, cell, n_partitions, devices, pbc, dtype, partitions,
@@ -395,17 +427,33 @@ def evaluate_partitioned(
             else total_charge_device,
             term=long_range_energy,
             charge_filter=charge_filter,
+            moments=run.moments,
         )
     )
     if compute_born:
-        born = _born(run, launched, result["charge"])
+        born = _born(run, launched, result["charge"], born_sum_rule, born_form)
+        if run.moments is not None:
+            z_dq, z_u = _multipole_born(
+                run, launched, cell, pbc, total_charge, long_range_energy,
+                born_sum_rule,
+            )  # fmt: skip
+            result.update(born_charge_q=born, born_charge_dq=z_dq, born_charge_u=z_u)
+            born = born + z_dq + z_u
         result["born_charge"] = born * screening_factor(eps_inf)
-    terms = _backward(run, launched, result["dE_dq"], report_terms)
+    terms = _backward(
+        run, launched, result["dE_dq"], report_terms, result.pop("dE_dmoments", None)
+    )
     return _assembled(result, run, terms, eps_inf)
 
 
 def _validated(
-    model, charge_filter, compute_born, long_range_energy, edge_padding, response_mode
+    model,
+    charge_filter,
+    compute_born,
+    long_range_energy,
+    edge_padding,
+    response_mode,
+    eps_inf=1.0,
 ):
     """The engine model, the checked charge filter and whether the model is
     long-ranged; what the call cannot do is refused."""
@@ -427,7 +475,29 @@ def _validated(
         raise ValueError(
             f"Born charges need the charge head, but {model.no_long_range_reason}"
         )
+    if long_range and model.has_multipoles:
+        check_multipole_options(compute_born, eps_inf, response_mode)
     return model, charge_filter, long_range
+
+
+def check_multipole_options(
+    compute_born: bool, eps_inf: float, response_mode: str = "retain"
+) -> None:
+    """Refuse what the engine does not do for a model with dipoles or induced terms."""
+    if float(eps_inf) != 1.0:
+        raise ValueError(
+            "eps_inf scales charge-only models by sqrt(eps_inf); a model with "
+            "dipoles or induced terms scales by sqrt(eps_inf / (1 + chi)) frame by "
+            "frame (docs/multipoles.md), which the engine does not do: leave "
+            "eps_inf at 1 (latent quantities) and scale afterwards, or use "
+            "mace_er.ase.LongRangeCalculator(eps_inf=...)"
+        )
+    if compute_born and response_mode == "recompute":
+        raise ValueError(
+            "Born charges of a model with dipoles or induced terms take a backward "
+            "per tensor row through every partition's graph, which "
+            "response_mode='recompute' does not keep; use 'retain'"
+        )
 
 
 def _prepared(
@@ -521,40 +591,64 @@ def _launch(run: _Run, long_range: bool) -> list[_Launched]:
             )
             if run.recompute:
                 with torch.no_grad():
-                    energy, raw = _forward_one(local, part, graph, node_type)
-                launched.append(_Launched(part, device, energy, raw, None, None, None))
+                    energy, raw, moments = _forward_one(local, part, graph, node_type)
+                launched.append(
+                    _Launched(part, device, energy, raw, None, None, None, moments)
+                )
                 continue
-            energy, raw = _forward_one(local, part, graph, node_type)
+            energy, raw, moments = _forward_one(local, part, graph, node_type)
             if not long_range:
                 f, w = run.scatter_backward(part, node_coord, eps, energy.sum())
                 run.total.add(f, w)
             launched.append(
-                _Launched(part, device, energy, raw, node_coord, eps, graph)
+                _Launched(part, device, energy, raw, node_coord, eps, graph, moments)
             )
     return launched
 
 
 def _gather(run: _Run, launched: list[_Launched]) -> None:
-    """The owned atoms' energies and raw charges onto the first device."""
+    """The owned atoms' energies, raw charges and multipole readouts onto the
+    first device."""
     home, dtype = run.home, run.dtype
     for item in launched:
         part = item.part
         per_atom = item.energy.detach().to(home, dtype)
+        if item.moments is not None and run.moments is None:
+            run.moments = {
+                key: torch.zeros(
+                    (run.n_atoms, *value.shape[1:]), dtype=dtype, device=home
+                )
+                for key, value in item.moments.items()
+            }
         if part.is_whole_system:
             run.atom_energy.copy_(per_atom)
             if run.raw_charge is not None:
                 run.raw_charge.copy_(item.raw.detach().to(home, dtype))
+            for key, value in (item.moments or {}).items():
+                run.moments[key].copy_(value.detach().to(home, dtype))
             continue
         owned = part.views(home, dtype)["owned"]
         run.atom_energy.index_add_(0, owned, per_atom)
         if run.raw_charge is not None:
             run.raw_charge.index_copy_(0, owned, item.raw.detach().to(home, dtype))
+        for key, value in (item.moments or {}).items():
+            run.moments[key].index_copy_(0, owned, value.detach().to(home, dtype))
 
 
-def _born(run: _Run, launched: list[_Launched], charge: torch.Tensor) -> torch.Tensor:
-    """The Born tensors, unscreened: ``q delta`` plus one VJP of every
-    partition's raw charges (:func:`~mace_er.nvalchemi.born.edge_born_response`),
-    taken before the backward frees the graphs."""
+def _born(
+    run: _Run,
+    launched: list[_Launched],
+    charge: torch.Tensor,
+    sum_rule: bool,
+    form: str = "pair",
+) -> torch.Tensor:
+    """The Born tensors' charge part in ``form``, unscreened: ``q delta`` plus one
+    VJP of every partition's raw charges, assembled per edge
+    (:func:`~mace_er.nvalchemi.born.edge_born_response` for the pair form,
+    :func:`~mace_er.nvalchemi.born.edge_moment_response` for ``∂P/∂r``),
+    taken before the backward frees the graphs, with ghost shares returned to
+    their owners; then, with ``sum_rule``, the mean shift to ``Σ Z = Q I``."""
+    assemble = edge_born_response if form == "pair" else edge_moment_response
     born = torch.zeros((run.n_atoms, 3, 3), dtype=run.dtype, device=run.home)
     for item in launched:
         part = item.part
@@ -565,7 +659,7 @@ def _born(run: _Run, launched: list[_Launched], charge: torch.Tensor) -> torch.T
             (g,) = torch.autograd.grad(
                 item.raw.sum(), graph.edge_vec, retain_graph=True
             )
-            node = edge_born_response(
+            node = assemble(
                 g.to(torch.float64),
                 graph.edge_vec.detach().to(torch.float64),
                 graph.edge_index,
@@ -578,15 +672,129 @@ def _born(run: _Run, launched: list[_Launched], charge: torch.Tensor) -> torch.T
         else:
             born.index_add_(0, part.views(run.home, run.dtype)["ids"], node)
     eye = torch.eye(3, dtype=run.dtype, device=run.home)
-    return born + charge.reshape(-1, 1, 1) * eye
+    born = born + charge.reshape(-1, 1, 1) * eye
+    if sum_rule:
+        born = born - (born.sum(0) - charge.sum() * eye) / run.n_atoms
+    return born
+
+
+def _total_charge(total_charge: Any, dtype, device) -> torch.Tensor:
+    """The system's total charge as a ``(1,)`` tensor, without a host read."""
+    if isinstance(total_charge, torch.Tensor):
+        return total_charge.reshape(1).to(device=device, dtype=dtype)
+    return torch.full((1,), float(total_charge), dtype=dtype, device=device)
+
+
+def _multipole_born(
+    run: _Run,
+    launched: list[_Launched],
+    cell: Any,
+    pbc: Any,
+    total_charge: Any,
+    term: Any,
+    sum_rule: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``Z_dq`` and ``Z_u`` ``(N, 3, 3)`` of a model with dipoles or induced
+    terms, unscreened, as :func:`mace_er.model.born.born_charges_multipole`
+    defines them: ``Z_u = ∂ Σ (u + Δu) / ∂r`` and the Berry phase of ``Δq`` at
+    the smallest k.
+
+    ``Δu`` and ``Δq`` depend on every atom through Φ and E, so neither is
+    local; each tensor row is a backward like the force backward. A second
+    pass of the long-range term on the first device, at a fixed cell (the
+    strain would put nvalchemiops' position derivatives of Φ and E off),
+    gives each row's scalar; one VJP of it gives the direct part with respect
+    to the positions and the cotangents on the raw charges and the readouts,
+    and each partition's graph, still held, turns those into the rest, ghost
+    shares returned to their owners. Three rows for ``Z_u``, two per periodic
+    axis and one per open axis for ``Z_dq``. With ``sum_rule`` each one's mean
+    is shifted as there: ``Σ Z_u = 0``, ``Σ Z_dq = (Σ Δq) O``.
+    """
+    home, dtype, n = run.home, run.dtype, run.n_atoms
+    pbc = tuple(bool(p) for p in pbc)
+    coord = run.coord.detach().clone().requires_grad_(True)
+    raw = run.raw_charge.detach().clone().requires_grad_(True)
+    leaves = {
+        key: value.detach().clone().requires_grad_(True)
+        for key, value in run.moments.items()
+    }
+    batch = torch.zeros(n, dtype=torch.int64, device=home)
+    charge = project_to_total_charge(
+        raw, batch, _total_charge(total_charge, dtype, home), 1
+    )
+    cell_t = (
+        torch.as_tensor(cell, dtype=dtype, device=home).reshape(3, 3)
+        if any(pbc)
+        else torch.eye(3, dtype=dtype, device=home)
+    )
+    fields = term(coord, charge, leaves, cell_t)
+    moment = torch.zeros(3, dtype=dtype, device=home)
+    for value in (leaves.get("dipoles"), fields.get("induced_dipoles")):
+        if value is not None:
+            moment = moment + value.sum(0)
+    scalars = [moment[a] for a in range(3)]
+    dq = fields.get("induced_charges")
+    phase = [] if dq is None else phase_scalars(dq, coord, cell_t, pbc)
+    for re, im, _ in phase:
+        scalars += [re] if im is None else [re, im]
+    targets = [coord, raw, *leaves.values()]
+    rows = []  # per scalar: (direct gradient, cotangent on raw, on each readout)
+    for scalar in scalars:
+        grads = torch.autograd.grad(
+            scalar, targets, retain_graph=True, allow_unused=True
+        )
+        grads = [
+            torch.zeros_like(t) if g is None else g.detach()
+            for g, t in zip(grads, targets, strict=True)
+        ]
+        rows.append((grads[0], grads[1], dict(zip(leaves, grads[2:], strict=True))))
+    total = torch.stack([direct for direct, _, _ in rows])  # (rows, N, 3)
+    for item in launched:
+        part = item.part
+        with _current_device(item.device):
+            owned = part.views(home, dtype)["owned"]
+            for r, (_, c_raw, c_moments) in enumerate(rows):
+                w = c_raw[owned].to(device=item.raw.device, dtype=item.raw.dtype)
+                scalar = (item.raw * w).sum()
+                for key, value in item.moments.items():
+                    c = c_moments[key][owned].to(device=value.device, dtype=value.dtype)
+                    scalar = scalar + (value * c).sum()
+                f, _ = run.scatter_backward(
+                    part, item.node_coord, None, scalar, retain=True
+                )
+                total[r] -= f  # scatter_backward returns minus the gradient
+    z_u = total[:3].transpose(0, 1)  # (N, a, b) = ∂M_a / ∂r_{i,b}
+    z_dq = torch.zeros_like(z_u)
+    if phase:
+        grads, r = [], 3
+        for _, im, theta in phase:
+            if im is None:
+                grads.append((total[r], None, None))
+                r += 1
+            else:
+                grads.append((total[r], total[r + 1], theta))
+                r += 2
+        z_dq = phase_jacobian(grads, cell_t)
+    if sum_rule:
+        eye = torch.eye(3, dtype=dtype, device=home)
+        z_u = z_u - z_u.sum(0) / n
+        if dq is not None:
+            target = dq.detach().sum() * _open_part(eye, cell_t, pbc)
+            z_dq = z_dq - (z_dq.sum(0) - target) / n
+    return z_dq, z_u
 
 
 def _backward(
-    run: _Run, launched: list[_Launched], dE_dq: torch.Tensor, report_terms: bool
+    run: _Run,
+    launched: list[_Launched],
+    dE_dq: torch.Tensor,
+    report_terms: bool,
+    dE_dmoments: dict | None = None,
 ) -> tuple[_Sum, _Sum] | None:
-    """One backward per partition, of ``E_sr + raw . dE/dq_raw``, into
-    ``run.total``. With ``report_terms`` the short-range and charge-response
-    parts are taken in two backwards and also returned apart."""
+    """One backward per partition, of ``E_sr + raw . dE/dq_raw`` (plus each
+    multipole readout times its ``dE_dmoments``), into ``run.total``. With
+    ``report_terms`` the short-range and charge-response parts are taken in
+    two backwards and also returned apart."""
     terms = (run.total.zeros_like(), run.total.zeros_like()) if report_terms else None
     for item in launched:
         part = item.part
@@ -594,22 +802,23 @@ def _backward(
             if run.recompute:
                 item = run.recomputed(item)
             node_coord, eps, raw = item.node_coord, item.eps, item.raw
-            weights = dE_dq[part.views(run.home, run.dtype)["owned"]].to(
-                device=raw.device, dtype=raw.dtype
-            )
+            owned = part.views(run.home, run.dtype)["owned"]
+            weights = dE_dq[owned].to(device=raw.device, dtype=raw.dtype)
+            response = (raw * weights).sum()
+            for key, value in (item.moments or {}).items():
+                w = dE_dmoments[key][owned].to(device=value.device, dtype=value.dtype)
+                response = response + (value * w).sum()
             if terms is not None:
                 f1, w1 = run.scatter_backward(
                     part, node_coord, eps, item.energy.sum(), retain=True
                 )
-                f2, w2 = run.scatter_backward(
-                    part, node_coord, eps, (raw * weights).sum()
-                )
+                f2, w2 = run.scatter_backward(part, node_coord, eps, response)
                 terms[0].add(f1, w1)
                 terms[1].add(f2, w2)
                 run.total.add(f1 + f2, None if w1 is None else w1 + w2)
             else:
                 f, w = run.scatter_backward(
-                    part, node_coord, eps, item.energy.sum() + (raw * weights).sum()
+                    part, node_coord, eps, item.energy.sum() + response
                 )
                 run.total.add(f, w)
     return terms
@@ -649,12 +858,17 @@ def _long_range_global(
     total_charge: Any = 0.0,
     term,
     charge_filter=None,
+    moments: dict | None = None,
 ) -> dict:
     """Project the charges, filter, evaluate the reciprocal sum.
 
     Returns the direct force ``-dE/dr`` at fixed charge and ``dE/dq_raw``
     (through the projection and the filter), which the per-partition backward
-    turns into the charge-response force.
+    turns into the charge-response force. With ``moments`` (a model with
+    dipoles or induced terms; ``term`` is then a
+    :class:`~mace_er.lr.system.SystemMultipoleEnergy`) also ``dE_dmoments``,
+    the derivative with respect to each readout, which the backward turns
+    into its response force, and the readouts, Φ, E and the induced terms.
     """
     n_atoms = coord.shape[0]
     coord_t = coord.detach().reshape(1, n_atoms, 3).clone().requires_grad_(True)
@@ -675,18 +889,28 @@ def _long_range_global(
         coord_in, cell_in = coord_t, cell_t
 
     batch = torch.zeros(n_atoms, dtype=torch.int64, device=device)
-    q_total = (
-        total_charge.reshape(1).to(dtype)
-        if isinstance(total_charge, torch.Tensor)
-        else torch.full((1,), float(total_charge), dtype=dtype, device=device)
-    )
+    q_total = _total_charge(total_charge, dtype, device)
     charge = project_to_total_charge(charge_t, batch, q_total, 1)
     if charge_filter is not None:
         charge = filter_charges(charge, batch, q_total, 1, charge_filter)
-    atom_energy = term(coord_in, charge.reshape(1, n_atoms), cell_in)
+    leaves: dict = {}
+    fields: dict = {}
+    if moments is None:
+        atom_energy = term(coord_in, charge.reshape(1, n_atoms), cell_in)
+    else:
+        leaves = {
+            key: value.detach().clone().requires_grad_(True)
+            for key, value in moments.items()
+        }
+        fields = term(
+            coord_in.reshape(n_atoms, 3), charge, leaves, cell_in.reshape(3, 3)
+        )
+        atom_energy = fields.pop("energy")
     total = atom_energy.sum()
     targets = [coord_t, charge_t] if eps is None else [coord_t, charge_t, eps]
-    grads = torch.autograd.grad(total, targets)
+    grads = torch.autograd.grad(
+        total, targets + list(leaves.values()), allow_unused=bool(leaves)
+    )
     out = {
         "charge": charge.detach(),
         "energy_long_range": total.detach(),
@@ -696,6 +920,15 @@ def _long_range_global(
     }
     if eps is not None:
         out["virial_long_range"] = -grads[2].reshape(3, 3).detach()
+    if leaves:
+        out["dE_dmoments"] = {
+            key: (torch.zeros_like(leaf) if grad is None else grad).detach()
+            for (key, leaf), grad in zip(
+                leaves.items(), grads[len(targets) :], strict=True
+            )
+        }
+        out.update({key: leaf.detach() for key, leaf in leaves.items()})
+        out.update({key: value.detach() for key, value in fields.items()})
     return out
 
 

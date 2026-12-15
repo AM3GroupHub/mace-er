@@ -40,6 +40,14 @@ wrong. The message names the fix; this page says why.
   does not survive that. mace-er saves e3nn files and rebuilds such models on
   load (`load_model`, `LongRangeCalculator`); elsewhere, use
   `mace_er.cueq.rebuild(model)`.
+- **A cuEquivariance model runs 1.4–1.6× slower on `"cuda:1"` than on
+  `"cuda"`, with 2.5× the memory**: mace-er 0.1.0 built the unfused
+  convolution for a numbered device, and for a model already on a GPU passed
+  to `build_evaluator` or `as_requested`. MACE's converter fuses only for the
+  string `"cuda"` ([upstream.md](upstream.md)). Results are the same to
+  round-off. `mace_er.cueq.fused_convolutions(model)` counts the fused
+  convolutions and is zero for such a model. With mace-er 0.1.0, make GPU k
+  current and load with the bare `"cuda"`.
 - **NaN energies**: a zero or degenerate cell (nvalchemiops returns NaN
   without an error), or two atoms at the same position.
 

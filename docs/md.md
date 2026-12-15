@@ -52,7 +52,7 @@ it. Useful keywords:
 | `compute_born`, `efield`, `eps_inf` | Born charges and an external field (below) |
 | `edge_padding` | `"compact"` (default) or `"masked"`: one host read per step fewer, slightly more memory |
 | `response_mode` | `"retain"` (default) or `"recompute"`: one more forward per step, much less memory |
-| `enable_cueq` | run the model with cuEquivariance kernels ([below](#cuequivariance)) |
+| `enable_cueq` | `None` (default): cuEquivariance kernels on a CUDA device when they are installed, e3nn otherwise; `True`/`False` force it ([below](#cuequivariance)) |
 | `charge_sign` | `"auto"` (default) reports charges and Born tensors on the chemically conventional sign branch; `+1`/`-1` fix it ([below](#born-charges-and-an-external-field)) |
 | `skin`, `repartition_every`, `memory_headroom` | halo control for several partitions (defaults are measured, see below) |
 
@@ -67,7 +67,8 @@ refused unless `total_charge=` explicitly selects the value for this run.
 
 The structure's `pbc` picks the 3D, the slab or the isolated sum
 ([below](#clusters-and-molecules)). For the periodic sums the PME mesh is set
-from the structure's cell, never coarser than `1/(2α)`, and kept for the run.
+from the structure's cell, never coarser than `1/(2α)` (`1/(2.7α)` with
+dipoles or induced terms, `1/(3.8α)` with quadrupoles), and kept for the run.
 
 ## Integrators
 
@@ -183,10 +184,23 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
 ```
 
 - `compute_born=True` adds `ev.results["born_charge"]`, `(N, 3, 3)`, from
-  one extra backward pass. This is the local, translation-invariant Born
-  tensor, not the derivative of `Σ q r`, which
-  is undefined in a periodic cell.
+  one extra backward pass. `born_form` sets the form. The default is
+  `"pair"`, the symmetric pair form (B),
+  `Z_i = q_i I + ½ Σ_{dst(e)=i} r_e ⊗ g_e − ½ Σ_{src(e)=i} r_e ⊗ g_e`.
+  It keeps the acoustic sum rule `Σ_i Z_i = Q I` exactly.
+  `born_form="moment"` gives the local `∂P/∂r` per edge (form (A)),
+  `Z_i = q_i I − Σ_{src(e)=i} r_e ⊗ g_e`, which `born_charges_reference`
+  also computes ([multipoles.md](multipoles.md#born-charges)). It is kept for
+  tests. In both
+  forms a ghost's share goes back to its owner as its force does. The moment
+  form leaves the projection's moment out along every axis, periodic and
+  open, and so misses `Σ_i Z_i = Q I` by about 1e-3 e per atom.
+  `born_sum_rule=True` (default) shifts the mean to restore the rule, so a
+  neutral system feels no net field force. For the pair form the shift is
+  round-off. `born_sum_rule=False` reports the raw tensors.
 - `efield` (V/Å) adds the force `F_i = Z_iᵀ E`; it implies `compute_born`.
+  A checkpoint written in a field records `born_form`, so a run in a field
+  resumes only in the form it started in.
   The field force is not the gradient of an energy, so `E_tot` is not
   conserved under a field: use a thermostat.
 - `eps_inf` scales the reported charges and Born tensors by `√ε∞` (and hence
@@ -208,6 +222,25 @@ ev = build_evaluator("water.model", atoms, efield=[0.0, 0.0, 0.05], eps_inf=3.1)
   or local blocks for layers 2+), and are refused together with
   `compute_virial` (field) and a charge filter. A reference for any depth
   and the comparison with DFT: [evaluation.md](evaluation.md#born-charges-against-dft).
+
+## Models with dipoles, quadrupoles and induced terms
+
+A MACEER model with latent dipoles, quadrupoles, induced charges or induced
+dipoles ([multipoles.md](multipoles.md)) runs in the engine like any other,
+on one GPU or several (one interaction layer for several). `ev.results` then
+also holds `dipoles`, `kappa`, `atomic_polarizability`, `potential`,
+`field`, `induced_charges` and `induced_dipoles`, and with quadrupoles also
+`quadrupoles` and `field_gradient`. These are latent quantities in the
+model's units, so `Σ_i (u_i + Δu_i)` and `Σ_i α_i` come every step without a
+backward pass. The long-range step checks its inputs on the host at every
+call (it wraps the training term), so a step costs a few host reads more
+than a charge-only model's. With `compute_born=True` the results add
+`born_charge_q`, `born_charge_dq` and `born_charge_u` beside their total
+`born_charge`, as `born_charges_multipole` defines them. `born_form` sets the
+form of `born_charge_q` only. The two induced parts cost one backward pass
+per tensor row (up to nine). `eps_inf` must stay 1: these models turn latent
+into physical quantities with `√(ε∞/(1 + χ))` per frame, which the engine
+does not apply.
 
 ## Slabs
 
@@ -250,7 +283,7 @@ another job sharing the GPU, so upper bounds):
 | 192 | 64 ms/step | 33 ms/step | 0.4 GiB |
 | 1,536 | 408 ms/step | 164 ms/step | 3.0 GiB |
 
-Levers: cuEquivariance (`enable_cueq=True`, below), float32
+Levers: cuEquivariance (on by default on a GPU when installed, below), float32
 (`default_dtype="float32"` when loading), `response_mode="recompute"`,
 `edge_padding="masked"`, more GPUs (models with a receptive field of one
 `r_max`).
@@ -258,11 +291,13 @@ Levers: cuEquivariance (`enable_cueq=True`, below), float32
 ## cuEquivariance
 
 ```python
-ev = build_evaluator("water.model", atoms, enable_cueq=True)
+ev = build_evaluator("water.model", atoms)  # enable_cueq=None: on for a GPU
 ```
 
-converts the model to NVIDIA's cuEquivariance kernels after loading (needs the
-optional packages, [installation.md](installation.md)). Results equal the
+converts the model to NVIDIA's cuEquivariance kernels after loading whenever
+it runs on a CUDA device and the optional packages are installed
+([installation.md](installation.md)); `enable_cueq=False` keeps e3nn and
+`True` refuses to run without the kernels. Results equal the
 e3nn model to round-off, with the same per-step host reads. Measured in the
 engine on a GB10 (one-layer, 64-channel MACEER, one device; GPU shared with
 another job):
@@ -273,9 +308,26 @@ another job):
 | 1,536 | 415 ms | 221 ms | 116 ms | 72 ms | 3.0 → 2.2 GiB |
 | 6,144 | 1,481 ms | 723 ms | 579 ms | 250 ms | 11.9 → 8.9 GiB |
 
-Small systems in float32 are launch-bound and gain nothing; from about a
+Small systems in float32 are launch-bound and gain nothing (at 192 atoms the
+default costs 4 ms per step; `enable_cueq=False` avoids it); from about a
 thousand atoms the kernels halve the step. Two-layer models gain more (up to
 5.6× for a model evaluation).
+
+**The convolution is fused on every GPU.** MACE's converter fuses the
+cuEquivariance convolution only for the device string `"cuda"`. mace-er also
+builds the fused convolution for a numbered device such as `"cuda:1"` and for
+a model already on a GPU. mace-er 0.1.0 built the unfused convolution in both
+cases. The unfused model gives the same results to round-off, but it is
+slower and holds per-edge messages. The table gives NVT on one B200 with a
+29,160-atom cell in float32, the model loaded on `"cuda:1"`.
+
+| model | ms/step, unfused | ms/step, fused | peak memory, unfused → fused |
+|---|---|---|---|
+| charges | 65.5 | 41.3 | 25.4 → 10.3 GiB |
+| charges and latent dipoles | 145.6 | 102.9 | 25.4 → 10.3 GiB |
+
+`mace_er.cueq.fused_convolutions(model)` counts the fused convolutions of a
+model.
 
 ## Not provided
 

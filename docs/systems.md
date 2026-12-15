@@ -66,6 +66,10 @@ reciprocal:
 - A bulk-trained model can be evaluated on a slab: the correction is a
   runtime setting (`long_range={"slab_correction": True, ...}` in the
   calculator; the MD engine switches it on from the structure's `pbc`).
+- The calculator's default `mesh_follow_cell="once"` sizes the slab's PME
+  mesh from the periodic cell rows and `slab_open_axis_length`, at the same
+  spacing rule as a bulk cell, so it needs that length; with
+  `mesh_follow_cell="never"` the model's own mesh is kept.
 
 With the correction, a polar 14 Å slab's energy is independent of the
 open-axis length to 2e-5 eV between 40 and 160 Å; without it, it drifts by
